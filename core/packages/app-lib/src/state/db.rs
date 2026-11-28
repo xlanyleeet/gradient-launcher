@@ -1,6 +1,7 @@
 use crate::state::DirectoryInfo;
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions,
+    SqliteSynchronous,
 };
 use sqlx::{Pool, Sqlite};
 use std::path::Path;
@@ -35,20 +36,17 @@ async fn connect_app_db(db_path: &Path) -> crate::Result<Pool<Sqlite>> {
 async fn open_migrated_app_db(db_path: &Path) -> crate::Result<Pool<Sqlite>> {
     let pool = open_app_db_pool(db_path).await?;
 
-    if let Err(err) = stale_data_cleanup(&pool).await {
-        tracing::warn!(
-            "Failed to clean up stale data from state database before migrations: {err}"
-        );
-    }
-
     sqlx::migrate!().run(&pool).await?;
     record_current_app_version(&pool).await?;
 
-    if let Err(err) = stale_data_cleanup(&pool).await {
-        tracing::warn!(
-            "Failed to clean up stale data from state database: {err}"
-        );
-    }
+    let cleanup_pool = pool.clone();
+    tokio::spawn(async move {
+        if let Err(err) = stale_data_cleanup(&cleanup_pool).await {
+            tracing::warn!(
+                "Failed to clean up stale data from state database: {err}"
+            );
+        }
+    });
 
     Ok(pool)
 }
@@ -58,6 +56,9 @@ async fn open_app_db_pool(db_path: &Path) -> crate::Result<Pool<Sqlite>> {
         .filename(db_path)
         .busy_timeout(Duration::from_secs(30))
         .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
+        .pragma("temp_store", "MEMORY")
+        .pragma("cache_size", "-16000")
         .optimize_on_close(true, None)
         .create_if_missing(true);
 

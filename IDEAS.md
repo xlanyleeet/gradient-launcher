@@ -4,6 +4,15 @@
 
 ---
 
+## Випущено в `0.5.1`
+
+- [x] **Оптимізація SQLite на старті (`db.rs`)**: асинхронний `stale_data_cleanup` у фоні, `synchronous = NORMAL`, `temp_store = MEMORY`, `cache_size = -16000`.
+- [x] **Оптимізація релізу (`Cargo.toml`)**: `opt-level = 3` для `gradient-core` і `theseus` з `lto = "thin"` і `strip = true`.
+- [x] **Кеш пінгу серверів (TTL 45 с) + кнопка «Оновити» + скасування запитів** у WinUI та SwiftUI.
+- [x] **Швидкий Offline Mode**: метод `network_status`, індикатор «Офлайн» у заголовку/тулбарі, швидкий fallback при завантаженні аватарів/оновлень і запуску локальних профілів без очікування таймаутів.
+
+---
+
 ## Випущено в `0.5.0`
 
 - [x] **Аудит безпеки та захист токенів**: прибрано тихий fallback у відкритий текст у `token_crypto`, додано затирання буферів і некешування тимчасових помилок Keychain на macOS; приховано `code`, `verifier` і `session_id` з логів `tracing`; переведено запити автентифікації та Mojang на `REQWEST_CLIENT` (`.https_only(true)`).

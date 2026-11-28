@@ -291,7 +291,20 @@ async fn run_credentials(
         }
     }
 
-    crate::minecraft_skins::flush_pending_skin_change().await?;
+    match tokio::time::timeout(
+        Duration::from_secs(3),
+        crate::minecraft_skins::flush_pending_skin_change(),
+    )
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            warn!("Skipping pending skin flush before launch: {err}");
+        }
+        Err(_) => {
+            warn!("Timed out flushing pending skin change before launch");
+        }
+    }
     crate::launcher::launch_minecraft(
         &java_args,
         &launch_env_args,

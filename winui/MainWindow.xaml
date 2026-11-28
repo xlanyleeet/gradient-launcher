@@ -36,11 +36,17 @@
                             HorizontalAlignment="Center" VerticalAlignment="Center" QueryIcon="Find"
                             PlaceholderText="{local:Translate Key='Пошук профілів'}" AutomationProperties.Name="{local:Translate Key='Пошук профілів'}"
                             TextChanged="SearchChanged" QuerySubmitted="SubmitProfileSearch"/>
-                <Button x:Name="AccountsButton" Grid.Column="6" Width="40" Height="40" Padding="4,0"
-                        Margin="0,0,8,0" HorizontalAlignment="Right" HorizontalContentAlignment="Center"
-                        VerticalContentAlignment="Center" CornerRadius="20"
-                        Background="Transparent" BorderThickness="0"
-                        AutomationProperties.Name="{local:Translate Key='Акаунти Minecraft'}" ToolTipService.ToolTip="{local:Translate Key='Акаунти Minecraft'}">
+                <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" HorizontalAlignment="Right">
+                    <Border x:Name="OfflineBadge" Visibility="Collapsed" CornerRadius="10" Padding="8,2" VerticalAlignment="Center"
+                            Background="{ThemeResource SystemFillColorCautionBackgroundBrush}"
+                            ToolTipService.ToolTip="{local:Translate Key='Немає підключення до інтернету — локальні профілі доступні'}">
+                        <TextBlock Text="{local:Translate Key='Офлайн'}" FontSize="12" VerticalAlignment="Center"/>
+                    </Border>
+                    <Button x:Name="AccountsButton" Width="40" Height="40" Padding="4,0"
+                            Margin="0,0,8,0" HorizontalContentAlignment="Center"
+                            VerticalContentAlignment="Center" CornerRadius="20"
+                            Background="Transparent" BorderThickness="0"
+                            AutomationProperties.Name="{local:Translate Key='Акаунти Minecraft'}" ToolTipService.ToolTip="{local:Translate Key='Акаунти Minecraft'}">
                     <Image x:Name="AccountAvatar" Width="28" Height="28" Source="ms-appx:///Assets/PlayerHead.png"
                            AutomationProperties.AccessibilityView="Raw" ImageFailed="AccountAvatarFailed"/>
                     <Button.Flyout>
@@ -60,7 +66,8 @@
                             </MenuFlyoutItem>
                         </MenuFlyout>
                     </Button.Flyout>
-                </Button>
+                    </Button>
+                </StackPanel>
         </Grid>
         <NavigationView x:Name="Navigation" Grid.Row="1"
                         PaneDisplayMode="LeftCompact" IsPaneOpen="False" CompactPaneLength="56" OpenPaneLength="240"
@@ -297,7 +304,10 @@
                                 </PivotItem>
                                 <PivotItem x:Name="ServersTab" Header="{local:Translate Key='Сервери'}">
                                     <StackPanel Spacing="8">
-                                        <Button x:Name="AddServerButton" Content="{local:Translate Key='Додати сервер'}" Click="AddServer" IsEnabled="False"/>
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <Button x:Name="AddServerButton" Content="{local:Translate Key='Додати сервер'}" Click="AddServer" IsEnabled="False"/>
+                                            <Button x:Name="RefreshServersButton" Content="{local:Translate Key='Оновити'}" Click="RefreshServers" IsEnabled="False"/>
+                                        </StackPanel>
                                         <StackPanel x:Name="ServerRows" Spacing="10"/>
                                     </StackPanel>
                                 </PivotItem>

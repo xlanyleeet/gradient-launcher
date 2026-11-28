@@ -62,6 +62,7 @@ pub(super) async fn check() -> super::Result<Value> {
     let packages = packages()?;
     let client = reqwest::Client::builder()
         .user_agent(format!("Gradient-Native/{installed}"))
+        .connect_timeout(Duration::from_secs(3))
         .timeout(Duration::from_secs(12))
         .build()?;
     let endpoint =
@@ -74,7 +75,14 @@ pub(super) async fn check() -> super::Result<Value> {
             .query(&[("per_page", PAGE_SIZE), ("page", page)])
             .header(reqwest::header::ACCEPT, "application/vnd.github+json")
             .send()
-            .await?;
+            .await
+            .map_err(|err| -> Box<dyn std::error::Error> {
+                if err.is_connect() || err.is_timeout() {
+                    "Немає підключення до інтернету. Перевірка оновлень недоступна в офлайн-режимі.".into()
+                } else {
+                    err.into()
+                }
+            })?;
         if matches!(response.status().as_u16(), 403 | 429) {
             return Err(
                 "Перевищено ліміт запитів GitHub API. Спробуйте пізніше.".into(),

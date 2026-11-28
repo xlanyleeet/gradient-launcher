@@ -2,6 +2,19 @@
 
 Усі помітні зміни в **Gradient Native** документуються в цьому файлі.
 
+## [0.5.1] - 2026-11-28
+
+### Performance
+- **Швидший старт SQLite ([db.rs](core/packages/app-lib/src/state/db.rs))**: прибрано подвійне синхронне очищення `stale_data_cleanup` з блокуванням `BEGIN IMMEDIATE` під час старту — очищення тепер виконується асинхронно у фоні після запуску, а для WAL-режиму увімкнено `synchronous = NORMAL`, `temp_store = MEMORY` та `cache_size = -16000`.
+- **Оптимізація release-білду ([Cargo.toml](core/Cargo.toml))**: додано `[profile.release.package.gradient-core]` і `[profile.release.package.theseus]` з `opt-level = 3` (зі збереженням `lto = "thin"` та `strip = true`).
+
+### Added & Changed
+- **Кеш пінгу серверів і кнопка «Оновити»**: у WinUI ([MainWindow.Servers.cs](winui/MainWindow.Servers.cs)) і SwiftUI ([ProfileServersView.swift](swiftui/Sources/Gradient/ProfileServersView.swift)) додано кеш статусу серверів із TTL 45 с, скасування застарілих запитів при перемиканні профілів/закритті та кнопку «Оновити» для примусового перепінгу.
+- **Швидкий Offline Mode**:
+  - Додано метод `network_status` у `gradient-core` із кешованою швидкою перевіркою підключення (1.2 с таймаут, 15 с TTL).
+  - У WinUI та SwiftUI з’явився індикатор «Офлайн» у верхній панелі за відсутності мережі.
+  - Завантаження онлайн-аватара (`skin.rs`), перевірка оновлень (`updates.rs`) і синхронізація скіна перед запуском гри (`run.rs`) більше не зависають на довгих мережевих таймаутах — локальні профілі запускаються миттєво.
+
 ## [0.5.0] - 2026-11-28
 
 ### Added

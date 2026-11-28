@@ -105,6 +105,7 @@ public sealed partial class MainWindow : Window
             closed = true;
             ramTimer?.Stop();
             ramTimer = null;
+            CancelServerPings();
             core.EventReceived -= OnCoreEvent;
             trayIcon?.Dispose();
             trayIcon = null;
@@ -131,6 +132,21 @@ public sealed partial class MainWindow : Window
         started.TrySetResult();
         _ = RefreshAccountAvatarBackgroundAsync();
         _ = LoadQuickPlayBackgroundAsync();
+        _ = RefreshNetworkStatusBackgroundAsync();
+    }
+
+    private sealed record NetworkStatus(bool online);
+
+    private async Task RefreshNetworkStatusBackgroundAsync()
+    {
+        if (closed) return;
+        try
+        {
+            var status = await core.Call<NetworkStatus>(new { method = "network_status" });
+            if (!closed)
+                OfflineBadge.Visibility = status.online ? Visibility.Collapsed : Visibility.Visible;
+        }
+        catch { }
     }
 
     private async Task RefreshAccountAvatarBackgroundAsync()
@@ -386,7 +402,9 @@ public sealed partial class MainWindow : Window
             ParentDirectoryButton.IsEnabled = false;
             fileProfile = null;
             ServerRows.Children.Clear();
+            CancelServerPings();
             AddServerButton.IsEnabled = false;
+            RefreshServersButton.IsEnabled = false;
             serverViewKey = null;
             loadedContent = [];
             UpdateAllContentButton.Visibility = Visibility.Collapsed;

@@ -24,6 +24,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 enum Request {
     Library,
     QuickPlay,
+    NetworkStatus,
     CheckUpdate,
     PrepareLauncherUpdate,
     CreateProfileShortcut {
@@ -350,6 +351,26 @@ enum ContentAction {
 
 type PendingLogin = Option<(Instant, theseus::data::MinecraftLoginFlow)>;
 
+static NETWORK_CACHE: tokio::sync::RwLock<Option<(Instant, bool)>> =
+    tokio::sync::RwLock::const_new(None);
+const NETWORK_CACHE_TTL: Duration = Duration::from_secs(15);
+
+pub(crate) async fn is_online() -> bool {
+    if let Some((checked_at, online)) = *NETWORK_CACHE.read().await
+        && checked_at.elapsed() < NETWORK_CACHE_TTL
+    {
+        return online;
+    }
+    let online = tokio::time::timeout(
+        Duration::from_millis(1200),
+        tokio::net::TcpStream::connect("api.modrinth.com:443"),
+    )
+    .await
+    .is_ok_and(|res| res.is_ok());
+    *NETWORK_CACHE.write().await = Some((Instant::now(), online));
+    online
+}
+
 async fn require_stopped(id: &str) -> Result<()> {
     if !process::get_by_instance_id(id).await?.is_empty() {
         return Err("Спочатку закрийте Minecraft для цього профілю.".into());
@@ -463,6 +484,7 @@ async fn handle(
     login: &tokio::sync::Mutex<PendingLogin>,
 ) -> Result<Value> {
     Ok(match request {
+        Request::NetworkStatus => json!({ "online": is_online().await }),
         Request::CheckUpdate => updates::check().await?,
         Request::PrepareLauncherUpdate => {
             if !process::get_all().await?.is_empty() || install::list_jobs(false).await?.iter().any(|job| {

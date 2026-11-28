@@ -332,6 +332,12 @@ lto = "thin"  # Fast multi-threaded link-time optimization
 codegen-units = 16
 panic = "abort"  # Strip expensive panic clean-up logic
 
+[profile.release.package.gradient-core]
+opt-level = 3
+
+[profile.release.package.theseus]
+opt-level = 3
+
 [profile.test]
 inherits = "dev"
 debug = "line-tables-only"

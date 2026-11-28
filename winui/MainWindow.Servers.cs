@@ -10,18 +10,36 @@ public sealed partial class MainWindow
 {
     private sealed record ServerEntry(string id, string name, string address, bool editable);
     private sealed record ServerPing(string? motd, int? online, int? max, long? ping, string? version, string? favicon_png);
+    private static readonly TimeSpan ServerPingCacheTtl = TimeSpan.FromSeconds(45);
+    private readonly Dictionary<string, (DateTimeOffset Timestamp, ServerPing? Ping)> serverPingCache = new(StringComparer.OrdinalIgnoreCase);
+    private CancellationTokenSource? serverPingCts;
+    private ServerEntry[] loadedServers = [];
     private string? serverViewKey;
 
-    private async Task LoadServers(Profile profile)
+    private void CancelServerPings()
+    {
+        serverPingCts?.Cancel();
+        serverPingCts?.Dispose();
+        serverPingCts = null;
+    }
+
+    private async Task LoadServers(Profile profile, bool forceRefresh = false)
     {
         var key = $"{profile.id}/{profile.running}/{profile.quarantined}";
-        if (serverViewKey == key) return;
+        if (!forceRefresh && serverViewKey == key) return;
+        CancelServerPings();
         AddServerButton.IsEnabled = false;
+        RefreshServersButton.IsEnabled = false;
         ServerRows.Children.Clear();
         var servers = await core.Call<ServerEntry[]>(new { method = "servers", id = profile.id });
         if (SelectedProfile?.id != profile.id || !Equals(Details.SelectedItem, ServersTab)) return;
+        loadedServers = servers;
         AddServerButton.IsEnabled = !profile.running && !profile.quarantined;
+        RefreshServersButton.IsEnabled = servers.Length > 0;
         if (servers.Length == 0) ServerRows.Children.Add(new TextBlock { Text = Tr("Серверів ще немає.") });
+        var cts = serverPingCts = new CancellationTokenSource();
+        var pingToken = cts.Token;
+        var now = DateTimeOffset.UtcNow;
         foreach (var server in servers)
         {
             var icon = new Image { Width = 36, Height = 36, Visibility = Visibility.Collapsed };
@@ -66,38 +84,67 @@ public sealed partial class MainWindow
             row.Children.Add(actions);
             ServerRows.Children.Add(row);
 
-            _ = PingServerAsync(profile.id, server.address, icon, statusText, motdText);
+            if (!forceRefresh && serverPingCache.TryGetValue(server.address, out var cached) &&
+                now - cached.Timestamp < ServerPingCacheTtl)
+            {
+                _ = ApplyServerPingAsync(cached.Ping, icon, statusText, motdText);
+            }
+            else
+            {
+                _ = PingServerAsync(profile.id, server.address, icon, statusText, motdText, pingToken);
+            }
         }
         serverViewKey = key;
     }
 
-    private async Task PingServerAsync(string profileId, string address, Image icon, TextBlock statusText, TextBlock motdText)
+    private async Task ApplyServerPingAsync(ServerPing? result, Image icon, TextBlock statusText, TextBlock motdText)
+    {
+        if (result is null)
+        {
+            statusText.Text = Tr("Офлайн");
+            return;
+        }
+        var parts = new List<string>();
+        if (result.online is int on && result.max is int max) parts.Add($"{on}/{max}");
+        if (result.ping is long ms) parts.Add($"{ms} мс");
+        if (!string.IsNullOrWhiteSpace(result.version)) parts.Add(result.version);
+        statusText.Text = parts.Count > 0 ? string.Join(" · ", parts) : Tr("Онлайн");
+        if (!string.IsNullOrWhiteSpace(result.motd))
+        {
+            motdText.Text = result.motd;
+            motdText.Visibility = Visibility.Visible;
+        }
+        if (!string.IsNullOrWhiteSpace(result.favicon_png))
+        {
+            await SetPngSource(icon, result.favicon_png);
+            icon.Visibility = Visibility.Visible;
+        }
+    }
+
+    private async Task PingServerAsync(string profileId, string address, Image icon, TextBlock statusText, TextBlock motdText, CancellationToken token)
     {
         try
         {
             var result = await core.Call<ServerPing>(new { method = "ping_server", address });
-            if (SelectedProfile?.id != profileId || !Equals(Details.SelectedItem, ServersTab)) return;
-            var parts = new List<string>();
-            if (result.online is int on && result.max is int max) parts.Add($"{on}/{max}");
-            if (result.ping is long ms) parts.Add($"{ms} мс");
-            if (!string.IsNullOrWhiteSpace(result.version)) parts.Add(result.version);
-            statusText.Text = parts.Count > 0 ? string.Join(" · ", parts) : Tr("Онлайн");
-            if (!string.IsNullOrWhiteSpace(result.motd))
-            {
-                motdText.Text = result.motd;
-                motdText.Visibility = Visibility.Visible;
-            }
-            if (!string.IsNullOrWhiteSpace(result.favicon_png))
-            {
-                await SetPngSource(icon, result.favicon_png);
-                icon.Visibility = Visibility.Visible;
-            }
+            serverPingCache[address] = (DateTimeOffset.UtcNow, result);
+            if (token.IsCancellationRequested || SelectedProfile?.id != profileId || !Equals(Details.SelectedItem, ServersTab)) return;
+            await ApplyServerPingAsync(result, icon, statusText, motdText);
         }
         catch
         {
-            if (SelectedProfile?.id == profileId && Equals(Details.SelectedItem, ServersTab))
+            serverPingCache[address] = (DateTimeOffset.UtcNow, null);
+            if (!token.IsCancellationRequested && SelectedProfile?.id == profileId && Equals(Details.SelectedItem, ServersTab))
                 statusText.Text = Tr("Офлайн");
         }
+    }
+
+    private async void RefreshServers(object sender, RoutedEventArgs e)
+    {
+        if (SelectedProfile is not { } profile) return;
+        foreach (var server in loadedServers)
+            serverPingCache.Remove(server.address);
+        serverViewKey = null;
+        await Run(() => LoadServers(profile, forceRefresh: true));
     }
 
     private async void AddServer(object sender, RoutedEventArgs e)

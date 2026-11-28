@@ -182,6 +182,10 @@ private struct ProcessMemory: Decodable {
     let max_mib: UInt32
 }
 
+private struct NetworkStatus: Decodable {
+    let online: Bool
+}
+
 private struct LogTargetRequest: Encodable {
     let method: String
     let id: String
@@ -266,6 +270,7 @@ private struct LauncherView: View {
     @State private var processMemory: ProcessMemory?
     @State private var droppedZipURL: URL?
     @State private var droppedSkinURL: URL?
+    @State private var isOffline = false
 
     private var profile: Profile? { profiles.first { $0.id == selectedID } }
     private var filteredProfiles: [Profile] {
@@ -652,6 +657,14 @@ private struct LauncherView: View {
         .toolbar {
             backToolbar
             ToolbarItemGroup {
+                if isOffline {
+                    Label(tr("Офлайн"), systemImage: "wifi.slash")
+                        .font(.caption)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(.orange.opacity(0.18), in: Capsule())
+                        .help(tr("Немає підключення до інтернету — локальні профілі доступні"))
+                }
                 Button(tr("Новий профіль"), systemImage: "plus.square", action: beginCreateProfile)
                 Button(tr("Імпортувати .mrpack"), systemImage: "plus", action: importPack)
                 Button(tr("Імпорт з лаунчера"), systemImage: "folder.badge.plus") { transfer = .importLauncher }
@@ -1465,6 +1478,14 @@ private struct LauncherView: View {
         guard !Task.isCancelled, pollRevision == nil || pollRevision == actionRevision else { return }
         if jobs != nextJobs { jobs = nextJobs }
         refreshAccountsInBackground()
+        refreshNetworkStatusInBackground()
+    }
+
+    private func refreshNetworkStatusInBackground() {
+        Task {
+            guard let status = try? await core.call("network_status", as: NetworkStatus.self) else { return }
+            await MainActor.run { isOffline = !status.online }
+        }
     }
 
     private func refreshAccountsInBackground() {

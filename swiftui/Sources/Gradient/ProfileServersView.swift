@@ -1,6 +1,27 @@
 import AppKit
 import SwiftUI
 
+@MainActor
+private final class ServerPingCache {
+    static let shared = ServerPingCache()
+    private let ttl: TimeInterval = 45
+    private var entries: [String: (timestamp: Date, ping: ProfileServersView.ServerPing?)] = [:]
+
+    func get(_ address: String) -> ProfileServersView.ServerPing?? {
+        let key = address.lowercased()
+        guard let entry = entries[key], Date().timeIntervalSince(entry.timestamp) < ttl else { return nil }
+        return .some(entry.ping)
+    }
+
+    func set(_ address: String, ping: ProfileServersView.ServerPing?) {
+        entries[address.lowercased()] = (Date(), ping)
+    }
+
+    func invalidate(_ address: String) {
+        entries.removeValue(forKey: address.lowercased())
+    }
+}
+
 struct ProfileServersView: View {
     let core: CoreClient
     let profileID: String
@@ -14,7 +35,7 @@ struct ProfileServersView: View {
         let editable: Bool
     }
 
-    private struct ServerPing: Decodable {
+    fileprivate struct ServerPing: Decodable {
         let motd: String?
         let online: Int?
         let max: Int?
@@ -37,11 +58,18 @@ struct ProfileServersView: View {
     @State private var pendingRemoval: Entry?
     @State private var status = ""
     @State private var busy = false
+    @State private var pingTask: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Button(tr("Додати сервер"), systemImage: "plus") { editor = Edit(server: nil, name: "", address: "") }
-                .disabled(busy || !canPlay)
+            HStack(spacing: 8) {
+                Button(tr("Додати сервер"), systemImage: "plus") { editor = Edit(server: nil, name: "", address: "") }
+                    .disabled(busy || !canPlay)
+                Button(tr("Оновити"), systemImage: "arrow.clockwise") {
+                    Task { await run { try await load(forceRefresh: true) } }
+                }
+                .disabled(busy || entries.isEmpty)
+            }
             if entries.isEmpty && !busy { Text(tr("Серверів ще немає.")) }
             if busy { ProgressView().controlSize(.small) }
             if !status.isEmpty { Text(status) }
@@ -75,6 +103,7 @@ struct ProfileServersView: View {
             }
         }
         .task(id: refresh) { await run { try await load() } }
+        .onDisappear { pingTask?.cancel(); pingTask = nil }
         .sheet(item: $editor) { entry in
             ServerEditor(name: entry.name, address: entry.address) { name, address in
                 editor = nil
@@ -114,21 +143,38 @@ struct ProfileServersView: View {
         }
     }
 
-    @MainActor private func load() async throws {
+    @MainActor private func load(forceRefresh: Bool = false) async throws {
+        pingTask?.cancel()
+        pingTask = nil
         entries = try await core.call("servers", ["id": profileID], as: [Entry].self)
+        if forceRefresh {
+            for server in entries { ServerPingCache.shared.invalidate(server.address) }
+        }
         pings = [:]
         failedPings = []
-        let snapshot = entries
-        Task {
-            await withTaskGroup(of: (String, ServerPing?).self) { group in
-                for server in snapshot {
+        var uncached: [Entry] = []
+        for server in entries {
+            if let cached = ServerPingCache.shared.get(server.address) {
+                if let ping = cached { pings[server.id] = ping }
+                else { failedPings.insert(server.id) }
+            } else {
+                uncached.append(server)
+            }
+        }
+        guard !uncached.isEmpty else { return }
+        pingTask = Task {
+            await withTaskGroup(of: (String, String, ServerPing?).self) { group in
+                for server in uncached {
                     group.addTask {
+                        if Task.isCancelled { return (server.id, server.address, nil) }
                         let ping = try? await core.call("ping_server", ["address": server.address], as: ServerPing.self)
-                        return (server.id, ping)
+                        return (server.id, server.address, ping)
                     }
                 }
-                for await (id, ping) in group {
+                for await (id, address, ping) in group {
+                    if Task.isCancelled { return }
                     await MainActor.run {
+                        ServerPingCache.shared.set(address, ping: ping)
                         if let ping { pings[id] = ping }
                         else { failedPings.insert(id) }
                     }

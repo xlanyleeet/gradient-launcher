@@ -74,19 +74,32 @@ async fn default_preview() -> super::Result<Value> {
 pub(super) async fn online_avatar(
     account: &Credentials,
 ) -> super::Result<Option<String>> {
-    let Some(profile) = account.online_profile().await else {
+    if !super::is_online().await {
+        return Ok(None);
+    }
+    let Ok(result) = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        async {
+            let Some(profile) = account.online_profile().await else {
+                return Ok(None);
+            };
+            let Ok(skin) = profile.current_skin() else {
+                return Ok(None);
+            };
+            let mut cached = ONLINE_TEXTURE.lock().await;
+            Ok(Some(
+                load_online_texture(&mut cached, &skin.url)
+                    .await?
+                    .avatar
+                    .clone(),
+            ))
+        },
+    )
+    .await
+    else {
         return Ok(None);
     };
-    let Ok(skin) = profile.current_skin() else {
-        return Ok(None);
-    };
-    let mut cached = ONLINE_TEXTURE.lock().await;
-    Ok(Some(
-        load_online_texture(&mut cached, &skin.url)
-            .await?
-            .avatar
-            .clone(),
-    ))
+    result
 }
 
 async fn load_online_texture<'a>(
