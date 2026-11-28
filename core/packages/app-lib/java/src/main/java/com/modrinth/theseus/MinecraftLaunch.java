@@ -17,9 +17,11 @@ public final class MinecraftLaunch {
         System.setProperty("modrinth.process.args", String.join("\u001f", gameArgs));
 
         final CompletableFuture<Void> waitForLaunch = new CompletableFuture<>();
+        final String authToken = System.getenv("MODRINTH_INTERNAL_IPC_TOKEN");
         TheseusRpc.connectAndStart(
                 System.getProperty("modrinth.internal.ipc.host"),
                 Integer.getInteger("modrinth.internal.ipc.port"),
+                authToken,
                 new RpcHandlers()
                         .handler("set_system_property", String.class, String.class, System::setProperty)
                         .handler("launch", () -> waitForLaunch.complete(null)));

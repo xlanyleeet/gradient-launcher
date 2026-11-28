@@ -9,6 +9,7 @@ namespace Gradient;
 public sealed partial class MainWindow
 {
     private sealed record ServerEntry(string id, string name, string address, bool editable);
+    private sealed record ServerPing(string? motd, int? online, int? max, long? ping, string? version, string? favicon_png);
     private string? serverViewKey;
 
     private async Task LoadServers(Profile profile)
@@ -23,7 +24,22 @@ public sealed partial class MainWindow
         if (servers.Length == 0) ServerRows.Children.Add(new TextBlock { Text = Tr("Серверів ще немає.") });
         foreach (var server in servers)
         {
-            var row = ProfileRow(server.name, server.address);
+            var icon = new Image { Width = 36, Height = 36, Visibility = Visibility.Collapsed };
+            var statusText = new TextBlock { Text = Tr("Перевіряємо…"), TextWrapping = TextWrapping.Wrap, Opacity = 0.85 };
+            var motdText = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Opacity = 0.75 };
+
+            var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            header.Children.Add(icon);
+            var titleStack = new StackPanel { Spacing = 2 };
+            titleStack.Children.Add(new TextBlock { Text = server.name, FontSize = 17, TextWrapping = TextWrapping.Wrap });
+            titleStack.Children.Add(new TextBlock { Text = server.address, TextWrapping = TextWrapping.Wrap, Opacity = 0.75 });
+            header.Children.Add(titleStack);
+
+            var row = new StackPanel { Spacing = 6, Margin = new Thickness(0, 0, 0, 8) };
+            row.Children.Add(header);
+            row.Children.Add(statusText);
+            row.Children.Add(motdText);
+
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             if (!profile.running && !profile.quarantined)
             {
@@ -49,8 +65,39 @@ public sealed partial class MainWindow
             }
             row.Children.Add(actions);
             ServerRows.Children.Add(row);
+
+            _ = PingServerAsync(profile.id, server.address, icon, statusText, motdText);
         }
         serverViewKey = key;
+    }
+
+    private async Task PingServerAsync(string profileId, string address, Image icon, TextBlock statusText, TextBlock motdText)
+    {
+        try
+        {
+            var result = await core.Call<ServerPing>(new { method = "ping_server", address });
+            if (SelectedProfile?.id != profileId || !Equals(Details.SelectedItem, ServersTab)) return;
+            var parts = new List<string>();
+            if (result.online is int on && result.max is int max) parts.Add($"{on}/{max}");
+            if (result.ping is long ms) parts.Add($"{ms} мс");
+            if (!string.IsNullOrWhiteSpace(result.version)) parts.Add(result.version);
+            statusText.Text = parts.Count > 0 ? string.Join(" · ", parts) : Tr("Онлайн");
+            if (!string.IsNullOrWhiteSpace(result.motd))
+            {
+                motdText.Text = result.motd;
+                motdText.Visibility = Visibility.Visible;
+            }
+            if (!string.IsNullOrWhiteSpace(result.favicon_png))
+            {
+                await SetPngSource(icon, result.favicon_png);
+                icon.Visibility = Visibility.Visible;
+            }
+        }
+        catch
+        {
+            if (SelectedProfile?.id == profileId && Equals(Details.SelectedItem, ServersTab))
+                statusText.Text = Tr("Офлайн");
+        }
     }
 
     private async void AddServer(object sender, RoutedEventArgs e)

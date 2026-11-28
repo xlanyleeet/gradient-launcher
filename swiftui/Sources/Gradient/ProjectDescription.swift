@@ -9,34 +9,126 @@ struct ProjectDescription: View {
     }
 
     private enum Block {
-        case text(String)
+        case heading(level: Int, text: String)
+        case paragraph(String)
+        case code(String)
+        case quote(String)
+        case list(ordered: Bool, items: [String])
+        case image(label: String, url: URL)
         case badges([Badge])
     }
 
     private static let linkedImage = try! NSRegularExpression(
         pattern: #"\[!\[([^\]\r\n]*)\]\(\s*<?(https://[^\s<>()]+)>?\s*\)\]\(\s*<?(https://[^\s<>()]+)>?\s*\)"#
     )
+    private static let standaloneImage = try! NSRegularExpression(
+        pattern: #"^!\[([^\]\r\n]*)\]\(\s*<?(https://[^\s<>()]+)>?\s*\)$"#
+    )
+    private static let bulletItem = try! NSRegularExpression(pattern: #"^[-*+]\s+(.*)$"#)
+    private static let orderedItem = try! NSRegularExpression(pattern: #"^\d+[.)]\s+(.*)$"#)
 
     private let blocks: [Block]
 
     init(_ markdown: String) {
-        let paragraphs = markdown
+        let lines = markdown
             .replacingOccurrences(of: "\r\n", with: "\n")
-            .components(separatedBy: "\n\n")
+            .components(separatedBy: "\n")
         var parsed: [Block] = []
-        var text: [String] = []
-        for paragraph in paragraphs {
-            if let badges = Self.badges(in: paragraph) {
-                if !text.isEmpty {
-                    parsed.append(.text(text.joined(separator: "\n\n")))
-                    text.removeAll()
-                }
+        var index = 0
+        var paragraphBuffer: [String] = []
+
+        func flushParagraph() {
+            let joined = paragraphBuffer.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            paragraphBuffer.removeAll()
+            guard !joined.isEmpty else { return }
+            if let badges = Self.badges(in: joined) {
                 parsed.append(.badges(badges))
             } else {
-                text.append(paragraph)
+                parsed.append(.paragraph(joined))
             }
         }
-        if !text.isEmpty { parsed.append(.text(text.joined(separator: "\n\n"))) }
+
+        while index < lines.count {
+            let line = lines[index]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+
+            if trimmed.hasPrefix("```") {
+                flushParagraph()
+                index += 1
+                var codeLines: [String] = []
+                while index < lines.count && !lines[index].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                    codeLines.append(lines[index])
+                    index += 1
+                }
+                if index < lines.count { index += 1 }
+                parsed.append(.code(codeLines.joined(separator: "\n")))
+                continue
+            }
+
+            if trimmed.isEmpty {
+                flushParagraph()
+                index += 1
+                continue
+            }
+
+            if let heading = Self.parseHeading(trimmed) {
+                flushParagraph()
+                parsed.append(.heading(level: heading.0, text: heading.1))
+                index += 1
+                continue
+            }
+
+            if let img = Self.parseStandaloneImage(trimmed) {
+                flushParagraph()
+                parsed.append(.image(label: img.0, url: img.1))
+                index += 1
+                continue
+            }
+
+            if trimmed.hasPrefix(">") {
+                flushParagraph()
+                var quoteLines: [String] = []
+                while index < lines.count {
+                    let t = lines[index].trimmingCharacters(in: .whitespaces)
+                    guard t.hasPrefix(">") else { break }
+                    let body = t.dropFirst().trimmingCharacters(in: .whitespaces)
+                    quoteLines.append(body)
+                    index += 1
+                }
+                parsed.append(.quote(quoteLines.joined(separator: "\n")))
+                continue
+            }
+
+            if let firstBullet = Self.matchList(Self.bulletItem, in: trimmed) {
+                flushParagraph()
+                var items = [firstBullet]
+                index += 1
+                while index < lines.count,
+                      let next = Self.matchList(Self.bulletItem, in: lines[index].trimmingCharacters(in: .whitespaces)) {
+                    items.append(next)
+                    index += 1
+                }
+                parsed.append(.list(ordered: false, items: items))
+                continue
+            }
+
+            if let firstOrdered = Self.matchList(Self.orderedItem, in: trimmed) {
+                flushParagraph()
+                var items = [firstOrdered]
+                index += 1
+                while index < lines.count,
+                      let next = Self.matchList(Self.orderedItem, in: lines[index].trimmingCharacters(in: .whitespaces)) {
+                    items.append(next)
+                    index += 1
+                }
+                parsed.append(.list(ordered: true, items: items))
+                continue
+            }
+
+            paragraphBuffer.append(line)
+            index += 1
+        }
+        flushParagraph()
         blocks = parsed
     }
 
@@ -44,8 +136,45 @@ struct ProjectDescription: View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(blocks.indices, id: \.self) { index in
                 switch blocks[index] {
-                case let .text(text):
-                    Text(text).textSelection(.enabled)
+                case let .heading(level, text):
+                    inlineText(text)
+                        .font(level <= 2 ? .title2.bold() : .headline)
+                        .textSelection(.enabled)
+                        .padding(.top, 4)
+                case let .paragraph(text):
+                    inlineText(text).textSelection(.enabled)
+                case let .code(code):
+                    ScrollView(.horizontal) {
+                        Text(code)
+                            .font(.system(.callout, design: .monospaced))
+                            .textSelection(.enabled)
+                            .padding(10)
+                    }
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                case let .quote(text):
+                    HStack(spacing: 10) {
+                        Rectangle().fill(Color.accentColor.opacity(0.6)).frame(width: 3)
+                        inlineText(text).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                case let .list(ordered, items):
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(items.indices, id: \.self) { pos in
+                            HStack(alignment: .top, spacing: 8) {
+                                Text(ordered ? "\(pos + 1)." : "•")
+                                    .foregroundStyle(.secondary)
+                                inlineText(items[pos]).textSelection(.enabled)
+                            }
+                        }
+                    }
+                case let .image(label, url):
+                    AsyncImage(url: url) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFit().frame(maxWidth: 520, maxHeight: 280)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        } else if !label.isEmpty {
+                            Text(label).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                 case let .badges(badges):
                     BadgeRow {
                         ForEach(badges.indices, id: \.self) { position in
@@ -55,6 +184,19 @@ struct ProjectDescription: View {
                 }
             }
         }
+    }
+
+    private func inlineText(_ raw: String) -> Text {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        if var attributed = try? AttributedString(markdown: raw, options: options) {
+            for run in attributed.runs {
+                if let link = run.link, link.scheme?.lowercased() != "https" {
+                    attributed[run.range].link = nil
+                }
+            }
+            return Text(attributed)
+        }
+        return Text(raw)
     }
 
     private func badgeLink(_ badge: Badge) -> some View {
@@ -75,6 +217,36 @@ struct ProjectDescription: View {
         .buttonStyle(.plain)
         .accessibilityLabel(Text(badge.label))
         .help(badge.label)
+    }
+
+    private static func parseHeading(_ line: String) -> (Int, String)? {
+        var level = 0
+        for ch in line {
+            if ch == "#" && level < 6 { level += 1 }
+            else { break }
+        }
+        guard level > 0, line.dropFirst(level).first == " " else { return nil }
+        return (level, String(line.dropFirst(level + 1)).trimmingCharacters(in: .whitespaces))
+    }
+
+    private static func parseStandaloneImage(_ line: String) -> (String, URL)? {
+        let range = NSRange(line.startIndex..., in: line)
+        guard let match = standaloneImage.firstMatch(in: line, range: range),
+              let labelRange = Range(match.range(at: 1), in: line),
+              let urlRange = Range(match.range(at: 2), in: line),
+              let url = URL(string: String(line[urlRange])), url.host != nil else {
+            return nil
+        }
+        return (String(line[labelRange]), url)
+    }
+
+    private static func matchList(_ regex: NSRegularExpression, in line: String) -> String? {
+        let range = NSRange(line.startIndex..., in: line)
+        guard let match = regex.firstMatch(in: line, range: range),
+              let itemRange = Range(match.range(at: 1), in: line) else {
+            return nil
+        }
+        return String(line[itemRange])
     }
 
     private static func badges(in paragraph: String) -> [Badge]? {

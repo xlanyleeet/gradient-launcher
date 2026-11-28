@@ -10,9 +10,16 @@ namespace Gradient;
 
 public sealed partial class MainWindow
 {
-    public sealed record Account(string id, string name, bool selected, string? avatar_url, string? avatar_png = null)
+    public sealed record Account(string id, string name, bool selected, string? avatar_url, string? avatar_png = null, bool needs_reauth = false)
     {
-        public string Label => selected ? Tr("{0} · Основний", name) : name;
+        public string Label
+        {
+            get
+            {
+                var label = selected ? Tr("{0} · Основний", name) : name;
+                return needs_reauth ? $"{label}{Tr(" · Потрібен вхід")}" : label;
+            }
+        }
     }
 
     private ContentDialog Editor(string title, object content, string action) => new()
@@ -68,6 +75,9 @@ public sealed partial class MainWindow
     }, waitForCore: true);
 
     private sealed record SkinPreview(string preview, string variant);
+    private sealed record SkinEntry(string texture_key, string? name, string variant, string? cape_id, string source, bool is_equipped);
+    private sealed record CapeEntry(string id, string name, bool is_equipped);
+    private sealed record SkinLibraryData(bool online, SkinEntry[] skins, CapeEntry[] capes);
 
     private async void ManageSkin(object sender, RoutedEventArgs e) => await Run(async () =>
     {
@@ -75,16 +85,98 @@ public sealed partial class MainWindow
         var image = new Image { Width = 92, Height = 184, HorizontalAlignment = HorizontalAlignment.Center };
         var notice = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var choose = new Button { Content = Tr("Вибрати PNG") };
+        var capePicker = new ComboBox { Header = Tr("Плащ"), HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
+        var skinsPanel = new StackPanel { Spacing = 6 };
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(image);
         panel.Children.Add(model);
         panel.Children.Add(choose);
+        panel.Children.Add(capePicker);
+        panel.Children.Add(skinsPanel);
         panel.Children.Add(notice);
-        var dialog = Editor(Tr("Скін активного Minecraft-акаунта"), panel, Tr("Застосувати"));
+        var dialog = Editor(Tr("Скін активного Minecraft-акаунта"), new ScrollViewer { Content = panel, MaxHeight = 460 }, Tr("Застосувати"));
         dialog.SecondaryButtonText = Tr("Скинути скін і плащ");
         dialog.IsPrimaryButtonEnabled = false;
         string? path = null;
+        var updatingCapePicker = false;
         string Variant() => model.SelectedIndex == 1 ? "slim" : "classic";
+
+        async Task RefreshCurrentPreviewAndLibrary()
+        {
+            var active = await core.Call<SkinPreview?>(new { method = "current_skin_preview" });
+            if (active is not null)
+            {
+                model.SelectedIndex = active.variant == "slim" ? 1 : 0;
+                await SetSkinPreview(image, active);
+            }
+            var lib = await core.Call<SkinLibraryData>(new { method = "skin_library" });
+            skinsPanel.Children.Clear();
+            if (!lib.online)
+            {
+                capePicker.Visibility = Visibility.Collapsed;
+                return;
+            }
+            var capeItems = new List<CapeEntry> { new("", Tr("Без плаща"), lib.capes.All(c => !c.is_equipped)) };
+            capeItems.AddRange(lib.capes);
+            updatingCapePicker = true;
+            try
+            {
+                capePicker.ItemsSource = capeItems;
+                capePicker.DisplayMemberPath = "name";
+                capePicker.SelectedItem = capeItems.FirstOrDefault(c => c.is_equipped) ?? capeItems[0];
+                capePicker.Visibility = lib.capes.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            }
+            finally { updatingCapePicker = false; }
+
+            if (lib.skins.Length > 0)
+            {
+                skinsPanel.Children.Add(new TextBlock { Text = Tr("Бібліотека скінів"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                foreach (var skin in lib.skins.Take(12))
+                {
+                    var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                    var title = string.IsNullOrWhiteSpace(skin.name) ? skin.texture_key[..Math.Min(8, skin.texture_key.Length)] : skin.name;
+                    row.Children.Add(new TextBlock
+                    {
+                        Text = skin.is_equipped ? $"{title} · {Tr("Активний")}" : title,
+                        VerticalAlignment = VerticalAlignment.Center
+                    });
+                    if (!skin.is_equipped)
+                    {
+                        var equip = new Button { Content = Tr("Надягти") };
+                        equip.Click += async (_, _) =>
+                        {
+                            equip.IsEnabled = false;
+                            try
+                            {
+                                await core.Call<JsonElement>(new { method = "equip_skin", texture_key = skin.texture_key, cape_id = skin.cape_id });
+                                await RefreshAccountAvatar();
+                                await RefreshCurrentPreviewAndLibrary();
+                            }
+                            catch (Exception error) { notice.Text = error.Message; }
+                            finally { equip.IsEnabled = true; }
+                        };
+                        row.Children.Add(equip);
+                    }
+                    if (skin.source == "custom" && !skin.is_equipped)
+                    {
+                        var remove = new Button { Content = Tr("Видалити") };
+                        remove.Click += async (_, _) =>
+                        {
+                            remove.IsEnabled = false;
+                            try
+                            {
+                                await core.Call<JsonElement>(new { method = "remove_skin", texture_key = skin.texture_key });
+                                await RefreshCurrentPreviewAndLibrary();
+                            }
+                            catch (Exception error) { notice.Text = error.Message; }
+                            finally { remove.IsEnabled = true; }
+                        };
+                        row.Children.Add(remove);
+                    }
+                    skinsPanel.Children.Add(row);
+                }
+            }
+        }
 
         async Task LoadDraft()
         {
@@ -101,16 +193,21 @@ public sealed partial class MainWindow
             finally { dialog.IsSecondaryButtonEnabled = model.IsEnabled = choose.IsEnabled = true; }
         }
 
-        try
-        {
-            var active = await core.Call<SkinPreview?>(new { method = "current_skin_preview" });
-            if (active is not null)
-            {
-                model.SelectedIndex = active.variant == "slim" ? 1 : 0;
-                await SetSkinPreview(image, active);
-            }
-        }
+        try { await RefreshCurrentPreviewAndLibrary(); }
         catch (Exception error) { notice.Text = error.Message; }
+
+        capePicker.SelectionChanged += async (_, _) =>
+        {
+            if (updatingCapePicker || capePicker.Visibility != Visibility.Visible || capePicker.SelectedItem is not CapeEntry selected || selected.is_equipped)
+                return;
+            try
+            {
+                await core.Call<JsonElement>(new { method = "equip_cape", cape_id = string.IsNullOrEmpty(selected.id) ? null : selected.id });
+                await RefreshCurrentPreviewAndLibrary();
+                notice.Text = Tr("Плащ оновлено.");
+            }
+            catch (Exception error) { notice.Text = error.Message; }
+        };
 
         model.SelectionChanged += async (_, _) => await LoadDraft();
         choose.Click += async (_, _) =>
@@ -324,6 +421,8 @@ public sealed partial class MainWindow
         var label = active is null ? Tr("Акаунти Minecraft") : Tr("Акаунти Minecraft · {0}", active.name);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(AccountsButton, label);
         ToolTipService.SetToolTip(AccountsButton, label);
+        if (active?.needs_reauth == true)
+            Status.Text = Tr("Сесія Microsoft закінчилася або недоступна на цьому ПК. Увійдіть у Microsoft повторно.");
     }
 
     private static readonly Uri DefaultAccountAvatar = new("ms-appx:///Assets/PlayerHead.png");

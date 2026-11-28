@@ -80,3 +80,30 @@ pub async fn wait_for(uuid: Uuid) -> crate::Result<()> {
 
     Ok(())
 }
+
+pub async fn get_instance_memory_mib(
+    instance_id: &str,
+) -> crate::Result<Option<u64>> {
+    let state = State::get().await?;
+    let pids = state.process_manager.get_instance_pids(instance_id);
+    if pids.is_empty() {
+        return Ok(None);
+    }
+    let total_bytes = tokio::task::spawn_blocking(move || {
+        let sys_pids: Vec<sysinfo::Pid> =
+            pids.into_iter().map(sysinfo::Pid::from_u32).collect();
+        let mut system = sysinfo::System::new();
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&sys_pids),
+            true,
+            sysinfo::ProcessRefreshKind::nothing().with_memory(),
+        );
+        sys_pids
+            .iter()
+            .filter_map(|pid| system.process(*pid))
+            .map(|proc| proc.memory())
+            .sum::<u64>()
+    })
+    .await?;
+    Ok(Some(total_bytes / (1024 * 1024)))
+}

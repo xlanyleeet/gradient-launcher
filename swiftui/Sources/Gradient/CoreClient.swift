@@ -14,10 +14,11 @@ actor CoreClient {
     private var process: Process?
     private var input: FileHandle?
     private var readerTask: Task<Void, Never>?
+    private var stderrTask: Task<Void, Never>?
     private var connectionID = 0
-    private var pendingReply: CheckedContinuation<Data, Error>?
-    private var inFlight = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var nextRequestID: UInt64 = 0
+    private var pendingReplies: [UInt64: CheckedContinuation<Data, Error>] = [:]
+    private var stderrLines: [String] = []
     private(set) var isSuspendedForUpdate = false
 
     init() {
@@ -32,33 +33,25 @@ actor CoreClient {
     }
 
     func send<T: Decodable, Request: Encodable>(_ request: Request, as _: T.Type) async throws -> T {
-        while inFlight {
-            await withCheckedContinuation { continuation in
-                waiters.append(continuation)
-            }
-        }
-        inFlight = true
-        defer {
-            inFlight = false
-            if !waiters.isEmpty {
-                waiters.removeFirst().resume()
-            }
-        }
-
         guard !isSuspendedForUpdate else { throw CoreError(tr("Дочекайтеся завершення оновлення Gradient.")) }
         if process?.isRunning != true {
             try connect()
         }
-        var line = try JSONEncoder().encode(request)
+
+        nextRequestID += 1
+        let requestID = nextRequestID
+        var payloadObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any] ?? [:]
+        payloadObject["id"] = requestID
+        var line = try JSONSerialization.data(withJSONObject: payloadObject)
         line.append(10)
         guard let input else { throw CoreError(tr("Канал ядра закрито.")) }
 
         let replyData: Data = try await withCheckedThrowingContinuation { continuation in
-            pendingReply = continuation
+            pendingReplies[requestID] = continuation
             do {
                 try input.write(contentsOf: line)
             } catch {
-                pendingReply = nil
+                pendingReplies.removeValue(forKey: requestID)
                 continuation.resume(throwing: error)
             }
         }
@@ -70,9 +63,17 @@ actor CoreClient {
         guard let child = process else { return }
         readerTask?.cancel()
         readerTask = nil
+        stderrTask?.cancel()
+        stderrTask = nil
         try input?.close()
-        child.waitUntilExit()
-        failPendingReply(id: connectionID)
+        let deadline = Date().addingTimeInterval(15)
+        while child.isRunning && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        if child.isRunning {
+            child.terminate()
+        }
+        failPendingReplies(id: connectionID)
         process = nil
         input = nil
         isSuspendedForUpdate = true
@@ -102,24 +103,62 @@ actor CoreClient {
         child.environment = childEnvironment
         let toCore = Pipe()
         let fromCore = Pipe()
+        let errCore = Pipe()
         child.executableURL = executable
         child.standardInput = toCore
         child.standardOutput = fromCore
+        child.standardError = errCore
+        stderrLines.removeAll()
         try child.run()
         process = child
         input = toCore.fileHandleForWriting
+
+        let errOutput = errCore.fileHandleForReading
+        stderrTask?.cancel()
+        stderrTask = Task.detached { [weak self] in
+            var buf = Data()
+            while !Task.isCancelled {
+                if let newline = buf.firstIndex(of: 10) {
+                    let lineData = Data(buf[..<newline])
+                    buf.removeSubrange(...newline)
+                    if let text = String(data: lineData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !text.isEmpty {
+                        await self?.appendStderr(text)
+                    }
+                    continue
+                }
+                let chunk = errOutput.availableData
+                if chunk.isEmpty { break }
+                buf.append(chunk)
+            }
+            if let rest = String(data: buf, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !rest.isEmpty {
+                await self?.appendStderr(rest)
+            }
+            try? errOutput.close()
+        }
 
         let output = fromCore.fileHandleForReading
         var buffer = Data()
         do {
             let helloData = try readLineSync(from: output, buffer: &buffer)
             let hello = try JSONDecoder().decode(Hello.self, from: helloData)
-            guard hello.version == 1 else { throw CoreError(tr("Несумісна версія ядра.")) }
+            guard hello.version == 1 || hello.version == 2 else { throw CoreError(tr("Несумісна версія ядра.")) }
         } catch {
+            stderrTask?.cancel()
+            stderrTask = nil
+            if let remaining = try? errOutput.readToEnd(),
+               let text = String(data: remaining, encoding: .utf8) {
+                for line in text.split(whereSeparator: \.isNewline) {
+                    let trimmed = String(line).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty { appendStderr(trimmed) }
+                }
+            }
             try? input?.close()
             process = nil
             input = nil
-            throw error
+            let detail = coreExitedMessage()
+            throw detail != tr("Ядро завершило роботу. Перевірте каталог даних.") ? CoreError(detail) : error
         }
 
         connectionID += 1
@@ -145,21 +184,43 @@ actor CoreClient {
                 buf.append(chunk)
             }
             try? output.close()
-            await self?.failPendingReply(id: activeID)
+            await self?.failPendingReplies(id: activeID)
         }
     }
 
-    private func deliverReply(_ data: Data, id: Int) {
-        guard id == connectionID, let continuation = pendingReply else { return }
-        pendingReply = nil
-        continuation.resume(returning: data)
+    private func appendStderr(_ line: String) {
+        if stderrLines.count >= 20 {
+            stderrLines.removeFirst()
+        }
+        stderrLines.append(line)
     }
 
-    private func failPendingReply(id: Int) {
+    private func coreExitedMessage() -> String {
+        let detail = stderrLines.suffix(3).joined(separator: " ")
+        return detail.isEmpty ? tr("Ядро завершило роботу. Перевірте каталог даних.") : detail
+    }
+
+    private func deliverReply(_ data: Data, id: Int) {
         guard id == connectionID else { return }
-        if let continuation = pendingReply {
-            pendingReply = nil
-            continuation.resume(throwing: CoreError(tr("Ядро завершило роботу. Перевірте каталог даних.")))
+        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let requestID = (object["id"] as? NSNumber)?.uint64Value,
+           let continuation = pendingReplies.removeValue(forKey: requestID) {
+            continuation.resume(returning: data)
+            return
+        }
+        if let firstKey = pendingReplies.keys.first,
+           let continuation = pendingReplies.removeValue(forKey: firstKey) {
+            continuation.resume(returning: data)
+        }
+    }
+
+    private func failPendingReplies(id: Int) {
+        guard id == connectionID else { return }
+        let message = coreExitedMessage()
+        let continuations = pendingReplies.values
+        pendingReplies.removeAll()
+        for continuation in continuations {
+            continuation.resume(throwing: CoreError(message))
         }
         process = nil
         input = nil

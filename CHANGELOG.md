@@ -1,0 +1,43 @@
+# Changelog
+
+Усі помітні зміни в **Gradient Native** документуються в цьому файлі.
+
+## [0.5.0] - 2026-11-28
+
+### Added
+- **Живий статус серверів**: асинхронний пінг серверів (`ping_server`) у вкладці «Сервери» з відображенням кількості гравців, пінгу, версії, MOTD та іконки сервера у WinUI і SwiftUI.
+- **Crash Doctor і завантаження логів на mclo.gs**: автоматичний та ручний аналіз логів/звітів про збої (`analyze_crash`: `OutOfMemoryError`, несумісна Java, відсутні залежності, конфлікти Mixin, збої GPU/OpenGL) із швидким переходом до налаштувань та завантаженням логу на `mclo.gs` (`upload_log`) з автоматичним копіюванням посилання.
+- **Drag & Drop у вікно лаунчера**: перетягування `.mrpack` для імпорту, `.jar`/`.zip` для додавання модів/ресурспаків/шейдерів/датапаків в активний профіль та `.png` для зміни скіна.
+- **Бібліотека скінів і плащі (Capes)**: перегляд, перемикання і видалення збережених скінів (`skin_library`, `equip_skin`, `remove_skin`) та вибір плаща (`equip_cape`) у WinUI і SwiftUI.
+- **Живий індикатор RAM**: відображення поточного споживання оперативної пам’яті запущеного процесу Minecraft у шапці профілю (`process_memory`).
+- **Повноцінний Markdown на macOS**: [ProjectDescription.swift](swiftui/Sources/Gradient/ProjectDescription.swift) тепер рендерить заголовки, блоки коду, цитати, списки, зображення та форматовані посилання.
+
+### Security
+- **Безпека токенів (`token_crypto`)**: видалено тихий fallback у plaintext при помилці DPAPI (Windows) або Keychain (macOS); помилки шифрування/дешифрування тепер явно повертаються як `Result`, ключі та розшифровані буфери затираються в пам’яті, тимчасові збої Keychain на macOS не кешуються, а сам Keychain переведено на сучасний `SecItemCopyMatching`/`SecItemAdd` із `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`.
+- **Захист OAuth-логіну в логах і мережі**: приховано `code`, `verifier` та `session_id` з `#[tracing::instrument]` і `Debug`-виводу `MinecraftLoginFlow`; усі запити Microsoft/Xbox/Mojang і `sessionserver.mojang.com` переведено на `REQWEST_CLIENT` із `.https_only(true)`.
+- **Автентифікація локального `RpcServer`**: додано одноразовий криптографічний токен (`MODRINTH_INTERNAL_IPC_TOKEN`), перевірку першого рядка з таймаутом 10 с та обмеження довжини рядка `LinesCodec` (1 МіБ) у Rust-сервері та Java-обгортці `MinecraftLaunch`/`TheseusRpc`.
+- **Перевірка завантаження Java (JRE)**: додано валідацію HTTPS-URL, перевірку `sha256_hash` архіву Zulu перед розпакуванням та перевірку безпечності кореневої директорії архіву перед видаленням/розпакуванням.
+- **Імпорт, файли та діагностика**: додано валідацію `iconKey` проти Path Traversal при імпорті з MultiMC/PrismLauncher; усунено TOCTOU у `save_instance_file_as` через атомарний `NamedTempFile::persist`; додано редагування Bearer/JWT/OAuth токенів, `CURSEFORGE_API_KEY` та домашнього каталогу користувача в експорті діагностики.
+- **Обмеження OAuth WebView**: на Windows (`WebView2`) та macOS (`WKWebView`) додано allowlist доменів Microsoft/Xbox OAuth, вимкнено DevTools, контекстне меню та спливаючі вікна, а тимчасові папки `GradientOAuth-*` очищаються з повторними спробами та при старті.
+
+### Changed
+- **Протокол IPC v2**: `gradient-core`, `CoreClient.cs` (WinUI) та `CoreClient.swift` (SwiftUI) переведено на мультиплексовані запити з кореляцією за `id`, паралельною обробкою в `tokio::spawn`, обмеженими каналами (`mpsc::channel`) та таймаутами на клієнтах.
+- **CI/CD**: у `.github/workflows/native-build.yml` сервер міток часу Authenticode переведено на `https://timestamp.digicert.com`, усі GitHub Actions закріплено за повними commit SHA, а для релізних тегів без секретів підпису додано попередження.
+- **Швидкий старт бібліотеки**: у WinUI та SwiftUI `library` тепер завантажується першою без очікування мережевих запитів акаунтів/аватарок Mojang і сканування `quick_play`, які виконуються паралельно у фоні.
+
+### Fixed
+- **Діагностика `gradient-core` при запущеній грі**: перехоплено `stderr` ядра у WinUI та SwiftUI (із збереженням у `core-stderr.log` на Windows) та додано зрозуміле повідомлення при блокуванні `gradient-native.lock` фоновим процесом гри.
+- **Фонове приховування вікна WinUI під час активної гри або завантаження**: закриття вікна `Gradient.WinUI.exe` при активному процесі Minecraft або черзі встановлення тепер ховає вікно у фон (за аналогією з Modrinth App) і відновлює його при повторному відкритті, а після завершення роботи автоматично закриває застосунок.
+- **Системний трей Windows**: додано іконку в системному треї (`TrayIcon.cs`) під час роботи у фоні з меню *«Відкрити Gradient»* та *«Вийти»*.
+- **Явне сповіщення про повторний вхід у Microsoft**: при неможливості розшифрувати збережений токен (наприклад, після перенесення профілю на інший ПК) `Credentials.needs_reauth` позначає акаунт у WinUI та SwiftUI та показує банер із проханням увійти повторно.
+- **Оновлення лаунчера (`updates.rs`)**: виправлено `strip_prefix` замість `trim_start_matches`, додано ліміт пагінації GitHub API (`MAX_PAGES = 5`) та обробку 403/429 rate limit.
+- **macOS `suspendForUpdate`**: прибрано блокуючий `waitUntilExit()` з актора `CoreClient` на користь асинхронного очікування з таймаутом 15 с.
+
+## [0.4.0] - 2026-11-26
+
+### Added
+- **Push-події замість polling**: стрімінг NDJSON-подій (`job`, `process`, `instance`, `log`) з `gradient-core`.
+- **Discord Rich Presence**: додано `.large_image("launcher")` у `app-lib`.
+
+### Fixed
+- **Microsoft OAuth у WinUI**: адаптивний розмір `WebView2` і збільшені `ContentDialogMaxWidth` / `ContentDialogMaxHeight`.

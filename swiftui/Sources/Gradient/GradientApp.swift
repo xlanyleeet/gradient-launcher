@@ -78,6 +78,7 @@ private struct Account: Decodable, Identifiable, Equatable {
     let selected: Bool
     let avatar_url: URL?
     let avatar_png: Data?
+    let needs_reauth: Bool?
 }
 
 private struct QuickEntry: Decodable, Hashable {
@@ -164,6 +165,30 @@ private struct Screenshot: Decodable, Identifiable {
     var id: String { filename }
 }
 
+private struct CrashDiagnosis: Decodable {
+    let detected: Bool
+    let kind: String?
+    let summary: String
+    let details: String
+    let suggestion: String
+}
+
+private struct LogUploadResult: Decodable {
+    let url: URL
+}
+
+private struct ProcessMemory: Decodable {
+    let used_mib: UInt64?
+    let max_mib: UInt32
+}
+
+private struct LogTargetRequest: Encodable {
+    let method: String
+    let id: String
+    let kind: String?
+    let filename: String?
+}
+
 private struct LauncherView: View {
     let core: CoreClient
     @Environment(\.colorScheme) private var colorScheme
@@ -236,6 +261,11 @@ private struct LauncherView: View {
     @State private var accounts: [Account] = []
     @State private var profileToRemove: Profile?
     @State private var accountToRemove: Account?
+    @State private var crashDiagnosis: CrashDiagnosis?
+    @State private var uploadedLogURL: URL?
+    @State private var processMemory: ProcessMemory?
+    @State private var droppedZipURL: URL?
+    @State private var droppedSkinURL: URL?
 
     private var profile: Profile? { profiles.first { $0.id == selectedID } }
     private var filteredProfiles: [Profile] {
@@ -299,6 +329,19 @@ private struct LauncherView: View {
             Task { await perform(loadSelection) }
         }
         .onChange(of: selectedScreenshot) { updateScreenshotPreview() }
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            handleFileDrop(providers)
+        }
+        .task(id: profile?.running == true ? profile?.id : nil) {
+            processMemory = nil
+            guard let runningProfile = profile, runningProfile.running else { return }
+            while !Task.isCancelled {
+                if let mem = try? await core.call("process_memory", ["id": runningProfile.id], as: ProcessMemory.self) {
+                    processMemory = mem
+                }
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
     }
 
     private var launcherConfirmations: some View {
@@ -354,6 +397,29 @@ private struct LauncherView: View {
         } message: { entry in
             Text(tr("«{0}» і його локальні файли буде видалено.", String(describing: entry.name)))
         }
+        .confirmationDialog(tr("Додати .zip у профіль"), isPresented: Binding(
+            get: { droppedZipURL != nil },
+            set: { if !$0 { droppedZipURL = nil } }
+        ), presenting: droppedZipURL) { url in
+            if let profile, !profile.running && !profile.quarantined {
+                Button(tr("Пакет ресурсів")) { mutate("add_content", ["id": profile.id, "path": url.path, "kind": "resourcepack"], message: tr("Файл додано до профілю.")) }
+                Button(tr("Шейдер")) { mutate("add_content", ["id": profile.id, "path": url.path, "kind": "shaderpack"], message: tr("Файл додано до профілю.")) }
+                Button(tr("Пакет даних")) { mutate("add_content", ["id": profile.id, "path": url.path, "kind": "datapack"], message: tr("Файл додано до профілю.")) }
+            }
+            Button(tr("Скасувати"), role: .cancel) {}
+        } message: { Text($0.lastPathComponent) }
+        .confirmationDialog(tr("Застосувати скін?"), isPresented: Binding(
+            get: { droppedSkinURL != nil },
+            set: { if !$0 { droppedSkinURL = nil } }
+        ), presenting: droppedSkinURL) { url in
+            Button(tr("Класична")) {
+                mutate("upload_skin", ["path": url.path, "variant": "classic"], message: tr("Скін Minecraft застосовано."))
+            }
+            Button(tr("Тонкі руки")) {
+                mutate("upload_skin", ["path": url.path, "variant": "slim"], message: tr("Скін Minecraft застосовано."))
+            }
+            Button(tr("Скасувати"), role: .cancel) {}
+        } message: { Text($0.lastPathComponent) }
     }
 
     private var accountPresentation: some View {
@@ -559,8 +625,12 @@ private struct LauncherView: View {
                 hero
                 VStack(alignment: .leading, spacing: 14) {
                     Divider()
-                    Text(profile.map {
-                        tr("Minecraft {0}   ·   {1}   ·   Останній запуск  {2}", String(describing: $0.version), String(describing: $0.loader), String(describing: $0.last_played ?? "—"))
+                    Text(profile.map { entry in
+                        let base = tr("Minecraft {0}   ·   {1}   ·   Останній запуск  {2}", String(describing: entry.version), String(describing: entry.loader), String(describing: entry.last_played ?? "—"))
+                        if entry.running, let used = processMemory?.used_mib, let max = processMemory?.max_mib {
+                            return "\(base)   ·   RAM: \(used) / \(max) МіБ"
+                        }
+                        return base
                     } ?? tr("Виберіть профіль або імпортуйте модпак."))
                     .font(.callout)
                     Divider()
@@ -718,18 +788,50 @@ private struct LauncherView: View {
             if jobs.isEmpty { Text(tr("Черга порожня.")) }
             ForEach(jobs) { job in jobRow(job) }
         case .log:
-            if profile == nil {
-                Text(tr("Виберіть профіль."))
-            } else {
-                Picker(tr("Джерело логу"), selection: $selectedLog) {
-                    Text(tr("Живий лог")).tag(nil as ArchivedLog?)
-                    ForEach(archivedLogs, id: \.self) { source in
-                        Text(source.label).tag(Optional(source))
+            if let profile {
+                HStack {
+                    Picker(tr("Джерело логу"), selection: $selectedLog) {
+                        Text(tr("Живий лог")).tag(nil as ArchivedLog?)
+                        ForEach(archivedLogs, id: \.self) { source in
+                            Text(source.label).tag(Optional(source))
+                        }
                     }
+                    Button(tr("Аналіз збою")) { analyzeCurrentLog(profile) }
+                        .disabled(busy || log.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button(tr("Завантажити на mclo.gs")) { uploadCurrentLog(profile) }
+                        .disabled(busy || log.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                if let uploadedLogURL {
+                    HStack {
+                        Link(uploadedLogURL.absoluteString, destination: uploadedLogURL)
+                        Button(tr("Копіювати")) {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(uploadedLogURL.absoluteString, forType: .string)
+                        }
+                        .buttonStyle(.link)
+                    }
+                }
+                if let crashDiagnosis {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(crashDiagnosis.summary).font(.headline)
+                        if !crashDiagnosis.details.isEmpty {
+                            Text(crashDiagnosis.details)
+                                .font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled)
+                        }
+                        if !crashDiagnosis.suggestion.isEmpty {
+                            Text(crashDiagnosis.suggestion).font(.callout)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
                 }
                 Text(log.isEmpty ? tr("Лог порожній.") : log)
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
+            } else {
+                Text(tr("Виберіть профіль."))
             }
         case .content, .worlds:
             if let profile {
@@ -1181,6 +1283,9 @@ private struct LauncherView: View {
                 ForEach(accounts) { account in
                     HStack {
                         Text(account.name)
+                        if account.needs_reauth == true {
+                            Text(tr("Потрібен вхід")).font(.caption).foregroundStyle(.orange)
+                        }
                         Spacer()
                         if account.selected {
                             Label(tr("Основний"), systemImage: "checkmark")
@@ -1335,8 +1440,6 @@ private struct LauncherView: View {
 
     @MainActor private func refresh(pollRevision: Int? = nil) async throws {
         let nextProfiles = try await core.call("library", as: [Profile].self)
-        let nextJobs = try await core.call("queue", as: [Job].self)
-        let nextAccounts = try await core.call("accounts", as: [Account].self)
         guard !Task.isCancelled, pollRevision == nil || pollRevision == actionRevision else { return }
         let wasPlaying = profiles.contains(where: \.running)
         let isPlaying = nextProfiles.contains(where: \.running)
@@ -1355,10 +1458,25 @@ private struct LauncherView: View {
             gameWindow = nil
         }
         if profiles != nextProfiles { profiles = nextProfiles }
+        startingLibrary = false
         if selectedID != nil && profile == nil { returnToLibrary(); selectedID = nil }
-        if jobs != nextJobs { jobs = nextJobs }
-        if accounts != nextAccounts { accounts = nextAccounts }
         try await loadSelection()
+        let nextJobs = try await core.call("queue", as: [Job].self)
+        guard !Task.isCancelled, pollRevision == nil || pollRevision == actionRevision else { return }
+        if jobs != nextJobs { jobs = nextJobs }
+        refreshAccountsInBackground()
+    }
+
+    private func refreshAccountsInBackground() {
+        Task {
+            guard let nextAccounts = try? await core.call("accounts", as: [Account].self) else { return }
+            await MainActor.run {
+                if accounts != nextAccounts { accounts = nextAccounts }
+                if nextAccounts.first(where: \.selected)?.needs_reauth == true && status.isEmpty {
+                    status = tr("Сесія Microsoft закінчилася або недоступна на цьому ПК. Увійдіть у Microsoft повторно.")
+                }
+            }
+        }
     }
 
     @MainActor private func loadSelection() async throws {
@@ -1434,7 +1552,77 @@ private struct LauncherView: View {
         if selectedID == profile.id, selectedLog == source {
             log = output
             displayedLog = source
+            crashDiagnosis = nil
+            uploadedLogURL = nil
+            if source?.log_type == "CrashReport" && !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let req = LogTargetRequest(method: "analyze_crash", id: profile.id, kind: source?.log_type, filename: source?.filename)
+                if let diagnosis = try? await core.send(req, as: CrashDiagnosis.self) {
+                    crashDiagnosis = diagnosis
+                }
+            }
         }
+    }
+
+    private func analyzeCurrentLog(_ profile: Profile) {
+        let source = selectedLog
+        Task {
+            await perform {
+                let req = LogTargetRequest(method: "analyze_crash", id: profile.id, kind: source?.log_type, filename: source?.filename)
+                crashDiagnosis = try await core.send(req, as: CrashDiagnosis.self)
+            }
+        }
+    }
+
+    private func uploadCurrentLog(_ profile: Profile) {
+        let source = selectedLog
+        Task {
+            await perform {
+                let req = LogTargetRequest(method: "upload_log", id: profile.id, kind: source?.log_type, filename: source?.filename)
+                let res = try await core.send(req, as: LogUploadResult.self)
+                uploadedLogURL = res.url
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(res.url.absoluteString, forType: .string)
+                status = tr("Посилання на лог скопійовано: {0}", res.url.absoluteString)
+            }
+        }
+    }
+
+    private func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
+        var handled = false
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            handled = true
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let url: URL? = if let data = item as? Data {
+                    URL(dataRepresentation: data, relativeTo: nil)
+                } else {
+                    item as? URL
+                }
+                guard let url else { return }
+                Task { @MainActor in
+                    switch url.pathExtension.lowercased() {
+                    case "mrpack":
+                        requestPackImport(url)
+                    case "jar":
+                        if let profile, !profile.running && !profile.quarantined {
+                            mutate("add_content", ["id": profile.id, "path": url.path, "kind": "mod"], message: tr("Файл додано до профілю."))
+                        } else {
+                            status = tr("Виберіть зупинений профіль, щоб додати файл.")
+                        }
+                    case "zip":
+                        if let profile, !profile.running && !profile.quarantined {
+                            droppedZipURL = url
+                        } else {
+                            status = tr("Виберіть зупинений профіль, щоб додати файл.")
+                        }
+                    case "png":
+                        droppedSkinURL = url
+                    default:
+                        break
+                    }
+                }
+            }
+        }
+        return handled
     }
 
     @MainActor private func perform(_ action: () async throws -> Void) async {
@@ -1537,13 +1725,27 @@ private struct MicrosoftWebView: NSViewRepresentable {
 
         init(complete: @escaping (String?, String?) -> Void) { self.complete = complete }
 
+        private static func isAllowedOAuthURL(_ url: URL) -> Bool {
+            guard url.scheme == "https", let host = url.host?.lowercased() else { return false }
+            let allowed = [
+                "login.live.com", "login.microsoftonline.com", "account.live.com",
+                "account.microsoft.com", "sisu.xboxlive.com", "login.microsoft.com",
+                "msftauth.net", "msauth.net", "aadcdn.msftauth.net", "aadcdn.msauth.net",
+                "logincdn.msauth.net", "logincdn.msftauth.net"
+            ]
+            return allowed.contains { host == $0 || host.hasSuffix("." + $0) }
+        }
+
         func webView(
             _ webView: WKWebView,
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
         ) {
-            guard let url = navigationAction.request.url,
-                  url.scheme == "https", url.host == "login.live.com",
+            guard let url = navigationAction.request.url, Self.isAllowedOAuthURL(url) else {
+                decisionHandler(.cancel)
+                return
+            }
+            guard url.host?.lowercased() == "login.live.com",
                   url.path == "/oauth20_desktop.srf" else {
                 decisionHandler(.allow)
                 return

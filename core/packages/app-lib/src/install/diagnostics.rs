@@ -630,15 +630,21 @@ async fn minecraft_tokens(
 
     for row in rows {
         let access_raw: String = row.try_get("access_token")?;
-        let access_plain = crate::state::token_crypto::unprotect_token(&access_raw);
-        if access_plain != access_raw {
+        if let Ok(access_plain) =
+            crate::state::token_crypto::unprotect_token(&access_raw)
+            && !access_plain.is_empty()
+            && access_plain != access_raw
+        {
             tokens.push(access_plain);
         }
         tokens.push(access_raw);
 
         let refresh_raw: String = row.try_get("refresh_token")?;
-        let refresh_plain = crate::state::token_crypto::unprotect_token(&refresh_raw);
-        if refresh_plain != refresh_raw {
+        if let Ok(refresh_plain) =
+            crate::state::token_crypto::unprotect_token(&refresh_raw)
+            && !refresh_plain.is_empty()
+            && refresh_plain != refresh_raw
+        {
             tokens.push(refresh_plain);
         }
         tokens.push(refresh_raw);

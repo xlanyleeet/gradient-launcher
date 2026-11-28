@@ -1174,6 +1174,7 @@ pub async fn launch_minecraft(
     command.env_remove("_JAVA_OPTIONS");
 
     command.envs(env_args.iter().cloned());
+    command.env("MODRINTH_INTERNAL_IPC_TOKEN", rpc_server.auth_token());
 
     if let Err(error) =
         crate::api::instance::reconcile_synced_packs(&instance.id).await

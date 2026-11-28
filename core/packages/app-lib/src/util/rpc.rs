@@ -1,6 +1,7 @@
 use crate::prelude::tcp_listen_any_loopback;
 use crate::{ErrorKind, Result};
 use futures::{SinkExt, StreamExt};
+use rand::RngCore;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -8,17 +9,40 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 use tokio_util::codec::{Decoder, LinesCodec, LinesCodecError};
 use uuid::Uuid;
 
+const MAX_RPC_LINE_LENGTH: usize = 1024 * 1024;
+const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+
 type HandlerFuture = Pin<Box<dyn Send + Future<Output = Result<Value>>>>;
 type HandlerMethod = Box<dyn Send + Sync + Fn(Vec<Value>) -> HandlerFuture>;
 type HandlerMap = HashMap<&'static str, HandlerMethod>;
 type WaitingResponsesMap =
     Arc<Mutex<HashMap<Uuid, oneshot::Sender<Result<Value>>>>>;
+
+fn generate_auth_token() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
 
 pub struct RpcServerBuilder {
     handlers: HandlerMap,
@@ -45,13 +69,16 @@ impl RpcServerBuilder {
     pub async fn launch(self) -> Result<RpcServer> {
         let socket = tcp_listen_any_loopback().await?;
         let address = socket.local_addr()?;
+        let auth_token = generate_auth_token();
         let (message_sender, message_receiver) = mpsc::unbounded_channel();
         let waiting_responses = Arc::new(Mutex::new(HashMap::new()));
 
         let join_handle = {
             let waiting_responses = waiting_responses.clone();
+            let auth_token = auth_token.clone();
             tokio::spawn(async move {
                 let mut server = RunningRpcServer {
+                    auth_token,
                     message_receiver,
                     handlers: self.handlers,
                     waiting_responses: waiting_responses.clone(),
@@ -64,6 +91,7 @@ impl RpcServerBuilder {
         };
         Ok(RpcServer {
             address,
+            auth_token,
             message_sender,
             waiting_responses,
             abort_handle: join_handle.abort_handle(),
@@ -74,6 +102,7 @@ impl RpcServerBuilder {
 #[derive(Debug, Clone)]
 pub struct RpcServer {
     address: SocketAddr,
+    auth_token: String,
     message_sender: mpsc::UnboundedSender<RpcMessage>,
     waiting_responses: WaitingResponsesMap,
     abort_handle: AbortHandle,
@@ -82,6 +111,10 @@ pub struct RpcServer {
 impl RpcServer {
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    pub fn auth_token(&self) -> &str {
+        &self.auth_token
     }
 
     pub async fn call_method<R: DeserializeOwned>(
@@ -154,6 +187,7 @@ impl Drop for RpcServer {
 }
 
 struct RunningRpcServer {
+    auth_token: String,
     message_receiver: mpsc::UnboundedReceiver<RpcMessage>,
     handlers: HandlerMap,
     waiting_responses: WaitingResponsesMap,
@@ -161,10 +195,41 @@ struct RunningRpcServer {
 
 impl RunningRpcServer {
     async fn run(&mut self, listener: TcpListener) -> Result<()> {
-        let (socket, _) = listener.accept().await?;
+        let mut socket = loop {
+            let (stream, peer) = listener.accept().await?;
+            let mut framed =
+                LinesCodec::new_with_max_length(MAX_RPC_LINE_LENGTH)
+                    .framed(stream);
+            match tokio::time::timeout(AUTH_TIMEOUT, framed.next()).await {
+                Ok(Some(Ok(token)))
+                    if constant_time_eq(token.trim(), &self.auth_token) =>
+                {
+                    break framed;
+                }
+                Ok(Some(Ok(_))) => {
+                    tracing::warn!(
+                        "Rejected unauthenticated RPC connection from {peer}"
+                    );
+                }
+                Ok(Some(Err(error))) => {
+                    tracing::warn!(
+                        "Failed reading RPC auth handshake from {peer}: {error}"
+                    );
+                }
+                Ok(None) => {
+                    tracing::warn!(
+                        "RPC client {peer} disconnected before auth handshake"
+                    );
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        "RPC client {peer} timed out during auth handshake"
+                    );
+                }
+            }
+        };
         drop(listener);
 
-        let mut socket = LinesCodec::new().framed(socket);
         loop {
             let to_send = tokio::select! {
                 message = self.message_receiver.recv() => {
@@ -178,7 +243,12 @@ impl RunningRpcServer {
                         None => break,
                         Some(Ok(message)) => serde_json::from_str(&message)?,
                         Some(Err(LinesCodecError::Io(e))) => Err(e)?,
-                        Some(Err(LinesCodecError::MaxLineLengthExceeded)) => unreachable!(),
+                        Some(Err(LinesCodecError::MaxLineLengthExceeded)) => {
+                            return Err(ErrorKind::RpcError(
+                                "RPC line length limit exceeded".to_string(),
+                            )
+                            .into());
+                        }
                     };
                     self.handle_message(message).await?
                 },
@@ -189,7 +259,10 @@ impl RunningRpcServer {
                     Ok(()) => {}
                     Err(LinesCodecError::Io(e)) => Err(e)?,
                     Err(LinesCodecError::MaxLineLengthExceeded) => {
-                        unreachable!()
+                        return Err(ErrorKind::RpcError(
+                            "RPC line length limit exceeded".to_string(),
+                        )
+                        .into());
                     }
                 };
             }

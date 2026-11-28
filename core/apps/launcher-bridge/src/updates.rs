@@ -5,6 +5,7 @@ use std::time::Duration;
 const REPOSITORY: &str = "xlanyleeet/gradient-launcher";
 const RELEASE_PREFIX: &str = "native-v";
 const PAGE_SIZE: usize = 100;
+const MAX_PAGES: usize = 5;
 
 #[derive(Deserialize)]
 struct Release {
@@ -68,15 +69,18 @@ pub(super) async fn check() -> super::Result<Value> {
     let mut latest = None;
     let mut page = 1;
     loop {
-        let releases: Vec<Release> = client
+        let response = client
             .get(&endpoint)
             .query(&[("per_page", PAGE_SIZE), ("page", page)])
             .header(reqwest::header::ACCEPT, "application/vnd.github+json")
             .send()
-            .await?
-            .error_for_status()?
-            .json()
             .await?;
+        if matches!(response.status().as_u16(), 403 | 429) {
+            return Err(
+                "Перевищено ліміт запитів GitHub API. Спробуйте пізніше.".into(),
+            );
+        }
+        let releases: Vec<Release> = response.error_for_status()?.json().await?;
         let last = releases.len() < PAGE_SIZE;
         for entry in releases {
             if entry.draft || entry.prerelease {
@@ -103,14 +107,14 @@ pub(super) async fn check() -> super::Result<Value> {
                 }
             }
         }
-        if last {
+        if last || page >= MAX_PAGES {
             break;
         }
         page += 1;
     }
 
     let available = latest.map(|(_, tag, package)| json!({
-        "version": tag.trim_start_matches(RELEASE_PREFIX),
+        "version": tag.strip_prefix(RELEASE_PREFIX).unwrap_or(&tag),
         "download_url": format!("https://github.com/{REPOSITORY}/releases/download/{tag}/{package}"),
     }));
     Ok(json!({ "installed": installed, "available": available }))

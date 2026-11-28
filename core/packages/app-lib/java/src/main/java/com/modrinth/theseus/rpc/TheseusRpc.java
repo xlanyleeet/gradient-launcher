@@ -35,11 +35,20 @@ public final class TheseusRpc {
     }
 
     public static void connectAndStart(String host, int port, RpcHandlers handlers) throws IOException {
+        connectAndStart(host, port, null, handlers);
+    }
+
+    public static void connectAndStart(String host, int port, String authToken, RpcHandlers handlers) throws IOException {
         if (RPC.get() != null) {
             throw new IllegalStateException("Can only connect to RPC once");
         }
 
         final Socket socket = new Socket(host, port);
+        if (authToken != null && !authToken.isEmpty()) {
+            final OutputStream out = socket.getOutputStream();
+            out.write((authToken + "\n").getBytes(StandardCharsets.UTF_8));
+            out.flush();
+        }
         final TheseusRpc rpc = new TheseusRpc(socket, handlers);
         final Thread mainThread = new Thread(rpc::mainThread, "Theseus RPC Main");
         final Thread readThread = new Thread(rpc::readThread, "Theseus RPC Read");

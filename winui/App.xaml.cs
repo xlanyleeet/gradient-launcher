@@ -37,7 +37,7 @@ public partial class App : Application
         {
             mainWindow.DispatcherQueue.TryEnqueue(async () =>
             {
-                mainWindow.Activate();
+                mainWindow.RestoreFromBackground();
                 await HandleActivation(mainWindow, incoming);
             });
         };

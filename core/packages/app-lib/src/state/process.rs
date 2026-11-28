@@ -363,6 +363,14 @@ impl ProcessManager {
             .collect()
     }
 
+    pub fn get_instance_pids(&self, instance_id: &str) -> Vec<u32> {
+        self.processes
+            .iter()
+            .filter(|entry| entry.value().metadata.instance_id == instance_id)
+            .filter_map(|entry| entry.value().child.id())
+            .collect()
+    }
+
     pub fn try_wait(
         &self,
         id: Uuid,

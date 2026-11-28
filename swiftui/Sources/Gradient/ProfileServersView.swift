@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct ProfileServersView: View {
@@ -13,6 +14,15 @@ struct ProfileServersView: View {
         let editable: Bool
     }
 
+    private struct ServerPing: Decodable {
+        let motd: String?
+        let online: Int?
+        let max: Int?
+        let ping: Int64?
+        let version: String?
+        let favicon_png: Data?
+    }
+
     private struct Edit: Identifiable {
         let id = UUID()
         let server: String?
@@ -21,6 +31,8 @@ struct ProfileServersView: View {
     }
 
     @State private var entries: [Entry] = []
+    @State private var pings: [String: ServerPing] = [:]
+    @State private var failedPings: Set<String> = []
     @State private var editor: Edit?
     @State private var pendingRemoval: Entry?
     @State private var status = ""
@@ -35,8 +47,20 @@ struct ProfileServersView: View {
             if !status.isEmpty { Text(status) }
             ForEach(entries) { server in
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(server.name).font(.headline)
-                    Text(server.address).foregroundStyle(.secondary).textSelection(.enabled)
+                    HStack(spacing: 10) {
+                        if let data = pings[server.id]?.favicon_png, let icon = NSImage(data: data) {
+                            Image(nsImage: icon)
+                                .resizable()
+                                .interpolation(.none)
+                                .frame(width: 36, height: 36)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(server.name).font(.headline)
+                            Text(server.address).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                    }
+                    pingSummary(for: server)
                     HStack {
                         Button(tr("Приєднатися")) { send("join_server", ["server": server.id]) }
                         if server.editable {
@@ -68,8 +92,49 @@ struct ProfileServersView: View {
         } message: { Text($0.name) }
     }
 
+    @ViewBuilder private func pingSummary(for server: Entry) -> some View {
+        if let info = pings[server.id] {
+            let parts = [
+                info.online.flatMap { on in info.max.map { "\(on)/\($0)" } },
+                info.ping.map { "\($0) мс" },
+                info.version
+            ].compactMap { $0 }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(parts.isEmpty ? tr("Онлайн") : parts.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if let motd = info.motd, !motd.isEmpty {
+                    Text(motd).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+        } else if failedPings.contains(server.id) {
+            Text(tr("Офлайн")).font(.caption).foregroundStyle(.secondary)
+        } else {
+            Text(tr("Перевіряємо…")).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
     @MainActor private func load() async throws {
         entries = try await core.call("servers", ["id": profileID], as: [Entry].self)
+        pings = [:]
+        failedPings = []
+        let snapshot = entries
+        Task {
+            await withTaskGroup(of: (String, ServerPing?).self) { group in
+                for server in snapshot {
+                    group.addTask {
+                        let ping = try? await core.call("ping_server", ["address": server.address], as: ServerPing.self)
+                        return (server.id, ping)
+                    }
+                }
+                for await (id, ping) in group {
+                    await MainActor.run {
+                        if let ping { pings[id] = ping }
+                        else { failedPings.insert(id) }
+                    }
+                }
+            }
+        }
     }
 
     private func send(_ method: String, _ arguments: [String: String]) {

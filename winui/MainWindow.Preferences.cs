@@ -294,11 +294,9 @@ public sealed partial class MainWindow
         var wasPlaying = library.Any(profile => profile.running);
         var isPlaying = next.Any(profile => profile.running);
         if (isPlaying && !wasPlaying && preferences.hide_on_process_start) presenter.Minimize();
+        if (!isPlaying && wasPlaying && closeWhenIdle) return;
         if (!isPlaying && wasPlaying && preferences.refocus_on_game_close)
-        {
-            if (presenter.State == OverlappedPresenterState.Minimized) presenter.Restore();
-            Activate();
-        }
+            RestoreFromBackground();
     }
 
     private void UseG1Preset(object sender, RoutedEventArgs e) => ArgumentsSetting.Text = "-XX:+UseG1GC";

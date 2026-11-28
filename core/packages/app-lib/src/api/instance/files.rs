@@ -325,6 +325,19 @@ pub async fn save_instance_file_as(
         return Err(input("Cannot save over a symbolic link"));
     }
     let content = resolve(&state, instance_id, source, false).await?;
-    fs::copy(content.path(), destination).await?;
+    let source_path = content.path().to_path_buf();
+    let destination = destination.to_path_buf();
+    tokio::task::spawn_blocking(move || -> crate::Result<()> {
+        let mut input = std::fs::File::open(&source_path)?;
+        let mut temporary = tempfile::NamedTempFile::new_in(&canonical_parent)?;
+        std::io::copy(&mut input, temporary.as_file_mut())?;
+        std::io::Write::flush(temporary.as_file_mut())?;
+        temporary.as_file().sync_all()?;
+        temporary
+            .persist(&destination)
+            .map_err(|error| error.error)?;
+        Ok(())
+    })
+    .await??;
     Ok(())
 }

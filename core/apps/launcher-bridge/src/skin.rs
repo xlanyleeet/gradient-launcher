@@ -192,6 +192,7 @@ pub(super) async fn active_offline_account() -> super::Result<Option<uuid::Uuid>
         .into_iter()
         .find(|account| {
             Some(account.offline_profile.id) == selected
+                && !account.needs_reauth
                 && is_offline(&account.access_token, &account.refresh_token)
         })
         .map(|account| account.offline_profile.id))
@@ -265,4 +266,70 @@ fn avatar_png(png: &[u8]) -> super::Result<String> {
     ))
     .write_to(&mut output, ImageFormat::Png)?;
     Ok(STANDARD.encode(output.into_inner()))
+}
+
+pub(super) async fn library() -> super::Result<Value> {
+    if active_offline_account().await?.is_some() {
+        return Ok(json!({ "online": false, "skins": [], "capes": [] }));
+    }
+    let skins = Box::pin(minecraft_skins::get_available_skins()).await?;
+    let capes = Box::pin(minecraft_skins::get_available_capes()).await?;
+    Ok(json!({
+        "online": true,
+        "skins": skins.into_iter().map(|skin| json!({
+            "texture_key": skin.texture_key,
+            "name": skin.name,
+            "variant": skin.variant,
+            "cape_id": skin.cape_id,
+            "source": skin.source,
+            "is_equipped": skin.is_equipped,
+        })).collect::<Vec<_>>(),
+        "capes": capes.into_iter().map(|cape| json!({
+            "id": cape.id,
+            "name": cape.name,
+            "is_equipped": cape.is_equipped,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+pub(super) async fn equip(
+    texture_key: &str,
+    cape_id: Option<uuid::Uuid>,
+) -> super::Result<()> {
+    let mut skin = Box::pin(minecraft_skins::get_available_skins())
+        .await?
+        .into_iter()
+        .find(|skin| skin.texture_key.as_ref() == texture_key)
+        .ok_or("Скін не знайдено.")?;
+    if cape_id.is_some() {
+        skin.cape_id = cape_id;
+    }
+    Box::pin(minecraft_skins::equip_skin(skin)).await?;
+    Box::pin(minecraft_skins::flush_pending_skin_change()).await?;
+    Ok(())
+}
+
+pub(super) async fn remove(texture_key: &str) -> super::Result<()> {
+    let skin = Box::pin(minecraft_skins::get_available_skins())
+        .await?
+        .into_iter()
+        .find(|skin| {
+            skin.texture_key.as_ref() == texture_key
+                && matches!(skin.source, minecraft_skins::SkinSource::Custom)
+        })
+        .ok_or("Цей скін не можна видалити.")?;
+    Box::pin(minecraft_skins::remove_custom_skin(skin)).await?;
+    Ok(())
+}
+
+pub(super) async fn equip_cape(cape_id: Option<uuid::Uuid>) -> super::Result<()> {
+    let mut skin = Box::pin(minecraft_skins::get_available_skins())
+        .await?
+        .into_iter()
+        .find(|skin| skin.is_equipped)
+        .ok_or("Активний скін не знайдено.")?;
+    skin.cape_id = cape_id;
+    Box::pin(minecraft_skins::equip_skin(skin)).await?;
+    Box::pin(minecraft_skins::flush_pending_skin_change()).await?;
+    Ok(())
 }

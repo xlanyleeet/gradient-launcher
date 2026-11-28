@@ -1,14 +1,60 @@
 use crate::State;
 use crate::util::io::IOError;
+use regex::Regex;
 use serde::Serialize;
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
+
+const MAX_SANITIZED_LOG_BYTES: u64 = 16 * 1024 * 1024;
+
+static BEARER_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)Bearer\s+[A-Za-z0-9._~+/-]+=*").expect("valid bearer regex")
+});
+static JWT_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
+        .expect("valid jwt regex")
+});
+static TOKEN_FIELD_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"("?(?:accessToken|access_token|refreshToken|refresh_token)"?\s*[:=]\s*"?)([^"\s,}]+)"#)
+        .expect("valid token field regex")
+});
+
+fn should_sanitize_log(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".log") || lower.ends_with(".txt")
+}
+
+fn sanitize_log_text(
+    text: &str,
+    home_dir: Option<&str>,
+    extra_secrets: &[String],
+) -> String {
+    let mut sanitized = BEARER_PATTERN.replace_all(text, "Bearer [REDACTED]").into_owned();
+    sanitized = JWT_PATTERN.replace_all(&sanitized, "[REDACTED_JWT]").into_owned();
+    sanitized = TOKEN_FIELD_PATTERN
+        .replace_all(&sanitized, "${1}[REDACTED]")
+        .into_owned();
+    for secret in extra_secrets {
+        if !secret.is_empty() {
+            sanitized = sanitized.replace(secret, "[REDACTED_SECRET]");
+        }
+    }
+    if let Some(home) = home_dir.filter(|h| !h.is_empty()) {
+        sanitized = sanitized.replace(home, "<HOME>");
+        let forward = home.replace('\\', "/");
+        if forward != home {
+            sanitized = sanitized.replace(&forward, "<HOME>");
+        }
+    }
+    sanitized
+}
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -192,6 +238,15 @@ async fn export(
             return Ok(false);
         }
 
+        let home_dir = dirs::home_dir()
+            .map(|path| path.to_string_lossy().into_owned());
+        let extra_secrets: Vec<String> = std::env::var("CURSEFORGE_API_KEY")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .into_iter()
+            .collect();
+
         let total_bytes = files.iter().map(|file| file.length).sum();
         let mut progress = DebugInfoExportProgress {
             stage: DebugInfoExportStage::Exporting,
@@ -224,6 +279,29 @@ async fn export(
                         .large_file(file.length >= zip::ZIP64_BYTES_THR),
                 )
                 .map_err(std::io::Error::from)?;
+            if should_sanitize_log(&file.name)
+                && file.length <= MAX_SANITIZED_LOG_BYTES
+            {
+                let mut raw = Vec::with_capacity(file.length as usize);
+                std::io::Read::read_to_end(
+                    &mut input.take(MAX_SANITIZED_LOG_BYTES),
+                    &mut raw,
+                )
+                .map_err(|error| IOError::with_path(error, &file.path))?;
+                let text = String::from_utf8_lossy(&raw);
+                let sanitized = sanitize_log_text(
+                    &text,
+                    home_dir.as_deref(),
+                    &extra_secrets,
+                );
+                archive.write_all(sanitized.as_bytes())?;
+                progress.processed_bytes += raw.len() as u64;
+                if last_sent.elapsed() >= Duration::from_millis(200) {
+                    on_progress(progress);
+                    last_sent = Instant::now();
+                }
+                continue;
+            }
             let mut input = input.take(file.length);
             let mut copied = 0;
             loop {
@@ -255,6 +333,16 @@ async fn export(
         archive
             .start_file("environment.json", file_options())
             .map_err(std::io::Error::from)?;
+        let redacted_settings_dir = sanitize_log_text(
+            &directories.settings_dir.to_string_lossy(),
+            home_dir.as_deref(),
+            &extra_secrets,
+        );
+        let redacted_config_dir = sanitize_log_text(
+            &directories.config_dir.to_string_lossy(),
+            home_dir.as_deref(),
+            &extra_secrets,
+        );
         serde_json::to_writer_pretty(
             &mut archive,
             &serde_json::json!({
@@ -265,8 +353,8 @@ async fn export(
                 "os_version": sysinfo::System::long_os_version(),
                 "kernel_version": sysinfo::System::kernel_version(),
                 "architecture": std::env::consts::ARCH,
-                "settings_dir": directories.settings_dir,
-                "config_dir": directories.config_dir,
+                "settings_dir": redacted_settings_dir,
+                "config_dir": redacted_config_dir,
             }),
         )?;
         archive.finish().map_err(std::io::Error::from)?.flush()?;

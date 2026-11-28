@@ -175,6 +175,35 @@ async fn load_instance_cfg(file_path: &Path) -> crate::Result<MMCInstance> {
     }
 }
 
+fn is_safe_icon_key(key: &str) -> bool {
+    if key.is_empty()
+        || key == "."
+        || key == ".."
+        || key.contains(['/', '\\', ':', '\0'])
+    {
+        return false;
+    }
+    let mut components = Path::new(key).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    )
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::is_safe_icon_key;
+
+    #[test]
+    fn icon_key_rejects_traversal() {
+        assert!(is_safe_icon_key("grass"));
+        assert!(is_safe_icon_key("my_icon.png"));
+        for bad in ["", ".", "..", "../secret", "a/b", "a\\b", "C:evil"] {
+            assert!(!is_safe_icon_key(bad));
+        }
+    }
+}
+
 // #[tracing::instrument]
 pub async fn import_mmc(
     mmc_base_path: PathBuf,  // path to base mmc folder
@@ -199,8 +228,13 @@ pub async fn import_mmc(
 
     // Re-cache icon
     let icon = if let Some(icon_key) = instance_cfg.icon_key {
-        let icon_path = mmc_base_path.join("icons").join(icon_key);
-        import::recache_icon(icon_path).await?
+        if is_safe_icon_key(&icon_key) {
+            let icon_path = mmc_base_path.join("icons").join(&icon_key);
+            import::recache_icon(icon_path).await?
+        } else {
+            tracing::warn!("Ignoring unsafe MMC iconKey: {icon_key}");
+            None
+        }
     } else {
         None
     };

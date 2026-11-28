@@ -1,5 +1,5 @@
 use crate::ErrorKind;
-use crate::util::fetch::INSECURE_REQWEST_CLIENT;
+use crate::util::fetch::REQWEST_CLIENT;
 use base64::Engine;
 use base64::prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD};
 use chrono::{DateTime, Duration, TimeZone, Utc};
@@ -99,12 +99,23 @@ impl MinecraftAuthenticationError {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize)]
 pub struct MinecraftLoginFlow {
     pub verifier: String,
     pub challenge: String,
     pub session_id: String,
     pub auth_request_uri: String,
+}
+
+impl std::fmt::Debug for MinecraftLoginFlow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MinecraftLoginFlow")
+            .field("verifier", &"[REDACTED]")
+            .field("challenge", &self.challenge)
+            .field("session_id", &"[REDACTED]")
+            .field("auth_request_uri", &self.auth_request_uri)
+            .finish()
+    }
 }
 
 #[tracing::instrument]
@@ -138,7 +149,7 @@ pub async fn login_begin(
     }
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip(code, flow, exec))]
 pub async fn login_finish(
     code: &str,
     flow: MinecraftLoginFlow,
@@ -175,6 +186,7 @@ pub async fn login_finish(
         expires: oauth_token.date
             + Duration::seconds(oauth_token.value.expires_in as i64),
         active: true,
+        needs_reauth: false,
     };
 
     // During login, we need to fetch the online profile at least once to get the
@@ -210,6 +222,8 @@ pub struct Credentials {
     pub refresh_token: String,
     pub expires: DateTime<Utc>,
     pub active: bool,
+    #[serde(default)]
+    pub needs_reauth: bool,
 }
 
 /// An entry in the player profile cache, keyed by player UUID.
@@ -287,6 +301,7 @@ impl Credentials {
             refresh_token: "offline".to_string(),
             expires: Utc::now() + Duration::days(365 * 10),
             active: true,
+            needs_reauth: false,
         }
     }
 
@@ -504,6 +519,12 @@ impl Credentials {
         let credentials = Self::get_active(exec).await?;
 
         if let Some(mut creds) = credentials {
+            if creds.needs_reauth {
+                return Err(crate::ErrorKind::OtherError(
+                    "Microsoft account session is unavailable on this device. Please sign in to Microsoft again.".to_string(),
+                )
+                .into());
+            }
             let res = creds.refresh(exec).await;
 
             match res {
@@ -566,25 +587,41 @@ impl Credentials {
 
         Ok(match res {
             Some(x) => {
+                let mut needs_reauth = false;
+                let access_token = crate::state::token_crypto::unprotect_token(
+                    &x.access_token,
+                )
+                .unwrap_or_else(|err| {
+                    tracing::warn!("Failed to decrypt stored token: {err}");
+                    needs_reauth = true;
+                    String::new()
+                });
+                let refresh_token = crate::state::token_crypto::unprotect_token(
+                    &x.refresh_token,
+                )
+                .unwrap_or_else(|err| {
+                    tracing::warn!("Failed to decrypt stored token: {err}");
+                    needs_reauth = true;
+                    String::new()
+                });
                 let mut credentials = Self {
                     offline_profile: MinecraftProfile {
                         id: Uuid::parse_str(&x.uuid).unwrap_or_default(),
                         name: x.username,
                         ..MinecraftProfile::default()
                     },
-                    access_token: crate::state::token_crypto::unprotect_token(
-                        &x.access_token,
-                    ),
-                    refresh_token: crate::state::token_crypto::unprotect_token(
-                        &x.refresh_token,
-                    ),
+                    access_token,
+                    refresh_token,
                     expires: Utc
                         .timestamp_opt(x.expires, 0)
                         .single()
                         .unwrap_or_else(Utc::now),
                     active: x.active == 1,
+                    needs_reauth,
                 };
-                credentials.refresh(exec).await.ok();
+                if !credentials.needs_reauth {
+                    credentials.refresh(exec).await.ok();
+                }
                 Some(credentials)
             }
             None => None,
@@ -604,27 +641,43 @@ impl Credentials {
         .fetch(exec)
         .try_fold(DashMap::new(), |acc, x| {
             let uuid = Uuid::parse_str(&x.uuid).unwrap_or_default();
+            let mut needs_reauth = false;
+            let access_token = crate::state::token_crypto::unprotect_token(
+                &x.access_token,
+            )
+            .unwrap_or_else(|err| {
+                tracing::warn!("Failed to decrypt stored token: {err}");
+                needs_reauth = true;
+                String::new()
+            });
+            let refresh_token = crate::state::token_crypto::unprotect_token(
+                &x.refresh_token,
+            )
+            .unwrap_or_else(|err| {
+                tracing::warn!("Failed to decrypt stored token: {err}");
+                needs_reauth = true;
+                String::new()
+            });
             let mut credentials = Self {
                 offline_profile: MinecraftProfile {
                     id: uuid,
                     name: x.username,
                     ..MinecraftProfile::default()
                 },
-                access_token: crate::state::token_crypto::unprotect_token(
-                    &x.access_token,
-                ),
-                refresh_token: crate::state::token_crypto::unprotect_token(
-                    &x.refresh_token,
-                ),
+                access_token,
+                refresh_token,
                 expires: Utc
                     .timestamp_opt(x.expires, 0)
                     .single()
                     .unwrap_or_else(Utc::now),
                 active: x.active == 1,
+                needs_reauth,
             };
 
             async move {
-                credentials.refresh(exec).await.ok();
+                if !credentials.needs_reauth {
+                    credentials.refresh(exec).await.ok();
+                }
                 acc.insert(uuid, credentials);
 
                 Ok(acc)
@@ -655,9 +708,9 @@ impl Credentials {
         }
 
         let protected_access_token =
-            crate::state::token_crypto::protect_token(&self.access_token);
+            crate::state::token_crypto::protect_token(&self.access_token)?;
         let protected_refresh_token =
-            crate::state::token_crypto::protect_token(&self.refresh_token);
+            crate::state::token_crypto::protect_token(&self.refresh_token)?;
 
         sqlx::query!(
             "
@@ -1012,7 +1065,7 @@ async fn oauth_token(
     query.insert("scope", REQUESTED_SCOPE);
 
     let res = auth_retry(|| {
-        INSECURE_REQWEST_CLIENT
+        REQWEST_CLIENT
             .post("https://login.live.com/oauth20_token.srf")
             .header("Accept", "application/json")
             .form(&query)
@@ -1060,7 +1113,7 @@ async fn oauth_refresh(
     query.insert("scope", REQUESTED_SCOPE);
 
     let res = auth_retry(|| {
-        INSECURE_REQWEST_CLIENT
+        REQWEST_CLIENT
             .post("https://login.live.com/oauth20_token.srf")
             .header("Accept", "application/json")
             .form(&query)
@@ -1205,7 +1258,7 @@ async fn minecraft_token(
     let token = token.token;
 
     let res = auth_retry(|| {
-        INSECURE_REQWEST_CLIENT
+        REQWEST_CLIENT
             .post("https://api.minecraftservices.com/launcher/login")
             .header("Accept", "application/json")
             .header("User-Agent", MINECRAFT_SERVICES_USER_AGENT)
@@ -1434,7 +1487,7 @@ async fn minecraft_profile(
     token: &str,
 ) -> Result<MinecraftProfile, MinecraftAuthenticationError> {
     let res = auth_retry(|| {
-        INSECURE_REQWEST_CLIENT
+        REQWEST_CLIENT
             .get("https://api.minecraftservices.com/minecraft/profile")
             .header("Accept", "application/json")
             .header("User-Agent", MINECRAFT_SERVICES_USER_AGENT)
@@ -1486,7 +1539,7 @@ async fn minecraft_entitlements(
     token: &str,
 ) -> Result<MinecraftEntitlements, MinecraftAuthenticationError> {
     let res = auth_retry(|| {
-		INSECURE_REQWEST_CLIENT
+		REQWEST_CLIENT
 			.get(format!("https://api.minecraftservices.com/entitlements/license?requestId={}", Uuid::new_v4()))
 			.header("Accept", "application/json")
 			.header("User-Agent", MINECRAFT_SERVICES_USER_AGENT)
@@ -1631,7 +1684,7 @@ async fn send_signed_request<T: DeserializeOwned>(
     let signature = BASE64_STANDARD.encode(&sig_buffer);
 
     let res = auth_retry(|| {
-        let mut request = INSECURE_REQWEST_CLIENT
+        let mut request = REQWEST_CLIENT
             .post(url)
             .header("Content-Type", "application/json; charset=utf-8")
             .header("Accept", "application/json")

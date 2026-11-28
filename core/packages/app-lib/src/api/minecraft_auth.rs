@@ -4,11 +4,11 @@ use reqwest::StatusCode;
 
 use crate::State;
 use crate::state::{Credentials, MinecraftLoginFlow};
-use crate::util::fetch::INSECURE_REQWEST_CLIENT;
+use crate::util::fetch::REQWEST_CLIENT;
 
 #[tracing::instrument]
 pub async fn check_reachable() -> crate::Result<()> {
-    let resp = INSECURE_REQWEST_CLIENT
+    let resp = REQWEST_CLIENT
         .get("https://sessionserver.mojang.com/session/minecraft/hasJoined")
         .send()
         .await?;
@@ -26,7 +26,7 @@ pub async fn begin_login() -> crate::Result<MinecraftLoginFlow> {
     crate::state::login_begin(&state.pool).await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip(code, flow))]
 pub async fn finish_login(
     code: &str,
     flow: MinecraftLoginFlow,

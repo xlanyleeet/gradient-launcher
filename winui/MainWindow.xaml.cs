@@ -25,6 +25,10 @@ public sealed partial class MainWindow : Window
         bool paused, bool can_pause, bool can_cancel, double? progress, string? error);
 
     private readonly CoreClient core = new();
+    private TrayIcon? trayIcon;
+    private DispatcherTimer? ramTimer;
+    private string baseMetadataText = "";
+    private sealed record ProcessMemory(ulong? used_mib, uint max_mib);
     private CancellationTokenSource? libraryDebounceCts;
     private CancellationTokenSource? logDebounceCts;
     private Profile[] library = [];
@@ -35,7 +39,12 @@ public sealed partial class MainWindow : Window
     private bool busy;
     private readonly SemaphoreSlim coreOperation = new(1);
     private bool closed;
+    private bool closeWhenIdle;
+    private bool forceClose;
     private bool ready;
+    private bool HasActiveWork =>
+        library.Any(profile => profile.running) ||
+        jobs.Any(job => !job.paused && job.status is "queued" or "running");
     private readonly TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly List<NavigationViewItem> profileNavigationItems = [];
     private (string Id, string Name, string? Icon)[] sidebarEntries = [];
@@ -61,15 +70,44 @@ public sealed partial class MainWindow : Window
             new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => AnimatedIcon.SetState(BackArrow, "Pressed")), true);
         BackButton.AddHandler(UIElement.PointerReleasedEvent,
             new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => AnimatedIcon.SetState(BackArrow, "Normal")), true);
-        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Launcher.ico"));
+        var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "Launcher.ico");
+        AppWindow.SetIcon(iconPath);
+        trayIcon = new TrayIcon(
+            WindowNative.GetWindowHandle(this),
+            iconPath,
+            () => DispatcherQueue.TryEnqueue(RestoreFromBackground),
+            () => DispatcherQueue.TryEnqueue(async () =>
+            {
+                foreach (var running in library.Where(p => p.running).ToArray())
+                {
+                    try { await core.Call<JsonElement>(new { method = "stop", id = running.id }); }
+                    catch { }
+                }
+                forceClose = true;
+                Close();
+            }));
         Navigation.SelectedItem = LibraryNavigation;
         ready = true;
         AppWindow.Resize(new SizeInt32(1160, 770));
         core.EventReceived += OnCoreEvent;
+        AppWindow.Closing += (_, args) =>
+        {
+            if (!forceClose && HasActiveWork)
+            {
+                args.Cancel = true;
+                closeWhenIdle = true;
+                AppWindow.Hide();
+                trayIcon?.Show();
+            }
+        };
         Closed += (_, _) =>
         {
             closed = true;
+            ramTimer?.Stop();
+            ramTimer = null;
             core.EventReceived -= OnCoreEvent;
+            trayIcon?.Dispose();
+            trayIcon = null;
             libraryDebounceCts?.Cancel();
             libraryDebounceCts?.Dispose();
             logDebounceCts?.Cancel();
@@ -82,16 +120,39 @@ public sealed partial class MainWindow : Window
     {
         Layout.Loaded -= Start;
         UpdateTitleBar();
+        CleanupStaleOAuthDirs();
         await Run(async () =>
         {
             try { ApplyPreferences(await PreferenceCall<NativePreferences>(new { action = "read" })); }
             catch (IOException) { }
+            await Update();
         });
-        await Run(RefreshAccountAvatar);
-        await Run(Update);
-        await Run(LoadQuickPlay);
         StartupProgress.Visibility = Visibility.Collapsed;
         started.TrySetResult();
+        _ = RefreshAccountAvatarBackgroundAsync();
+        _ = LoadQuickPlayBackgroundAsync();
+    }
+
+    private async Task RefreshAccountAvatarBackgroundAsync()
+    {
+        if (closed) return;
+        try { await RefreshAccountAvatar(); }
+        catch (Exception error)
+        {
+            if (!closed && string.IsNullOrEmpty(Status.Text))
+                Status.Text = error.Message;
+        }
+    }
+
+    private async Task LoadQuickPlayBackgroundAsync()
+    {
+        if (closed) return;
+        try { await LoadQuickPlay(); }
+        catch (Exception error)
+        {
+            if (!closed && string.IsNullOrEmpty(Status.Text))
+                Status.Text = error.Message;
+        }
     }
 
     private void OnCoreEvent(JsonElement ev)
@@ -117,6 +178,7 @@ public sealed partial class MainWindow : Window
                     DrawJobs();
                     if (incoming.status is "succeeded" or "failed" or "canceled" or "interrupted")
                         ScheduleLibraryRefresh();
+                    CloseIfIdle();
                 }
                 break;
             case "process":
@@ -228,6 +290,29 @@ public sealed partial class MainWindow : Window
         if (jobs.SequenceEqual(queue) && Jobs.Children.Count > 0) return;
         jobs = queue;
         DrawJobs();
+        CloseIfIdle();
+    }
+
+    internal void RestoreFromBackground()
+    {
+        closeWhenIdle = false;
+        trayIcon?.Hide();
+        AppWindow.Show();
+        if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter &&
+            presenter.State == Microsoft.UI.Windowing.OverlappedPresenterState.Minimized)
+        {
+            presenter.Restore();
+        }
+        Activate();
+    }
+
+    private void CloseIfIdle()
+    {
+        if (closeWhenIdle && !closed && !HasActiveWork)
+        {
+            forceClose = true;
+            Close();
+        }
     }
 
     private void FilterProfiles()
@@ -280,8 +365,10 @@ public sealed partial class MainWindow : Window
     {
         var selected = SelectedProfile;
         Heading.Text = selected?.name ?? Tr("Бібліотека");
-        Metadata.Text = selected is null ? Tr("Виберіть профіль або імпортуйте модпак.")
+        baseMetadataText = selected is null ? Tr("Виберіть профіль або імпортуйте модпак.")
             : Tr("Minecraft {0}   ·   {1}   ·   Останній запуск  {2}", selected.version, selected.loader, selected.last_played ?? "—");
+        Metadata.Text = baseMetadataText;
+        UpdateRamTimer(selected);
         PlayButton.IsEnabled = selected is { quarantined: false } || selected?.running == true;
         ProfileActions.IsEnabled = selected is not null;
         UpdateModpackItem.Visibility = selected is { is_modpack: true } ? Visibility.Visible : Visibility.Collapsed;
@@ -474,8 +561,16 @@ public sealed partial class MainWindow : Window
         web.NavigationStarting += (_, args) =>
         {
             if (!Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri))
+            {
+                args.Cancel = true;
                 return;
-            if (uri.Scheme != "https" || uri.Host != "login.live.com" || uri.AbsolutePath != "/oauth20_desktop.srf")
+            }
+            if (!IsAllowedOAuthUri(uri))
+            {
+                args.Cancel = true;
+                return;
+            }
+            if (uri.Host != "login.live.com" || uri.AbsolutePath != "/oauth20_desktop.srf")
                 return;
             args.Cancel = true;
             if (!string.IsNullOrEmpty(uri.Query))
@@ -497,6 +592,12 @@ public sealed partial class MainWindow : Window
                 var env = await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateWithOptionsAsync(
                     null, tempDataDir, null);
                 await web.EnsureCoreWebView2Async(env);
+                var settings = web.CoreWebView2.Settings;
+                settings.AreDevToolsEnabled = false;
+                settings.AreDefaultContextMenusEnabled = false;
+                settings.AreHostObjectsAllowed = false;
+                settings.IsStatusBarEnabled = false;
+                web.CoreWebView2.NewWindowRequested += (_, newWindowArgs) => newWindowArgs.Handled = true;
                 web.Source = new Uri(url);
             }
             catch (Exception error)
@@ -512,13 +613,7 @@ public sealed partial class MainWindow : Window
         finally
         {
             web.Close();
-            try
-            {
-                if (Directory.Exists(tempDataDir))
-                    Directory.Delete(tempDataDir, true);
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            _ = DeleteDirectoryWithRetryAsync(tempDataDir);
             if (code is null) await core.Call<JsonElement>(new { method = "cancel_login" });
         }
         if (code is null)
@@ -531,4 +626,166 @@ public sealed partial class MainWindow : Window
         await RefreshAccountAvatar();
         Status.Text = Tr("Вхід у Microsoft виконано.");
     });
+
+    private static bool IsAllowedOAuthUri(Uri uri)
+    {
+        if (uri.Scheme != Uri.UriSchemeHttps) return false;
+        var host = uri.Host.ToLowerInvariant();
+        string[] allowed =
+        [
+            "login.live.com", "login.microsoftonline.com", "account.live.com",
+            "account.microsoft.com", "sisu.xboxlive.com", "login.microsoft.com",
+            "msftauth.net", "msauth.net", "aadcdn.msftauth.net", "aadcdn.msauth.net",
+            "logincdn.msauth.net", "logincdn.msftauth.net"
+        ];
+        return allowed.Any(domain => host == domain || host.EndsWith("." + domain, StringComparison.Ordinal));
+    }
+
+    private static void CleanupStaleOAuthDirs()
+    {
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories(Path.GetTempPath(), "GradientOAuth-*"))
+            {
+                try { Directory.Delete(dir, true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private static async Task DeleteDirectoryWithRetryAsync(string path)
+    {
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            try
+            {
+                if (Directory.Exists(path))
+                    Directory.Delete(path, true);
+                return;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            await Task.Delay(300);
+        }
+    }
+
+    private void UpdateRamTimer(Profile? selected)
+    {
+        if (selected is { running: true })
+        {
+            if (ramTimer is null)
+            {
+                ramTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+                ramTimer.Tick += async (_, _) => await RefreshProcessMemoryAsync();
+            }
+            if (!ramTimer.IsEnabled) ramTimer.Start();
+            _ = RefreshProcessMemoryAsync();
+        }
+        else
+        {
+            ramTimer?.Stop();
+        }
+    }
+
+    private async Task RefreshProcessMemoryAsync()
+    {
+        if (closed || SelectedProfile is not { running: true } profile) return;
+        try
+        {
+            var mem = await core.Call<ProcessMemory>(new { method = "process_memory", id = profile.id });
+            if (closed || SelectedProfile?.id != profile.id || !profile.running) return;
+            if (mem.used_mib is ulong used)
+                Metadata.Text = $"{baseMetadataText}   ·   RAM: {used} / {mem.max_mib} МіБ";
+        }
+        catch { }
+    }
+
+    private void OnWindowDragOver(object sender, DragEventArgs e)
+    {
+        if (e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems))
+            e.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy;
+    }
+
+    private async void OnWindowDrop(object sender, DragEventArgs e)
+    {
+        if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
+        var items = await e.DataView.GetStorageItemsAsync();
+        foreach (var item in items.OfType<Windows.Storage.StorageFile>())
+        {
+            var ext = Path.GetExtension(item.Path).ToLowerInvariant();
+            switch (ext)
+            {
+                case ".mrpack":
+                    await ReceiveModpack(item.Path);
+                    break;
+                case ".jar":
+                    await AddDroppedContentAsync(item.Path, "mod");
+                    break;
+                case ".zip":
+                    await AddDroppedZipAsync(item.Path, item.Name);
+                    break;
+                case ".png":
+                    await ApplyDroppedSkinAsync(item.Path, item.Name);
+                    break;
+            }
+        }
+    }
+
+    private async Task AddDroppedContentAsync(string path, string kind)
+    {
+        if (SelectedProfile is not { running: false, quarantined: false } profile)
+        {
+            Status.Text = Tr("Виберіть зупинений профіль, щоб додати файл.");
+            return;
+        }
+        await Run(() => ApplyProfileChange(new { method = "add_content", id = profile.id, path, kind },
+            Tr("Файл додано до профілю.")), waitForCore: true);
+    }
+
+    private async Task AddDroppedZipAsync(string path, string fileName)
+    {
+        if (SelectedProfile is not { running: false, quarantined: false } profile)
+        {
+            Status.Text = Tr("Виберіть зупинений профіль, щоб додати файл.");
+            return;
+        }
+        await Run(async () =>
+        {
+            var picker = new ComboBox
+            {
+                Header = Tr("Тип контенту для {0}", fileName),
+                ItemsSource = new[]
+                {
+                    new KeyValuePair<string, string>("resourcepack", Tr("Пакет ресурсів")),
+                    new KeyValuePair<string, string>("shaderpack", Tr("Шейдер")),
+                    new KeyValuePair<string, string>("datapack", Tr("Пакет даних")),
+                },
+                DisplayMemberPath = "Value",
+                SelectedIndex = 0,
+                HorizontalAlignment = HorizontalAlignment.Stretch
+            };
+            if (await Editor(Tr("Додати .zip у профіль"), picker, Tr("Додати")).ShowAsync() != ContentDialogResult.Primary)
+                return;
+            if (picker.SelectedItem is KeyValuePair<string, string> selected)
+                await ApplyProfileChange(new { method = "add_content", id = profile.id, path, kind = selected.Key },
+                    Tr("Файл додано до профілю."));
+        }, waitForCore: true);
+    }
+
+    private async Task ApplyDroppedSkinAsync(string path, string fileName) => await Run(async () =>
+    {
+        var model = new ComboBox { Header = Tr("Модель"), ItemsSource = new[] { Tr("Класична"), Tr("Тонкі руки") }, SelectedIndex = 0 };
+        var panel = new StackPanel { Spacing = 10 };
+        panel.Children.Add(new TextBlock { Text = fileName, TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(model);
+        if (await Editor(Tr("Застосувати скін?"), panel, Tr("Застосувати")).ShowAsync() != ContentDialogResult.Primary)
+            return;
+        var variant = model.SelectedIndex == 1 ? "slim" : "classic";
+        await core.Call<JsonElement>(new { method = "upload_skin", path, variant });
+        await RefreshAccountAvatar();
+        Status.Text = Tr("Скін Minecraft застосовано.");
+    }, waitForCore: true);
 }

@@ -11,6 +11,7 @@ use theseus::{
     process, worlds,
 };
 
+mod diagnostics;
 mod discover;
 mod skin;
 mod preferences;
@@ -38,6 +39,39 @@ enum Request {
     CurrentSkinPreview,
     PreviewSkin { path: PathBuf, variant: SkinVariant },
     ResetSkin,
+    SkinLibrary,
+    EquipSkin {
+        texture_key: String,
+        #[serde(default)]
+        cape_id: Option<uuid::Uuid>,
+    },
+    RemoveSkin {
+        texture_key: String,
+    },
+    EquipCape {
+        #[serde(default)]
+        cape_id: Option<uuid::Uuid>,
+    },
+    PingServer {
+        address: String,
+    },
+    AnalyzeCrash {
+        id: String,
+        #[serde(default)]
+        kind: Option<logs::LogType>,
+        #[serde(default)]
+        filename: Option<String>,
+    },
+    UploadLog {
+        id: String,
+        #[serde(default)]
+        kind: Option<logs::LogType>,
+        #[serde(default)]
+        filename: Option<String>,
+    },
+    ProcessMemory {
+        id: String,
+    },
     JobDiagnostics {
         id: uuid::Uuid,
     },
@@ -372,7 +406,62 @@ async fn local_world(id: &str, world: &str) -> Result<worlds::World> {
     Ok(worlds::get_singleplayer_world(id, world).await?)
 }
 
-async fn handle(request: Request, login: &mut PendingLogin) -> Result<Value> {
+fn strip_mc_formatting(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '§' {
+            let _ = chars.next();
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn extract_motd_value(value: &Value, out: &mut String) {
+    match value {
+        Value::String(s) => out.push_str(&strip_mc_formatting(s)),
+        Value::Array(items) => {
+            for item in items {
+                extract_motd_value(item, out);
+            }
+        }
+        Value::Object(map) => {
+            if let Some(text) = map.get("text").and_then(Value::as_str) {
+                out.push_str(&strip_mc_formatting(text));
+            }
+            if let Some(extra) = map.get("extra") {
+                extract_motd_value(extra, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn read_log_target(
+    id: &str,
+    kind: Option<logs::LogType>,
+    filename: Option<String>,
+) -> Result<String> {
+    match (kind, filename) {
+        (Some(kind), Some(filename)) if !filename.is_empty() => {
+            let path = Path::new(&filename);
+            if path.file_name() != Some(path.as_os_str())
+                || filename.contains(['/', '\\'])
+            {
+                return Err("Неприпустима назва файлу логу.".into());
+            }
+            Ok(logs::get_output_by_filename(id, kind, &filename).await?)
+        }
+        _ => Ok(logs::get_live_log_buffer(id).await?),
+    }
+}
+
+async fn handle(
+    request: Request,
+    login: &tokio::sync::Mutex<PendingLogin>,
+) -> Result<Value> {
     Ok(match request {
         Request::CheckUpdate => updates::check().await?,
         Request::PrepareLauncherUpdate => {
@@ -433,6 +522,72 @@ async fn handle(request: Request, login: &mut PendingLogin) -> Result<Value> {
             Box::pin(theseus::minecraft_skins::unequip_skin()).await?;
             Box::pin(theseus::minecraft_skins::flush_pending_skin_change()).await?;
             Value::Null
+        }
+        Request::SkinLibrary => Box::pin(skin::library()).await?,
+        Request::EquipSkin { texture_key, cape_id } => {
+            Box::pin(skin::equip(&texture_key, cape_id)).await?;
+            Value::Null
+        }
+        Request::RemoveSkin { texture_key } => {
+            Box::pin(skin::remove(&texture_key)).await?;
+            Value::Null
+        }
+        Request::EquipCape { cape_id } => {
+            Box::pin(skin::equip_cape(cape_id)).await?;
+            Value::Null
+        }
+        Request::PingServer { address } => {
+            let status = theseus::worlds::get_server_status(&address, None).await?;
+            let motd = status
+                .description
+                .and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok())
+                .map(|val| {
+                    let mut text = String::new();
+                    extract_motd_value(&val, &mut text);
+                    text.trim().to_owned()
+                })
+                .filter(|text| !text.is_empty());
+            let favicon_png = status.favicon.and_then(|url| {
+                url.as_str()
+                    .strip_prefix("data:image/png;base64,")
+                    .map(|b64| b64.replace(['\r', '\n'], ""))
+            });
+            json!({
+                "motd": motd,
+                "online": status.players.as_ref().map(|p| p.online),
+                "max": status.players.as_ref().map(|p| p.max),
+                "ping": status.ping,
+                "version": status.version.map(|v| strip_mc_formatting(&v.name)),
+                "favicon_png": favicon_png,
+            })
+        }
+        Request::AnalyzeCrash { id, kind, filename } => {
+            let text = read_log_target(&id, kind, filename).await?;
+            diagnostics::analyze(&text)
+        }
+        Request::UploadLog { id, kind, filename } => {
+            let text = read_log_target(&id, kind, filename).await?;
+            let secrets: Vec<String> = theseus::settings::get()
+                .await?
+                .custom_env_vars
+                .into_iter()
+                .map(|(_, value)| value)
+                .collect();
+            let url = diagnostics::upload_mclogs(&text, &secrets).await?;
+            json!({ "url": url })
+        }
+        Request::ProcessMemory { id } => {
+            let used_mib = process::get_instance_memory_mib(&id).await?;
+            let profile = instance::get(&id).await?;
+            let max_mib = if let Some(max) = profile
+                .and_then(|p| p.launch_overrides.memory)
+                .map(|m| m.maximum)
+            {
+                max
+            } else {
+                theseus::settings::get().await?.memory.maximum
+            };
+            json!({ "used_mib": used_mib, "max_mib": max_mib })
         }
         Request::JobDiagnostics { id } => json!(install::job_support_details(id).await?),
         Request::InstalledModVersions { id, path } => discover::installed_mod_versions(&id, &path).await?,
@@ -712,7 +867,7 @@ async fn handle(request: Request, login: &mut PendingLogin) -> Result<Value> {
             for account in minecraft_auth::users().await? {
                 let profile = &account.offline_profile;
                 let is_selected = selected == Some(profile.id);
-                let avatar_png = if !is_selected {
+                let avatar_png = if !is_selected || account.needs_reauth {
                     None
                 } else if skin::is_offline(&account.access_token, &account.refresh_token) {
                     skin::offline_avatar(profile.id).ok().flatten()
@@ -720,7 +875,7 @@ async fn handle(request: Request, login: &mut PendingLogin) -> Result<Value> {
                     Box::pin(skin::online_avatar(&account)).await.ok().flatten()
                 };
                 accounts.push(json!({ "id": profile.id, "name": profile.name, "selected": is_selected,
-                    "avatar_png": avatar_png }));
+                    "avatar_png": avatar_png, "needs_reauth": account.needs_reauth }));
             }
             json!(accounts)
         }
@@ -977,12 +1132,15 @@ async fn handle(request: Request, login: &mut PendingLogin) -> Result<Value> {
         Request::BeginLogin => {
             let flow = minecraft_auth::begin_login().await?;
             let url = json!(&flow.auth_request_uri);
-            *login = Some((Instant::now(), flow));
+            *login.lock().await = Some((Instant::now(), flow));
             url
         }
         Request::FinishLogin { code } => {
-            let (started, flow) =
-                login.take().ok_or("No active Microsoft login")?;
+            let (started, flow) = login
+                .lock()
+                .await
+                .take()
+                .ok_or("No active Microsoft login")?;
             if started.elapsed() > Duration::from_secs(600) {
                 return Err("Microsoft login expired".into());
             }
@@ -992,7 +1150,7 @@ async fn handle(request: Request, login: &mut PendingLogin) -> Result<Value> {
             Value::Null
         }
         Request::CancelLogin => {
-            *login = None;
+            *login.lock().await = None;
             Value::Null
         }
     })
@@ -1031,15 +1189,15 @@ async fn main() -> Result<()> {
         .create(true)
         .truncate(false)
         .open(directory.join("gradient-native.lock"))?;
-    lock.try_lock().map_err(|error| {
-        format!("Could not lock Gradient data directory: {error}")
+    lock.try_lock().map_err(|_| {
+        "Інший процес Gradient Core уже працює (ймовірно, запущено Minecraft або активне встановлення). Закрийте гру або дочекайтеся завершення і спробуйте знову.".to_string()
     })?;
 
     let event_state = EventState::init().await?;
     State::init(identifier.to_owned()).await?;
 
-    let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
-    if out_tx.send(json!({ "protocol": 1 })).is_err() {
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<Value>(1024);
+    if out_tx.send(json!({ "protocol": 2 })).await.is_err() {
         return Ok(());
     }
 
@@ -1104,20 +1262,24 @@ async fn main() -> Result<()> {
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     };
-                    if let Some(value) = payload
-                        && event_tx.send(value).is_err()
-                    {
-                        break;
+                    if let Some(value) = payload {
+                        if event_tx.try_send(value).is_err()
+                            && event_tx.is_closed()
+                        {
+                            break;
+                        }
                     }
                 }
                 _ = flush_tick.tick(), if !pending_logs.is_empty() => {
                     let now = Instant::now();
                     for instance_id in pending_logs.drain() {
                         log_throttles.insert(instance_id.clone(), now);
-                        if event_tx.send(json!({
+                        if event_tx.try_send(json!({
                             "event": "log",
                             "instance_id": instance_id,
-                        })).is_err() {
+                        })).is_err()
+                            && event_tx.is_closed()
+                        {
                             return;
                         }
                     }
@@ -1127,29 +1289,50 @@ async fn main() -> Result<()> {
     });
 
     let (in_tx, mut in_rx) =
-        tokio::sync::mpsc::unbounded_channel::<io::Result<String>>();
+        tokio::sync::mpsc::channel::<io::Result<String>>(256);
     std::thread::spawn(move || {
         for line in io::stdin().lock().lines() {
-            if in_tx.send(line).is_err() {
+            if in_tx.blocking_send(line).is_err() {
                 break;
             }
         }
     });
 
-    let mut login = None;
+    let login = std::sync::Arc::new(tokio::sync::Mutex::new(None));
+    let mut workers = tokio::task::JoinSet::new();
     while let Some(line) = in_rx.recv().await {
-        let response = match serde_json::from_str::<Request>(&line?) {
-            Ok(request) => match handle(request, &mut login).await {
+        let line = line?;
+        let out_tx = out_tx.clone();
+        let login = login.clone();
+        workers.spawn(async move {
+            let mut id = None;
+            let result = match serde_json::from_str::<Value>(&line) {
+                Ok(raw) => {
+                    id = raw.get("id").and_then(|value| value.as_u64());
+                    match serde_json::from_value::<Request>(raw) {
+                        Ok(request) => {
+                            Box::pin(handle(request, &login)).await
+                        }
+                        Err(error) => Err(error.into()),
+                    }
+                }
+                Err(error) => Err(error.into()),
+            };
+            let mut response = match result {
                 Ok(value) => json!({ "ok": value }),
                 Err(error) => json!({ "error": error.to_string() }),
-            },
-            Err(error) => json!({ "error": error.to_string() }),
-        };
-        if out_tx.send(response).is_err() {
-            break;
-        }
+            };
+            if let Some(id) = id
+                && let Some(object) = response.as_object_mut()
+            {
+                object.insert("id".to_string(), json!(id));
+            }
+            let _ = out_tx.send(response).await;
+        });
+        while workers.try_join_next().is_some() {}
     }
 
+    while workers.join_next().await.is_some() {}
     forwarder.abort();
     drop(out_tx);
     let _ = writer.join();

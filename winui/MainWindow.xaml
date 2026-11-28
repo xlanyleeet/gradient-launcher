@@ -1,7 +1,7 @@
 <Window x:Class="Gradient.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:Gradient"
         xmlns:animated="using:Microsoft.UI.Xaml.Controls.AnimatedVisuals" Title="Gradient Launcher">
-    <Grid x:Name="Layout" Loaded="Start">
+    <Grid x:Name="Layout" Loaded="Start" AllowDrop="True" DragOver="OnWindowDragOver" Drop="OnWindowDrop">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
@@ -248,8 +248,24 @@
                                 </PivotItem>
                                 <PivotItem x:Name="LogTab" Header="{local:Translate Key='Логи'}">
                                     <StackPanel Spacing="12">
-                                        <ComboBox x:Name="LogPicker" Header="{local:Translate Key='Джерело логу'}" DisplayMemberPath="Label"
-                                                  SelectionChanged="LogChanged" IsEnabled="False" MaxWidth="380"/>
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <ComboBox x:Name="LogPicker" Header="{local:Translate Key='Джерело логу'}" DisplayMemberPath="Label"
+                                                      SelectionChanged="LogChanged" IsEnabled="False" MaxWidth="380"/>
+                                            <Button x:Name="AnalyzeCrashButton" Content="{local:Translate Key='Аналіз збою'}" Click="AnalyzeCrashClick"
+                                                    VerticalAlignment="Bottom" IsEnabled="False"/>
+                                            <Button x:Name="UploadLogButton" Content="{local:Translate Key='Завантажити на mclo.gs'}" Click="UploadLogClick"
+                                                    VerticalAlignment="Bottom" IsEnabled="False"/>
+                                        </StackPanel>
+                                        <HyperlinkButton x:Name="UploadedLogLink" Visibility="Collapsed"/>
+                                        <Border x:Name="CrashDoctorPanel" Visibility="Collapsed" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="14,10">
+                                            <StackPanel Spacing="6">
+                                                <TextBlock x:Name="CrashDoctorTitle" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                                <TextBlock x:Name="CrashDoctorDetails" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                                                <TextBlock x:Name="CrashDoctorSuggestion" TextWrapping="Wrap"/>
+                                                <Button x:Name="CrashDoctorActionButton" Visibility="Collapsed" Click="CrashDoctorActionClick"/>
+                                            </StackPanel>
+                                        </Border>
                                         <TextBlock x:Name="GameLog" Text="{local:Translate Key='Виберіть профіль.'}" FontFamily="Consolas"
                                                    TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
                                     </StackPanel>

@@ -138,6 +138,8 @@ async fn auto_install_java_inner(
     struct Package {
         pub download_url: String,
         pub name: PathBuf,
+        #[serde(default)]
+        pub sha256_hash: Option<String>,
     }
 
     if let Some(loading_bar) = &loading_bar {
@@ -183,6 +185,7 @@ async fn auto_install_java_inner(
     }
 
     if let Some(download) = packages.first() {
+        validate_jre_download_url(&download.download_url)?;
         if let Some(reporter) = &reporter {
             reporter
                 .set_context(
@@ -266,6 +269,19 @@ async fn auto_install_java_inner(
             .await?
         };
 
+        let expected = download
+            .sha256_hash
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                crate::Error::from(crate::ErrorKind::InputError(
+                    "Java archive metadata is missing a SHA-256 hash"
+                        .to_string(),
+                ))
+            })?;
+        verify_sha256(&file, expected)?;
+
         let path = state.directories.java_versions_dir();
 
         if let Some(reporter) = &reporter {
@@ -293,6 +309,7 @@ async fn auto_install_java_inner(
         if let Some(file) = archive.file_names().next()
             && let Some(dir) = file.split('/').next()
         {
+            let dir = validate_single_dir_component(dir)?;
             let path = path.join(dir);
 
             if path.exists() {
@@ -332,14 +349,17 @@ async fn auto_install_java_inner(
         if let Some(loading_bar) = &loading_bar {
             emit_loading(loading_bar, 10.0, Some("Done extracting java"))?;
         }
-        let mut base_path = path.join(
-            download
-                .name
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string(),
-        );
+        let stem = download
+            .name
+            .file_stem()
+            .map(|value| value.to_string_lossy())
+            .ok_or_else(|| {
+                crate::Error::from(crate::ErrorKind::InputError(
+                    "Invalid Java archive name".to_string(),
+                ))
+            })?;
+        let stem = validate_single_dir_component(&stem)?;
+        let mut base_path = path.join(stem);
 
         #[cfg(target_os = "macos")]
         {
@@ -414,4 +434,105 @@ pub fn default_memory_max_mb() -> u32 {
 // Gets maximum memory in KiB.
 pub async fn get_max_memory() -> crate::Result<u64> {
     Ok(system_memory_bytes() / 1024)
+}
+
+fn validate_jre_download_url(raw: &str) -> crate::Result<()> {
+    let url = url::Url::parse(raw).map_err(|_| {
+        crate::Error::from(crate::ErrorKind::InputError(
+            "Invalid Java download URL".to_string(),
+        ))
+    })?;
+    if url.scheme() != "https" || url.host_str().is_none_or(str::is_empty) {
+        return Err(crate::ErrorKind::InputError(
+            "Java download URL must use HTTPS".to_string(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn verify_sha256(bytes: &[u8], expected_hex: &str) -> crate::Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let digest = Sha256::digest(bytes);
+    let actual_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    if !actual_hex.eq_ignore_ascii_case(expected_hex.trim()) {
+        return Err(crate::ErrorKind::InputError(format!(
+            "Java archive SHA-256 mismatch: expected {expected_hex}, got {actual_hex}"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+fn validate_single_dir_component(name: &str) -> crate::Result<&str> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(['/', '\\', ':', '\0'])
+    {
+        return Err(crate::ErrorKind::InputError(
+            "Invalid Java archive directory name".to_string(),
+        )
+        .into());
+    }
+    let mut components = std::path::Path::new(name).components();
+    if !matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    ) {
+        return Err(crate::ErrorKind::InputError(
+            "Invalid Java archive directory name".to_string(),
+        )
+        .into());
+    }
+    Ok(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        validate_jre_download_url, validate_single_dir_component, verify_sha256,
+    };
+
+    #[test]
+    fn jre_download_url_requires_https_and_host() {
+        assert!(
+            validate_jre_download_url(
+                "https://cdn.azul.com/zulu/bin/zulu21.zip"
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_jre_download_url(
+                "http://cdn.azul.com/zulu/bin/zulu21.zip"
+            )
+            .is_err()
+        );
+        assert!(validate_jre_download_url("file:///tmp/zulu.zip").is_err());
+        assert!(validate_jre_download_url("not a url").is_err());
+    }
+
+    #[test]
+    fn jre_sha256_verification_checks_digest() {
+        let expected =
+            "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9";
+        assert!(verify_sha256(b"hello world", expected).is_ok());
+        assert!(
+            verify_sha256(b"hello world", &expected.to_uppercase()).is_ok()
+        );
+        assert!(verify_sha256(b"tampered", expected).is_err());
+    }
+
+    #[test]
+    fn jre_dir_component_rejects_traversal() {
+        assert_eq!(
+            validate_single_dir_component("zulu21.38.21-ca-jre21.0.5-win_x64")
+                .unwrap(),
+            "zulu21.38.21-ca-jre21.0.5-win_x64"
+        );
+        for bad in ["", ".", "..", "../evil", "a/b", "a\\b", "C:evil"] {
+            assert!(validate_single_dir_component(bad).is_err());
+        }
+    }
 }
