@@ -38,7 +38,8 @@ public final class TheseusRpc {
         connectAndStart(host, port, null, handlers);
     }
 
-    public static void connectAndStart(String host, int port, String authToken, RpcHandlers handlers) throws IOException {
+    public static void connectAndStart(String host, int port, String authToken, RpcHandlers handlers)
+            throws IOException {
         if (RPC.get() != null) {
             throw new IllegalStateException("Can only connect to RPC once");
         }
