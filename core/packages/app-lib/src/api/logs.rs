@@ -69,6 +69,10 @@ impl CensoredString {
 
         Self(s)
     }
+
+    pub fn into_inner(self) -> String {
+        self.0
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]

@@ -473,9 +473,11 @@ async fn read_log_target(
             {
                 return Err("Неприпустима назва файлу логу.".into());
             }
-            Ok(logs::get_output_by_filename(id, kind, &filename).await?)
+            Ok(logs::get_output_by_filename(id, kind, &filename)
+                .await?
+                .into_inner())
         }
-        _ => Ok(logs::get_live_log_buffer(id).await?),
+        _ => Ok(logs::get_live_log_buffer(id).await?.into_inner()),
     }
 }
 
@@ -1327,22 +1329,25 @@ async fn main() -> Result<()> {
         let out_tx = out_tx.clone();
         let login = login.clone();
         workers.spawn(async move {
-            let mut id = None;
-            let result = match serde_json::from_str::<Value>(&line) {
-                Ok(raw) => {
-                    id = raw.get("id").and_then(|value| value.as_u64());
-                    match serde_json::from_value::<Request>(raw) {
-                        Ok(request) => {
-                            Box::pin(handle(request, &login)).await
+            let (id, mut response) = {
+                let mut id = None;
+                let result = match serde_json::from_str::<Value>(&line) {
+                    Ok(raw) => {
+                        id = raw.get("id").and_then(|value| value.as_u64());
+                        match serde_json::from_value::<Request>(raw) {
+                            Ok(request) => {
+                                Box::pin(handle(request, &login)).await
+                            }
+                            Err(error) => Err(error.into()),
                         }
-                        Err(error) => Err(error.into()),
                     }
-                }
-                Err(error) => Err(error.into()),
-            };
-            let mut response = match result {
-                Ok(value) => json!({ "ok": value }),
-                Err(error) => json!({ "error": error.to_string() }),
+                    Err(error) => Err(error.into()),
+                };
+                let response = match result {
+                    Ok(value) => json!({ "ok": value }),
+                    Err(error) => json!({ "error": error.to_string() }),
+                };
+                (id, response)
             };
             if let Some(id) = id
                 && let Some(object) = response.as_object_mut()

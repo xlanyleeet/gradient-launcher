@@ -223,7 +223,7 @@ fn redact_token_fields(input: &str) -> String {
     while i < bytes.len() {
         let matched = KEYS.iter().find(|key| {
             i + key.len() <= bytes.len()
-                && &bytes[i..i + key.len()] == *key
+                && &bytes[i..i + key.len()] == **key
                 && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
         });
         if let Some(key) = matched {
