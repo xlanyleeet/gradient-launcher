@@ -1326,13 +1326,17 @@ async fn main() -> Result<()> {
     });
 
     let login = std::sync::Arc::new(tokio::sync::Mutex::new(None));
+    let runtime = tokio::runtime::Handle::current();
     let mut workers = tokio::task::JoinSet::new();
     while let Some(line) = in_rx.recv().await {
         let line = line?;
         let out_tx = out_tx.clone();
         let login = login.clone();
-        workers.spawn(async move {
-            let (id, mut response) = {
+        let runtime = runtime.clone();
+        // The request futures are deeply nested and not provably `Send`, so
+        // each request runs via `block_on` on a dedicated blocking thread.
+        workers.spawn_blocking(move || {
+            let (id, mut response) = runtime.block_on(async {
                 let mut id = None;
                 let result = match serde_json::from_str::<Value>(&line) {
                     Ok(raw) => {
@@ -1351,13 +1355,13 @@ async fn main() -> Result<()> {
                     Err(error) => json!({ "error": error.to_string() }),
                 };
                 (id, response)
-            };
+            });
             if let Some(id) = id
                 && let Some(object) = response.as_object_mut()
             {
                 object.insert("id".to_string(), json!(id));
             }
-            let _ = out_tx.send(response).await;
+            let _ = out_tx.blocking_send(response);
         });
         while workers.try_join_next().is_some() {}
     }
