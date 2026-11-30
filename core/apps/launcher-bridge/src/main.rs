@@ -1,3 +1,5 @@
+#![recursion_limit = "1024"]
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
