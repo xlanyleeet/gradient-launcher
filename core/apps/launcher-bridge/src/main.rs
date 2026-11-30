@@ -17,7 +17,8 @@ mod skin;
 mod preferences;
 mod updates;
 
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
+type Result<T> =
+    std::result::Result<T, Box<dyn Error + Send + Sync + 'static>>;
 
 #[derive(Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case")]

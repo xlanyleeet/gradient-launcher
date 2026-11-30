@@ -76,7 +76,7 @@ pub(super) async fn check() -> super::Result<Value> {
             .header(reqwest::header::ACCEPT, "application/vnd.github+json")
             .send()
             .await
-            .map_err(|err| -> Box<dyn std::error::Error> {
+            .map_err(|err| -> Box<dyn std::error::Error + Send + Sync> {
                 if err.is_connect() || err.is_timeout() {
                     "Немає підключення до інтернету. Перевірка оновлень недоступна в офлайн-режимі.".into()
                 } else {
