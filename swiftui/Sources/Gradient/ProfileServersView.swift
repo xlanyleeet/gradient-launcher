@@ -70,7 +70,7 @@ struct ProfileServersView: View {
                 }
                 .disabled(busy || entries.isEmpty)
             }
-            if entries.isEmpty && !busy { Text(tr("Серверів ще немає.")) }
+            if entries.isEmpty && !busy && status.isEmpty { Text(tr("Серверів ще немає.")) }
             if busy { ProgressView().controlSize(.small) }
             if !status.isEmpty { Text(status) }
             ForEach(entries) { server in

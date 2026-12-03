@@ -27,7 +27,7 @@ internal sealed class CoreClient : IDisposable
         var node = JsonSerializer.SerializeToNode(request)?.AsObject()
             ?? throw new InvalidOperationException("Invalid core request payload.");
         var method = node["method"]?.GetValue<string>();
-        node["id"] = id;
+        node["req_id"] = id;
 
         var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         pendingReplies[id] = tcs;
@@ -71,7 +71,8 @@ internal sealed class CoreClient : IDisposable
     private static bool IsLongOperation(string? method) => method is
         "download_java_runtime" or "store_repair" or "export_debug" or
         "update_all_content" or "import" or "import_profile" or
-        "update_modpack" or "export_profile" or "backup_world" or "discover";
+        "update_modpack" or "export_profile" or "backup_world" or
+        "discover" or "play" or "open_world" or "join_server" or "join_server_address";
 
     private async Task<Process> EnsureStartedAsync()
     {
@@ -210,15 +211,10 @@ internal sealed class CoreClient : IDisposable
                     try { EventReceived?.Invoke(element); }
                     catch { }
                 }
-                else if (element.TryGetProperty("id", out var idElement) && idElement.TryGetInt64(out var id))
+                else if (element.TryGetProperty("req_id", out var idElement) && idElement.TryGetInt64(out var id))
                 {
                     if (pendingReplies.TryRemove(id, out var target))
                         target.TrySetResult(element);
-                }
-                else if (pendingReplies.Keys.FirstOrDefault() is var fallbackId &&
-                         pendingReplies.TryRemove(fallbackId, out var fallbackTarget))
-                {
-                    fallbackTarget.TrySetResult(element);
                 }
             }
         }

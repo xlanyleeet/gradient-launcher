@@ -10,6 +10,7 @@ pub(super) fn analyze(log: &str) -> Value {
         return json!({
             "detected": false,
             "kind": Value::Null,
+            "mod_hint": Value::Null,
             "summary": "Лог порожній.",
             "details": "",
             "suggestion": ""
@@ -27,6 +28,7 @@ pub(super) fn analyze(log: &str) -> Value {
         return json!({
             "detected": true,
             "kind": "memory",
+            "mod_hint": Value::Null,
             "summary": "Недостатньо оперативної пам’яті (OutOfMemoryError)",
             "details": line,
             "suggestion": "Збільште максимальний обсяг пам’яті (RAM) у налаштуваннях лаунчера або профілю."
@@ -44,6 +46,7 @@ pub(super) fn analyze(log: &str) -> Value {
         return json!({
             "detected": true,
             "kind": "java",
+            "mod_hint": Value::Null,
             "summary": "Несумісна версія Java",
             "details": line,
             "suggestion": "Встановіть або виберіть відповідну версію Java (17 або 21) в налаштуваннях інсталяцій Java."
@@ -60,9 +63,11 @@ pub(super) fn analyze(log: &str) -> Value {
             "requires any version of",
         ],
     ) {
+        let mod_hint = extract_mod_hint(&line);
         return json!({
             "detected": true,
             "kind": "dependency",
+            "mod_hint": mod_hint,
             "summary": "Відсутня або несумісна залежність мода",
             "details": line,
             "suggestion": "Перевірте повідомлення про відсутній мод у деталях та встановіть потрібну бібліотеку або версію."
@@ -78,9 +83,11 @@ pub(super) fn analyze(log: &str) -> Value {
             "Error loading class",
         ],
     ) {
+        let mod_hint = extract_mod_hint(&line);
         return json!({
             "detected": true,
             "kind": "mod",
+            "mod_hint": mod_hint,
             "summary": "Конфлікт або помилка завантаження мода (Mixin)",
             "details": line,
             "suggestion": "Спробуйте оновити або тимчасово вимкнути мод, згаданий у рядку помилки."
@@ -99,6 +106,7 @@ pub(super) fn analyze(log: &str) -> Value {
         return json!({
             "detected": true,
             "kind": "gpu",
+            "mod_hint": Value::Null,
             "summary": "Збій графічного драйвера або OpenGL/GLFW",
             "details": line,
             "suggestion": "Оновіть драйвери відеокарти та перевірте налаштування шейдерів або роздільної здатності."
@@ -108,10 +116,33 @@ pub(super) fn analyze(log: &str) -> Value {
     json!({
         "detected": false,
         "kind": Value::Null,
+        "mod_hint": Value::Null,
         "summary": "Явних відомих причин збою не виявлено.",
         "details": "",
         "suggestion": "Завантажте лог на mclo.gs, щоб подібрати діагностику."
     })
+}
+
+fn extract_mod_hint(line: &str) -> Option<String> {
+    for token in line.split(|ch: char| ch.is_whitespace() || matches!(ch, '[' | ']' | '(' | ')' | ',' | ';' | '"' | '\'')) {
+        if token.ends_with(".jar") && token.len() > 4 {
+            return Some(token.to_owned());
+        }
+    }
+    for marker in ["from mod ", "for mod ", "mod "] {
+        if let Some(idx) = line.find(marker) {
+            let rest = &line[idx + marker.len()..];
+            let candidate: String = rest
+                .trim_start_matches(['\'', '"', '`', '('])
+                .chars()
+                .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+                .collect();
+            if candidate.len() >= 2 && !matches!(candidate.as_str(), "id" | "is" | "or" | "in" | "to" | "of") {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 fn find_line(log: &str, patterns: &[&str]) -> Option<String> {

@@ -174,6 +174,20 @@ enum Request {
         id: String,
         memory: String,
         java: String,
+        #[serde(default)]
+        arguments: Option<String>,
+        #[serde(default)]
+        width: Option<String>,
+        #[serde(default)]
+        height: Option<String>,
+        #[serde(default)]
+        fullscreen: Option<String>,
+        #[serde(default)]
+        game_version: Option<String>,
+        #[serde(default)]
+        loader: Option<theseus::data::ModLoader>,
+        #[serde(default)]
+        loader_version: Option<String>,
     },
     SaveLaunchSettings {
         values: LaunchSettings,
@@ -245,6 +259,9 @@ enum Request {
         kind: logs::LogType,
         filename: String,
     },
+    ClearLogs {
+        id: String,
+    },
     Content {
         id: String,
         #[serde(default)]
@@ -287,6 +304,10 @@ enum Request {
     JoinServer {
         id: String,
         server: String,
+    },
+    JoinServerAddress {
+        id: String,
+        address: String,
     },
     OpenWorld {
         id: String,
@@ -773,12 +794,35 @@ async fn handle(
             Value::Null
         }
         Request::ProfileLaunchSettings { id } => {
-            let profile = instance::get(&id).await?.ok_or("Профіль не знайдено.")?;
-            let values = profile.launch_overrides;
-            json!({ "memory": values.memory.map(|value| value.maximum.to_string()), "java": values.java_path })
+            let entry = instance::get(&id).await?.ok_or("Профіль не знайдено.")?;
+            let values = entry.launch_overrides;
+            let content = entry.applied_content_set;
+            json!({
+                "memory": values.memory.map(|value| value.maximum.to_string()),
+                "java": values.java_path,
+                "arguments": values.extra_launch_args.map(|args| args.join(" ")),
+                "width": values.game_resolution.map(|size| size.0.to_string()),
+                "height": values.game_resolution.map(|size| size.1.to_string()),
+                "fullscreen": values.force_fullscreen.map(|value| if value { "true" } else { "false" }),
+                "game_version": content.game_version,
+                "loader": content.loader,
+                "loader_version": content.loader_version,
+            })
         }
-        Request::SaveProfileLaunchSettings { id, memory, java } => {
+        Request::SaveProfileLaunchSettings {
+            id,
+            memory,
+            java,
+            arguments,
+            width,
+            height,
+            fullscreen,
+            game_version,
+            loader,
+            loader_version,
+        } => {
             require_stopped(&id).await?;
+            let existing = instance::get(&id).await?.ok_or("Профіль не знайдено.")?;
             let memory = match memory.trim() {
                 "" => None,
                 value => {
@@ -794,10 +838,75 @@ async fn handle(
                     Some(value.to_owned())
                 }
             };
+            let extra_launch_args = arguments.map(|raw| {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.split_whitespace().map(str::to_owned).collect())
+                }
+            });
+            let game_resolution = if width.is_some() || height.is_some() {
+                let w = width.as_deref().unwrap_or("").trim();
+                let h = height.as_deref().unwrap_or("").trim();
+                if w.is_empty() && h.is_empty() {
+                    Some(None)
+                } else if w.is_empty() || h.is_empty() {
+                    return Err("Вкажіть ширину та висоту вікна або залиште обидва поля порожніми.".into());
+                } else {
+                    let parsed_w: u16 = w.parse()?;
+                    let parsed_h: u16 = h.parse()?;
+                    if parsed_w == 0 || parsed_h == 0 {
+                        return Err("Роздільна здатність має бути більшою за нуль.".into());
+                    }
+                    Some(Some(theseus::data::WindowSize(parsed_w, parsed_h)))
+                }
+            } else {
+                None
+            };
+            let force_fullscreen = match fullscreen.as_deref().map(str::trim) {
+                None => None,
+                Some("") => Some(None),
+                Some("true") => Some(Some(true)),
+                Some("false") => Some(Some(false)),
+                Some(_) => return Err("Некоректне значення повноекранного режиму.".into()),
+            };
+            let next_game_version = game_version
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty());
+            let next_loader = loader.unwrap_or(existing.applied_content_set.loader);
+            let next_loader_version = if next_loader == theseus::data::ModLoader::Vanilla {
+                Some(None)
+            } else {
+                loader_version.map(|v| {
+                    let trimmed = v.trim();
+                    if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+                })
+            };
+            let content_changed = next_game_version.as_ref().is_some_and(|v| v != &existing.applied_content_set.game_version)
+                || loader.is_some_and(|l| l != existing.applied_content_set.loader)
+                || next_loader_version.as_ref().is_some_and(|lv| lv != &existing.applied_content_set.loader_version);
+            let content_set_patch = if content_changed {
+                Some(theseus::data::AppliedContentSetPatch {
+                    game_version: next_game_version,
+                    loader,
+                    loader_version: next_loader_version,
+                    ..Default::default()
+                })
+            } else {
+                None
+            };
             instance::edit(&id, theseus::data::EditInstance {
                 launch_overrides: Some(theseus::data::InstanceLaunchOverridesPatch {
-                    memory: Some(memory), java_path: Some(java), ..Default::default()
-                }), ..Default::default()
+                    memory: Some(memory),
+                    java_path: Some(java),
+                    extra_launch_args,
+                    game_resolution,
+                    force_fullscreen,
+                    ..Default::default()
+                }),
+                content_set_patch,
+                ..Default::default()
             }).await?;
             Value::Null
         }
@@ -992,6 +1101,11 @@ async fn handle(
             }
             json!(logs::get_output_by_filename(&id, kind, &filename).await?)
         }
+        Request::ClearLogs { id } => {
+            require_stopped(&id).await?;
+            logs::delete_logs(&id).await?;
+            Value::Null
+        }
         Request::Content { id, include_pack } => {
             instance::sync_content_files(&id).await?;
             let mut items = instance::get_content_items(&id, None).await?;
@@ -1110,6 +1224,15 @@ async fn handle(
         Request::JoinServer { id, server } => {
             require_stopped(&id).await?;
             let (_, address, _) = find_server(&id, &server, false).await?;
+            Box::pin(instance::run(&id, instance::QuickPlayType::Server(
+                theseus::server_address::ServerAddress::Unresolved(address)
+            ))).await?;
+            Value::Null
+        }
+        Request::JoinServerAddress { id, address } => {
+            require_stopped(&id).await?;
+            let address = address.trim().to_owned();
+            theseus::server_address::parse_server_address(&address)?;
             Box::pin(instance::run(&id, instance::QuickPlayType::Server(
                 theseus::server_address::ServerAddress::Unresolved(address)
             ))).await?;
@@ -1339,8 +1462,11 @@ async fn main() -> Result<()> {
             let (id, mut response) = runtime.block_on(async {
                 let mut id = None;
                 let result = match serde_json::from_str::<Value>(&line) {
-                    Ok(raw) => {
-                        id = raw.get("id").and_then(|value| value.as_u64());
+                    Ok(mut raw) => {
+                        id = raw
+                            .as_object_mut()
+                            .and_then(|object| object.remove("req_id"))
+                            .and_then(|value| value.as_u64());
                         match serde_json::from_value::<Request>(raw) {
                             Ok(request) => {
                                 Box::pin(handle(request, &login)).await
@@ -1359,7 +1485,7 @@ async fn main() -> Result<()> {
             if let Some(id) = id
                 && let Some(object) = response.as_object_mut()
             {
-                object.insert("id".to_string(), json!(id));
+                object.insert("req_id".to_string(), json!(id));
             }
             let _ = out_tx.blocking_send(response);
         });

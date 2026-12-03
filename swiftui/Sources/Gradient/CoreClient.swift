@@ -41,10 +41,19 @@ actor CoreClient {
         nextRequestID += 1
         let requestID = nextRequestID
         var payloadObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any] ?? [:]
-        payloadObject["id"] = requestID
+        let method = payloadObject["method"] as? String
+        payloadObject["req_id"] = requestID
         var line = try JSONSerialization.data(withJSONObject: payloadObject)
         line.append(10)
         guard let input else { throw CoreError(tr("Канал ядра закрито.")) }
+
+        let timeoutSeconds = Self.isLongOperation(method) ? 600 : 60
+        let timeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(timeoutSeconds))
+            guard !Task.isCancelled else { return }
+            await self?.timeoutPendingReply(requestID)
+        }
+        defer { timeoutTask.cancel() }
 
         let replyData: Data = try await withCheckedThrowingContinuation { continuation in
             pendingReplies[requestID] = continuation
@@ -56,6 +65,24 @@ actor CoreClient {
             }
         }
         return try JSONDecoder().decode(Reply<T>.self, from: replyData).value()
+    }
+
+    private func timeoutPendingReply(_ requestID: UInt64) {
+        if let continuation = pendingReplies.removeValue(forKey: requestID) {
+            continuation.resume(throwing: CoreError(tr("Час очікування відповіді ядра вичерпано.")))
+        }
+    }
+
+    private static func isLongOperation(_ method: String?) -> Bool {
+        switch method {
+        case "download_java_runtime", "store_repair", "export_debug",
+             "update_all_content", "import", "import_profile",
+             "update_modpack", "export_profile", "backup_world",
+             "discover", "play", "open_world", "join_server", "join_server_address":
+            return true
+        default:
+            return false
+        }
     }
 
     func suspendForUpdate() async throws {
@@ -203,13 +230,8 @@ actor CoreClient {
     private func deliverReply(_ data: Data, id: Int) {
         guard id == connectionID else { return }
         if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let requestID = (object["id"] as? NSNumber)?.uint64Value,
+           let requestID = (object["req_id"] as? NSNumber)?.uint64Value,
            let continuation = pendingReplies.removeValue(forKey: requestID) {
-            continuation.resume(returning: data)
-            return
-        }
-        if let firstKey = pendingReplies.keys.first,
-           let continuation = pendingReplies.removeValue(forKey: firstKey) {
             continuation.resume(returning: data)
         }
     }

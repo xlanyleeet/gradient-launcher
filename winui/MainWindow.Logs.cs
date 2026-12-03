@@ -17,13 +17,15 @@ public sealed partial class MainWindow
         };
     }
 
-    private sealed record CrashDiagnosis(bool detected, string? kind, string summary, string details, string suggestion);
+    private sealed record CrashDiagnosis(bool detected, string? kind, string summary, string details, string suggestion, string? mod_hint = null);
     private sealed record LogUploadResult(string url);
 
     private static readonly ArchivedLog liveLog = new("", "Live");
     private string? logProfileId;
     private ArchivedLog? displayedLog;
     private string? crashActionKind;
+    private string? crashModHint;
+    private string rawLog = "";
 
     private async void LogChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -54,16 +56,67 @@ public sealed partial class MainWindow
             : await core.Call<string>(new { method = "read_log", id = profile.id, kind = source.log_type, filename = source.filename });
         if (SelectedProfile?.id == profile.id && Equals(LogPicker.SelectedItem, source))
         {
-            var hasContent = !string.IsNullOrWhiteSpace(output);
-            GameLog.Text = hasContent ? output : Tr("Лог порожній.");
+            rawLog = output ?? "";
+            var hasContent = !string.IsNullOrWhiteSpace(rawLog);
+            RenderFilteredLog();
             AnalyzeCrashButton.IsEnabled = hasContent;
             UploadLogButton.IsEnabled = hasContent;
+            ClearLogsButton.IsEnabled = !profile.running;
             UploadedLogLink.Visibility = Visibility.Collapsed;
             CrashDoctorPanel.Visibility = Visibility.Collapsed;
             displayedLog = source;
             if (hasContent && source.log_type == "CrashReport")
                 await RunCrashDoctorAsync(profile, source);
         }
+    }
+
+    private void LogFilterChanged(object sender, object e) => RenderFilteredLog();
+
+    private void RenderFilteredLog()
+    {
+        if (string.IsNullOrWhiteSpace(rawLog))
+        {
+            GameLog.Text = Tr("Лог порожній.");
+            return;
+        }
+        var query = LogSearchBox.Text?.Trim() ?? "";
+        var level = (LogLevelPicker.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
+        if (string.IsNullOrEmpty(query) && level == "all")
+        {
+            GameLog.Text = rawLog;
+        }
+        else
+        {
+            var lines = rawLog.Split('\n').Where(line =>
+            {
+                if (!string.IsNullOrEmpty(query) && !line.Contains(query, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                return level switch
+                {
+                    "info" => line.Contains("/INFO", StringComparison.OrdinalIgnoreCase) || line.Contains("[INFO]", StringComparison.OrdinalIgnoreCase),
+                    "warn" => line.Contains("/WARN", StringComparison.OrdinalIgnoreCase) || line.Contains("[WARN", StringComparison.OrdinalIgnoreCase),
+                    "error" => line.Contains("/ERROR", StringComparison.OrdinalIgnoreCase)
+                        || line.Contains("/FATAL", StringComparison.OrdinalIgnoreCase)
+                        || line.Contains("Exception", StringComparison.OrdinalIgnoreCase),
+                    _ => true,
+                };
+            });
+            var filtered = string.Join("\n", lines);
+            GameLog.Text = string.IsNullOrWhiteSpace(filtered) ? Tr("Нічого не знайдено.") : filtered;
+        }
+        if (LogAutoScrollToggle.IsChecked == true && Equals(Details.SelectedItem, LogTab))
+            DetailScroll.ChangeView(null, DetailScroll.ScrollableHeight, null, true);
+    }
+
+    private async void ClearLogsClick(object sender, RoutedEventArgs e)
+    {
+        if (SelectedProfile is not { running: false } profile) return;
+        await ApplyProfileChange(new { method = "clear_logs", id = profile.id }, Tr("Логи очищено."));
+        rawLog = "";
+        logProfileId = null;
+        displayedLog = null;
+        CrashDoctorPanel.Visibility = Visibility.Collapsed;
+        RenderFilteredLog();
     }
 
     private async void AnalyzeCrashClick(object sender, RoutedEventArgs e)
@@ -89,11 +142,17 @@ public sealed partial class MainWindow
         CrashDoctorSuggestion.Text = diagnosis.suggestion;
         CrashDoctorSuggestion.Visibility = string.IsNullOrWhiteSpace(diagnosis.suggestion) ? Visibility.Collapsed : Visibility.Visible;
         crashActionKind = diagnosis.kind;
+        crashModHint = diagnosis.mod_hint;
         if (diagnosis.kind is "memory" or "java")
         {
             CrashDoctorActionButton.Content = diagnosis.kind == "memory"
                 ? Tr("Відкрити налаштування RAM")
                 : Tr("Відкрити інсталяції Java");
+            CrashDoctorActionButton.Visibility = Visibility.Visible;
+        }
+        else if (diagnosis.kind is "mod" or "dependency")
+        {
+            CrashDoctorActionButton.Content = Tr("Відкрити контент");
             CrashDoctorActionButton.Visibility = Visibility.Visible;
         }
         else
@@ -109,6 +168,12 @@ public sealed partial class MainWindow
             await OpenSettings();
         else if (crashActionKind == "java")
             ManageJava(sender, e);
+        else if (crashActionKind is "mod" or "dependency")
+        {
+            if (!string.IsNullOrWhiteSpace(crashModHint))
+                ContentSearchBox.Text = crashModHint;
+            Details.SelectedItem = ContentTab;
+        }
     }
 
     private async void UploadLogClick(object sender, RoutedEventArgs e)

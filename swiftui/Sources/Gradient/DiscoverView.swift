@@ -1,8 +1,16 @@
 import SwiftUI
 
+struct DiscoverProfile: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let running: Bool
+    let quarantined: Bool
+}
+
 struct DiscoverView: View {
     let core: CoreClient
     let profileID: String?
+    let profiles: [DiscoverProfile]
     @Binding var incomingLink: String?
     let back: () -> Void
     let installed: () -> Void
@@ -98,8 +106,14 @@ struct DiscoverView: View {
     @State private var version = ""
     @State private var status = ""
     @State private var busy = false
+    @State private var serverProfileID = ""
 
     private var showingProject: Bool { selected != nil || selectedServer != nil }
+    private var activeServerProfile: DiscoverProfile? {
+        profiles.first { $0.id == serverProfileID }
+            ?? profileID.flatMap { id in profiles.first { $0.id == id } }
+            ?? profiles.first
+    }
 
     var body: some View {
         ZStack {
@@ -131,6 +145,7 @@ struct DiscoverView: View {
             }
         }
         .task(id: incomingLink) {
+            syncServerProfileSelection()
             if let incomingLink {
                 while busy && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(75)) }
                 guard !Task.isCancelled else { return }
@@ -141,6 +156,8 @@ struct DiscoverView: View {
                 await loadPage(0)
             }
         }
+        .onChange(of: profileID) { syncServerProfileSelection() }
+        .onChange(of: profiles) { syncServerProfileSelection() }
     }
 
     private var catalog: some View {
@@ -469,31 +486,41 @@ struct DiscoverView: View {
 
     private var resultList: some View {
         List(results) { hit in
-            Button {
-                if submittedSource == "curseforge" {
-                    if let url = hit.url, url.scheme == "https", url.host == "www.curseforge.com" { openURL(url) }
-                } else if submittedKind == "server" { selectedServer = hit }
-                else { showVersions(hit) }
-            } label: {
-                HStack(alignment: .top, spacing: 12) {
-                    AsyncImage(url: hit.icon?.scheme == "https" ? hit.icon : nil) { image in
-                        image.resizable().scaledToFit()
-                    } placeholder: {
-                        Image(systemName: "shippingbox").foregroundStyle(.secondary)
+            HStack(alignment: .center, spacing: 12) {
+                Button {
+                    if submittedSource == "curseforge" {
+                        if let url = hit.url, url.scheme == "https", url.host == "www.curseforge.com" { openURL(url) }
+                    } else if submittedKind == "server" { selectedServer = hit }
+                    else { showVersions(hit) }
+                } label: {
+                    HStack(alignment: .top, spacing: 12) {
+                        AsyncImage(url: hit.icon?.scheme == "https" ? hit.icon : nil) { image in
+                            image.resizable().scaledToFit()
+                        } placeholder: {
+                            Image(systemName: "shippingbox").foregroundStyle(.secondary)
+                        }
+                        .frame(width: 44, height: 44)
+                        .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(hit.name).font(.headline)
+                            Text(hit.author).foregroundStyle(.secondary)
+                            Text(hit.description)
+                        }
                     }
-                    .frame(width: 44, height: 44)
-                    .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(hit.name).font(.headline)
-                        Text(hit.author).foregroundStyle(.secondary)
-                        Text(hit.description)
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .disabled(busy)
+                if submittedKind == "server", let address = hit.address, !address.isEmpty,
+                   let targetProfile = activeServerProfile {
+                    Button(tr("Приєднатися"), systemImage: "play.fill") {
+                        Task { await joinServer(hit, address: address, profile: targetProfile.id) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy || targetProfile.running || targetProfile.quarantined)
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(busy)
         }
     }
 
@@ -539,13 +566,31 @@ struct DiscoverView: View {
             if !server.author.isEmpty { Text(server.author).foregroundStyle(.secondary) }
             Text(server.description)
             if let address = server.address { Text(address).textSelection(.enabled) }
-            HStack {
-                Spacer()
-                if let address = server.address, let profileID {
-                    Button(tr("Додати сервер")) {
-                        Task { await saveServer(server, address: address, profile: profileID) }
+            if profiles.isEmpty {
+                Text(tr("Створіть профіль, щоб додати або приєднатися до сервера."))
+                    .foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: 10) {
+                    Picker(tr("Профіль"), selection: $serverProfileID) {
+                        ForEach(profiles) { item in
+                            Text(item.name).tag(item.id)
+                        }
                     }
-                    .disabled(busy)
+                    .frame(maxWidth: 260)
+                    Spacer()
+                    if let address = server.address, !address.isEmpty,
+                       let targetProfile = activeServerProfile {
+                        let locked = busy || targetProfile.running || targetProfile.quarantined
+                        Button(tr("Додати сервер")) {
+                            Task { await saveServer(server, address: address, profile: targetProfile.id) }
+                        }
+                        .disabled(locked)
+                        Button(tr("Приєднатися"), systemImage: "play.fill") {
+                            Task { await joinServer(server, address: address, profile: targetProfile.id) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(locked)
+                    }
                 }
             }
             if !status.isEmpty { Text(status) }
@@ -655,6 +700,19 @@ struct DiscoverView: View {
             _ = try await core.call("save_server", ["id": profile, "name": server.name, "address": address], as: EmptyReply.self)
             installed()
             status = tr("Сервер додано.")
+        }
+    }
+
+    @MainActor private func joinServer(_ server: Hit, address: String, profile: String) async {
+        await run(tr("Готуємо Minecraft…")) {
+            _ = try await core.call("join_server_address", ["id": profile, "address": address], as: EmptyReply.self)
+            status = tr("Запускаємо Minecraft…")
+        }
+    }
+
+    private func syncServerProfileSelection() {
+        if serverProfileID.isEmpty || !profiles.contains(where: { $0.id == serverProfileID }) {
+            serverProfileID = profileID ?? profiles.first?.id ?? ""
         }
     }
 

@@ -7,14 +7,19 @@ namespace Gradient;
 internal sealed class TrayIcon : IDisposable
 {
     private const uint NIM_ADD = 0x00000000;
+    private const uint NIM_MODIFY = 0x00000001;
     private const uint NIM_DELETE = 0x00000002;
     private const uint NIF_MESSAGE = 0x00000001;
     private const uint NIF_ICON = 0x00000002;
     private const uint NIF_TIP = 0x00000004;
+    private const uint NIF_INFO = 0x00000010;
+    private const uint NIIF_INFO = 0x00000001;
+    private const uint NIIF_ERROR = 0x00000003;
     private const uint IMAGE_ICON = 1;
     private const uint LR_LOADFROMFILE = 0x00000010;
     private const uint LR_DEFAULTSIZE = 0x00000040;
     private const uint MF_STRING = 0x00000000;
+    private const uint MF_SEPARATOR = 0x00000800;
     private const uint TPM_RETURNCMD = 0x0100;
     private const uint TPM_RIGHTBUTTON = 0x0002;
     private const uint WM_NULL = 0x0000;
@@ -27,23 +32,34 @@ internal sealed class TrayIcon : IDisposable
     private const nuint SubclassId = 0x475244;
     private const uint CmdOpen = 1001;
     private const uint CmdExit = 1002;
+    private const uint CmdProfileBase = 2000;
 
     private readonly nint hwnd;
     private readonly string iconPath;
     private readonly Action onOpen;
     private readonly Action onExit;
+    private readonly Func<IReadOnlyList<(string id, string name)>>? getProfiles;
+    private readonly Action<string>? onLaunchProfile;
     private readonly SubclassProc subclassProc;
     private nint hIcon;
     private bool subclassed;
     private bool visible;
     private bool disposed;
 
-    public TrayIcon(nint hwnd, string iconPath, Action onOpen, Action onExit)
+    public TrayIcon(
+        nint hwnd,
+        string iconPath,
+        Action onOpen,
+        Action onExit,
+        Func<IReadOnlyList<(string id, string name)>>? getProfiles = null,
+        Action<string>? onLaunchProfile = null)
     {
         this.hwnd = hwnd;
         this.iconPath = iconPath;
         this.onOpen = onOpen;
         this.onExit = onExit;
+        this.getProfiles = getProfiles;
+        this.onLaunchProfile = onLaunchProfile;
         subclassProc = WindowProc;
     }
 
@@ -68,6 +84,19 @@ internal sealed class TrayIcon : IDisposable
         var data = CreateData();
         Shell_NotifyIconW(NIM_DELETE, ref data);
         visible = false;
+    }
+
+    public void ShowNotification(string title, string message, bool isError = false)
+    {
+        if (disposed || hwnd == 0) return;
+        if (!visible) Show();
+        if (!visible) return;
+        var data = CreateData();
+        data.uFlags = NIF_INFO;
+        data.szInfoTitle = title.Length > 63 ? title[..63] : title;
+        data.szInfo = message.Length > 255 ? message[..255] : message;
+        data.dwInfoFlags = isError ? NIIF_ERROR : NIIF_INFO;
+        Shell_NotifyIconW(NIM_MODIFY, ref data);
     }
 
     private NOTIFYICONDATAW CreateData() => new()
@@ -104,6 +133,14 @@ internal sealed class TrayIcon : IDisposable
         try
         {
             AppendMenuW(menu, MF_STRING, CmdOpen, Tr("Відкрити Gradient"));
+            var profiles = getProfiles?.Invoke();
+            if (profiles is { Count: > 0 } && onLaunchProfile is not null)
+            {
+                AppendMenuW(menu, MF_SEPARATOR, 0, "");
+                for (var i = 0; i < Math.Min(profiles.Count, 6); i++)
+                    AppendMenuW(menu, MF_STRING, CmdProfileBase + (uint)i, profiles[i].name);
+            }
+            AppendMenuW(menu, MF_SEPARATOR, 0, "");
             AppendMenuW(menu, MF_STRING, CmdExit, Tr("Зупинити гру й вийти"));
             GetCursorPos(out var pt);
             SetForegroundWindow(hwnd);
@@ -111,6 +148,12 @@ internal sealed class TrayIcon : IDisposable
             PostMessageW(hwnd, WM_NULL, 0, 0);
             if (cmd == CmdOpen) onOpen();
             else if (cmd == CmdExit) onExit();
+            else if (cmd >= CmdProfileBase && profiles is not null && onLaunchProfile is not null)
+            {
+                var idx = (int)(cmd - CmdProfileBase);
+                if (idx >= 0 && idx < Math.Min(profiles.Count, 6))
+                    onLaunchProfile(profiles[idx].id);
+            }
         }
         finally
         {

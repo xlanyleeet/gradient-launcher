@@ -85,6 +85,12 @@ public sealed partial class MainWindow : Window
                 }
                 forceClose = true;
                 Close();
+            }),
+            () => library.Where(p => !p.running && !p.quarantined).Select(p => (p.id, p.name)).ToArray(),
+            id => DispatcherQueue.TryEnqueue(async () =>
+            {
+                try { await core.Call<JsonElement>(new { method = "play", id }); }
+                catch { }
             }));
         Navigation.SelectedItem = LibraryNavigation;
         ready = true;
@@ -193,7 +199,19 @@ public sealed partial class MainWindow : Window
                     jobs = list.ToArray();
                     DrawJobs();
                     if (incoming.status is "succeeded" or "failed" or "canceled" or "interrupted")
+                    {
+                        if (!AppWindow.IsVisible)
+                        {
+                            var targetName = incoming.instance_id is { } id
+                                ? library.FirstOrDefault(p => p.id == id)?.name ?? id
+                                : Tr("Модпак");
+                            if (incoming.status == "succeeded")
+                                trayIcon?.ShowNotification(targetName, Tr("Встановлення завершено."));
+                            else if (incoming.status == "failed")
+                                trayIcon?.ShowNotification(targetName, incoming.error ?? Tr("Помилка встановлення."), isError: true);
+                        }
                         ScheduleLibraryRefresh();
+                    }
                     CloseIfIdle();
                 }
                 break;
@@ -417,11 +435,18 @@ public sealed partial class MainWindow : Window
         var nextCoverId = $"{selected.id}/{selected.running}/{selected.last_played}";
         if (coverId != nextCoverId)
         {
-            var path = await core.Call<string?>(new { method = "cover", id = selected.id });
-            if (SelectedProfile?.id != selected.id) return;
-            Cover.Source = new BitmapImage(path is not null && File.Exists(path)
-                ? new Uri(path) : new Uri("ms-appx:///Assets/Cover.png"));
-            coverId = nextCoverId;
+            try
+            {
+                var path = await core.Call<string?>(new { method = "cover", id = selected.id });
+                if (SelectedProfile?.id != selected.id) return;
+                Cover.Source = new BitmapImage(path is not null && File.Exists(path)
+                    ? new Uri(path) : new Uri("ms-appx:///Assets/Cover.png"));
+                coverId = nextCoverId;
+            }
+            catch
+            {
+                if (SelectedProfile?.id != selected.id) return;
+            }
         }
 
         if (Equals(Details.SelectedItem, ContentTab) || Equals(Details.SelectedItem, WorldsTab))
@@ -454,10 +479,21 @@ public sealed partial class MainWindow : Window
         if (jobs.Length == 0) Jobs.Children.Add(new TextBlock { Text = Tr("Черга порожня.") });
         foreach (var job in jobs)
         {
+            var targetName = job.instance_id is { } instanceId
+                ? library.FirstOrDefault(p => p.id == instanceId)?.name ?? instanceId
+                : Tr("Модпак");
+            var statusLabel = InstallLabel(job.status);
+            var phaseLabel = InstallLabel(job.phase);
+            var showPhase = job.status is not ("succeeded" or "canceled")
+                && !string.IsNullOrEmpty(job.phase)
+                && phaseLabel != statusLabel;
+            var jobText = showPhase
+                ? string.Join(" · ", targetName, statusLabel, phaseLabel)
+                : string.Join(" · ", targetName, statusLabel);
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             row.Children.Add(new TextBlock
             {
-                Text = string.Join(" · ", job.instance_id ?? Tr("Модпак"), InstallLabel(job.status), InstallLabel(job.phase)),
+                Text = jobText,
                 VerticalAlignment = VerticalAlignment.Center,
             });
             if (job.can_pause) AddAction(row, job, job.paused ? "resume" : "pause", job.paused ? Tr("Продовжити") : Tr("Пауза"));
@@ -806,4 +842,99 @@ public sealed partial class MainWindow : Window
         await RefreshAccountAvatar();
         Status.Text = Tr("Скін Minecraft застосовано.");
     }, waitForCore: true);
+
+    private async void OpenCommandPalette(Microsoft.UI.Xaml.Input.KeyboardAccelerator sender, Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        await ShowCommandPaletteAsync();
+    }
+
+    private async Task ShowCommandPaletteAsync()
+    {
+        string? clipboardIp = null;
+        try
+        {
+            var data = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
+            if (data.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text))
+            {
+                var text = (await data.GetTextAsync()).Trim();
+                if (LooksLikeServerAddress(text)) clipboardIp = text;
+            }
+        }
+        catch { }
+
+        var defaultProfile = SelectedProfile ?? library.FirstOrDefault(p => !p.running && !p.quarantined) ?? library.FirstOrDefault();
+        var searchBox = new TextBox { PlaceholderText = Tr("Пошук профілів, світів, серверів або введіть IP…") };
+        var results = new ListView { MaxHeight = 280, SelectionMode = ListViewSelectionMode.Single };
+        var dialog = new ContentDialog
+        {
+            Title = Tr("Командна палітра"),
+            CloseButtonText = Tr("Закрити"),
+            XamlRoot = Content.XamlRoot,
+        };
+        var actions = new List<Func<Task>>();
+        void Rebuild(string query)
+        {
+            var q = query.Trim();
+            var items = new List<string>();
+            actions.Clear();
+            if (defaultProfile is { running: false, quarantined: false })
+            {
+                var addr = LooksLikeServerAddress(q) ? q : clipboardIp;
+                if (!string.IsNullOrEmpty(addr))
+                {
+                    items.Add(LooksLikeServerAddress(q)
+                        ? Tr("Приєднатися до {0}", addr) + $" ({defaultProfile.name})"
+                        : Tr("Вставити й підключитись: {0}", addr) + $" ({defaultProfile.name})");
+                    actions.Add(() => ApplyProfileChange(new { method = "join_server_address", id = defaultProfile.id, address = addr }, Tr("Запускаємо Minecraft…")));
+                }
+            }
+            foreach (var p in library.Where(p => string.IsNullOrEmpty(q) || p.name.Contains(q, StringComparison.OrdinalIgnoreCase)).Take(8))
+            {
+                items.Add($"{p.name} · {p.loader} {p.version}");
+                var target = p;
+                actions.Add(() =>
+                {
+                    SelectProfile(target);
+                    return Task.CompletedTask;
+                });
+            }
+            items.Add(Tr("Відкрити Каталог"));
+            actions.Add(() => { ShowDiscoverPage(); return Task.CompletedTask; });
+            results.ItemsSource = items;
+            if (items.Count > 0) results.SelectedIndex = 0;
+        }
+        searchBox.TextChanged += (_, _) => Rebuild(searchBox.Text);
+        results.DoubleTapped += async (_, _) =>
+        {
+            var idx = results.SelectedIndex;
+            if (idx >= 0 && idx < actions.Count)
+            {
+                dialog.Hide();
+                await actions[idx]();
+            }
+        };
+        dialog.PrimaryButtonText = Tr("Виконати");
+        Rebuild("");
+        var panel = new StackPanel { Spacing = 10, MinWidth = 460 };
+        panel.Children.Add(searchBox);
+        panel.Children.Add(results);
+        dialog.Content = panel;
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            var idx = results.SelectedIndex;
+            if (idx >= 0 && idx < actions.Count)
+                await actions[idx]();
+        }
+    }
+
+    private static bool LooksLikeServerAddress(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > 253 || value.Contains("://") || value.Contains('/') || value.Any(char.IsWhiteSpace))
+            return false;
+        var host = value.Split(':', 2)[0];
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase)) return true;
+        return host.Contains('.') && !host.StartsWith('.') && !host.EndsWith('.') &&
+               host.All(ch => char.IsLetterOrDigit(ch) || ch is '.' or '-');
+    }
 }

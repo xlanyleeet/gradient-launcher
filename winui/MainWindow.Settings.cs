@@ -15,7 +15,16 @@ public sealed partial class MainWindow
     private sealed record LaunchSettings(uint memory_mib, bool fullscreen, ushort width, ushort height, string[] arguments, bool? discord_rpc = null, ulong? system_memory_mib = null, uint? recommended_memory_mib = null);
     private bool? discordPresence;
     private uint? recommendedMemoryMib;
-    private sealed record ProfileLaunchSettings(string? memory, string? java);
+    private sealed record ProfileLaunchSettings(
+        string? memory,
+        string? java,
+        string? arguments = null,
+        string? width = null,
+        string? height = null,
+        string? fullscreen = null,
+        string? game_version = null,
+        string? loader = null,
+        string? loader_version = null);
     private sealed record JavaRuntime(uint parsed_version, string version, string path);
     private sealed record UpdateInfo(string installed, AvailableUpdate? available);
     private sealed record AvailableUpdate(string version, string download_url);
@@ -166,14 +175,80 @@ public sealed partial class MainWindow
     {
         if (SelectedProfile is not { running: false } profile) return;
         var values = await core.Call<ProfileLaunchSettings>(new { method = "profile_launch_settings", id = profile.id });
+        var gameVersions = await core.Call<string[]>(new { method = "game_versions", include_snapshots = false });
+        var versionItems = gameVersions.ToList();
+        if (!string.IsNullOrEmpty(values.game_version) && !versionItems.Contains(values.game_version))
+            versionItems.Insert(0, values.game_version);
+        var gamePicker = new ComboBox { Header = "Minecraft", ItemsSource = versionItems, SelectedItem = values.game_version ?? versionItems.FirstOrDefault(), MinWidth = 220 };
+        var loaders = new[] { "vanilla", "fabric", "forge", "neoforge", "quilt" };
+        var loaderPicker = new ComboBox { Header = Tr("Завантажувач"), ItemsSource = loaders, SelectedItem = values.loader ?? "vanilla", MinWidth = 220 };
+        var loaderVersionPicker = new ComboBox { Header = Tr("Версія завантажувача"), MinWidth = 220 };
+        async Task RefreshLoaderVersions(string? preferred)
+        {
+            var selectedLoader = loaderPicker.SelectedItem as string ?? "vanilla";
+            var selectedGame = gamePicker.SelectedItem as string ?? "";
+            if (selectedLoader == "vanilla" || string.IsNullOrEmpty(selectedGame))
+            {
+                loaderVersionPicker.ItemsSource = new[] { Tr("Автоматично") };
+                loaderVersionPicker.SelectedIndex = 0;
+                loaderVersionPicker.IsEnabled = false;
+                return;
+            }
+            loaderVersionPicker.IsEnabled = true;
+            var list = await core.Call<string[]>(new { method = "loader_versions", loader = selectedLoader, game_version = selectedGame });
+            var items = new List<string> { Tr("Автоматично") };
+            items.AddRange(list);
+            loaderVersionPicker.ItemsSource = items;
+            loaderVersionPicker.SelectedItem = !string.IsNullOrEmpty(preferred) && items.Contains(preferred) ? preferred : items[0];
+        }
+        await RefreshLoaderVersions(values.loader_version);
+        gamePicker.SelectionChanged += async (_, _) => { try { await RefreshLoaderVersions(null); } catch { } };
+        loaderPicker.SelectionChanged += async (_, _) => { try { await RefreshLoaderVersions(null); } catch { } };
+
         var memory = new TextBox { Header = Tr("Пам’ять (МіБ)"), Text = values.memory ?? "", PlaceholderText = Tr("З налаштувань лаунчера") };
         var java = new TextBox { Header = Tr("Шлях до Java"), Text = values.java ?? "", PlaceholderText = Tr("Автоматично") };
-        var form = new StackPanel { Spacing = 12 };
+        var arguments = new TextBox { Header = Tr("Аргументи JVM"), Text = values.arguments ?? "", PlaceholderText = Tr("З налаштувань лаунчера") };
+        var widthBox = new TextBox { Header = Tr("Ширина"), Text = values.width ?? "", PlaceholderText = Tr("За замовчуванням"), Width = 140 };
+        var heightBox = new TextBox { Header = Tr("Висота"), Text = values.height ?? "", PlaceholderText = Tr("За замовчуванням"), Width = 140 };
+        var resRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        resRow.Children.Add(widthBox);
+        resRow.Children.Add(heightBox);
+        var fullscreenOptions = new[] { Tr("З налаштувань лаунчера"), Tr("Увімкнено"), Tr("Вимкнено") };
+        var fullscreenPicker = new ComboBox
+        {
+            Header = Tr("Повноекранний режим"),
+            ItemsSource = fullscreenOptions,
+            SelectedIndex = values.fullscreen switch { "true" => 1, "false" => 2, _ => 0 },
+            MinWidth = 220,
+        };
+        var form = new StackPanel { Spacing = 10 };
+        form.Children.Add(gamePicker);
+        form.Children.Add(loaderPicker);
+        form.Children.Add(loaderVersionPicker);
         form.Children.Add(memory);
         form.Children.Add(java);
-        if (await Editor(Tr("Java та пам’ять профілю"), form, Tr("Зберегти")).ShowAsync() == ContentDialogResult.Primary)
-            await ApplyProfileChange(new { method = "save_profile_launch_settings", id = profile.id,
-                memory = memory.Text, java = java.Text }, Tr("Налаштування профілю збережено."));
+        form.Children.Add(arguments);
+        form.Children.Add(resRow);
+        form.Children.Add(fullscreenPicker);
+        if (await Editor(Tr("Налаштування профілю"), new ScrollViewer { Content = form, MaxHeight = 460 }, Tr("Зберегти")).ShowAsync() == ContentDialogResult.Primary)
+        {
+            var chosenLoaderVersion = loaderVersionPicker.SelectedIndex <= 0 ? "" : (loaderVersionPicker.SelectedItem as string ?? "");
+            var chosenFullscreen = fullscreenPicker.SelectedIndex switch { 1 => "true", 2 => "false", _ => "" };
+            await ApplyProfileChange(new
+            {
+                method = "save_profile_launch_settings",
+                id = profile.id,
+                memory = memory.Text,
+                java = java.Text,
+                arguments = arguments.Text,
+                width = widthBox.Text,
+                height = heightBox.Text,
+                fullscreen = chosenFullscreen,
+                game_version = gamePicker.SelectedItem as string ?? values.game_version ?? "",
+                loader = loaderPicker.SelectedItem as string ?? values.loader ?? "vanilla",
+                loader_version = chosenLoaderVersion
+            }, Tr("Налаштування профілю збережено."));
+        }
     });
 
     private Task OpenSettings() => Run(async () =>

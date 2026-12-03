@@ -3,19 +3,69 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
 
+@MainActor
+@Observable
+private final class LauncherBridgeState {
+    var profiles: [Profile] = []
+    var showCommandPalette = false
+    var launchProfileHandler: ((String) -> Void)?
+    var openProfileHandler: ((String) -> Void)?
+}
+
 @main
 struct GradientApp: App {
+    @Environment(\.openWindow) private var openWindow
     @State private var core = CoreClient()
+    @State private var appState = LauncherBridgeState()
     @AppStorage(InterfacePreferences.themeKey) private var theme = "system"
 
     var body: some Scene {
         Window("Gradient Launcher", id: "launcher") {
-            LauncherView(core: core)
+            LauncherView(core: core, appState: appState)
                 .frame(minWidth: 760, minHeight: 560)
                 .preferredColorScheme(InterfacePreferences.colorScheme(for: theme))
         }
         .defaultSize(width: 1120, height: 740)
         .windowToolbarStyle(.unified(showsTitle: false))
+        .commands {
+            CommandGroup(after: .toolbar) {
+                Button(tr("Командна палітра")) {
+                    appState.showCommandPalette = true
+                }
+                .keyboardShortcut("k", modifiers: .command)
+            }
+        }
+
+        MenuBarExtra("Gradient", systemImage: "cube.fill") {
+            Button(tr("Відкрити Gradient")) {
+                openWindow(id: "launcher")
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            Button(tr("Командна палітра")) {
+                openWindow(id: "launcher")
+                NSApp.activate(ignoringOtherApps: true)
+                appState.showCommandPalette = true
+            }
+            if !appState.profiles.isEmpty {
+                Divider()
+                ForEach(appState.profiles.prefix(6)) { entry in
+                    Button(entry.running ? "\(entry.name) · \(tr("Запущено"))" : entry.name) {
+                        if entry.running {
+                            openWindow(id: "launcher")
+                            NSApp.activate(ignoringOtherApps: true)
+                            appState.openProfileHandler?(entry.id)
+                        } else if !entry.quarantined {
+                            appState.launchProfileHandler?(entry.id)
+                        }
+                    }
+                    .disabled(entry.quarantined)
+                }
+            }
+            Divider()
+            Button(tr("Вийти")) {
+                NSApp.terminate(nil)
+            }
+        }
 
         Settings {
             LaunchSettingsView(core: core)
@@ -168,6 +218,7 @@ private struct Screenshot: Decodable, Identifiable {
 private struct CrashDiagnosis: Decodable {
     let detected: Bool
     let kind: String?
+    let mod_hint: String?
     let summary: String
     let details: String
     let suggestion: String
@@ -195,6 +246,7 @@ private struct LogTargetRequest: Encodable {
 
 private struct LauncherView: View {
     let core: CoreClient
+    @Bindable var appState: LauncherBridgeState
     @Environment(\.colorScheme) private var colorScheme
     private var tint: Color {
         colorScheme == .dark ? Color(red: 0.09, green: 0.18, blue: 0.20)
@@ -242,6 +294,7 @@ private struct LauncherView: View {
     @State private var actionRevision = 0
     @State private var tab = ProfileTab.content
     @State private var loadedTab: String?
+    @State private var loadingTab: String?
     @State private var content: [ContentEntry] = []
     @State private var worlds: [WorldEntry] = []
     @State private var screenshots: [Screenshot] = []
@@ -271,6 +324,9 @@ private struct LauncherView: View {
     @State private var droppedZipURL: URL?
     @State private var droppedSkinURL: URL?
     @State private var isOffline = false
+    @State private var logSearch = ""
+    @State private var logLevel = "all"
+    @State private var logAutoScroll = true
 
     private var profile: Profile? { profiles.first { $0.id == selectedID } }
     private var filteredProfiles: [Profile] {
@@ -288,8 +344,19 @@ private struct LauncherView: View {
         } detail: {
             detailView
         }
-        .searchable(text: $search, prompt: Text(tr("Пошук профілів")))
-        .task { await loadNativePreferences() }
+        .toolbar(removing: .sidebarToggle)
+        .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
+        .task {
+            appState.launchProfileHandler = { id in
+                mutate("play", ["id": id])
+            }
+            appState.openProfileHandler = { id in
+                if let target = profiles.first(where: { $0.id == id }) {
+                    openProfile(target)
+                }
+            }
+            await loadNativePreferences()
+        }
         .onReceive(NotificationCenter.default.publisher(for: PreferenceBridge.didSave)) { _ in
             Task { await loadNativePreferences() }
         }
@@ -321,10 +388,12 @@ private struct LauncherView: View {
         .onChange(of: selectedID) {
             contentSearch = ""
             contentFilter = "all"
+            status = ""
             Task { await perform(loadSelection) }
         }
         .onChange(of: sidebarLimit) { showAllProfiles = false }
         .onChange(of: tab) {
+            status = ""
             Task { await perform(loadSelection) }
         }
         .onChange(of: showPackContent) {
@@ -454,6 +523,8 @@ private struct LauncherView: View {
             if sheet == .launch, let editedProfile {
                 ProfileLaunchSettingsView(core: core, profileID: editedProfile.id) {
                     status = tr("Налаштування профілю збережено.")
+                    loadedTab = nil
+                    Task { await perform { try await refresh() } }
                 }
             } else if sheet == .groups, let editedProfile {
                 ProfileGroupsView(core: core, profileID: editedProfile.id)
@@ -477,6 +548,45 @@ private struct LauncherView: View {
             SkinSettingsView(core: core) {
                 if let updated = try? await core.call("accounts", as: [Account].self) { accounts = updated }
             }
+        }
+        .sheet(isPresented: $appState.showCommandPalette) {
+            CommandPaletteView(
+                profiles: sortedProfiles.map {
+                    PaletteProfileItem(id: $0.id, name: $0.name, version: $0.version, loader: $0.loader,
+                                       running: $0.running, quarantined: $0.quarantined)
+                },
+                quickItems: quickEntries.map { entry in
+                    PaletteQuickItem(
+                        id: entry.id,
+                        profileID: entry.profile,
+                        profileName: profiles.first { $0.id == entry.profile }?.name ?? "",
+                        name: entry.name,
+                        isServer: entry.server
+                    )
+                },
+                selectedProfileID: selectedID,
+                onOpenProfile: { id in
+                    if let target = profiles.first(where: { $0.id == id }) {
+                        openProfile(target)
+                    }
+                },
+                onLaunchProfile: { id in
+                    mutate("play", ["id": id])
+                },
+                onQuickPlay: { entry in
+                    let key = entry.isServer ? "server" : "world"
+                    mutate(entry.isServer ? "join_server" : "open_world", ["id": entry.profileID, key: entry.id])
+                },
+                onJoinAddress: { id, address in
+                    mutate("join_server_address", ["id": id, "address": address], message: tr("Запускаємо Minecraft…"))
+                },
+                onOpenDiscover: {
+                    showDiscover = true
+                },
+                onCreateProfile: {
+                    beginCreateProfile()
+                }
+            )
         }
         .sheet(item: $modpackTarget) { target in
             VStack(alignment: .leading, spacing: 16) {
@@ -567,7 +677,7 @@ private struct LauncherView: View {
             }
             .padding(.vertical, 8)
         }
-        .navigationSplitViewColumnWidth(min: 64, ideal: 64, max: 64)
+        .navigationSplitViewColumnWidth(min: 78, ideal: 78, max: 78)
         .safeAreaInset(edge: .bottom) {
             accountMenu
         }
@@ -585,8 +695,16 @@ private struct LauncherView: View {
 
     @ViewBuilder private var detailView: some View {
         if showDiscover {
-            DiscoverView(core: core, profileID: selectedID, incomingLink: $catalogLink,
-                         back: returnToLibrary, installed: { loadedTab = nil })
+            DiscoverView(
+                core: core,
+                profileID: selectedID,
+                profiles: profiles.map {
+                    DiscoverProfile(id: $0.id, name: $0.name, running: $0.running, quarantined: $0.quarantined)
+                },
+                incomingLink: $catalogLink,
+                back: returnToLibrary,
+                installed: { loadedTab = nil }
+            )
         } else if showLibraryHome {
             libraryHome
         } else {
@@ -596,13 +714,26 @@ private struct LauncherView: View {
 
     @ViewBuilder private var statusDetails: some View {
         if !status.isEmpty {
-            Text(status).font(.callout)
-            if nativePreferences?.always_show_copy_details == true {
-                Button(tr("Копіювати"), systemImage: "document.on.document") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(status, forType: .string)
+            HStack(spacing: 8) {
+                Text(status).font(.callout)
+                if nativePreferences?.always_show_copy_details == true {
+                    Button(tr("Копіювати"), systemImage: "document.on.document") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(status, forType: .string)
+                    }
+                    .buttonStyle(.link)
                 }
-                .buttonStyle(.link)
+                Spacer(minLength: 0)
+                Button {
+                    status = ""
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(tr("Закрити"))
+                .accessibilityLabel(Text(tr("Закрити")))
             }
         }
     }
@@ -666,8 +797,14 @@ private struct LauncherView: View {
                         .help(tr("Немає підключення до інтернету — локальні профілі доступні"))
                 }
                 Button(tr("Новий профіль"), systemImage: "plus.square", action: beginCreateProfile)
+                    .labelStyle(.iconOnly)
+                    .help(tr("Новий профіль"))
                 Button(tr("Імпортувати .mrpack"), systemImage: "plus", action: importPack)
+                    .labelStyle(.iconOnly)
+                    .help(tr("Імпортувати .mrpack"))
                 Button(tr("Імпорт з лаунчера"), systemImage: "folder.badge.plus") { transfer = .importLauncher }
+                    .labelStyle(.iconOnly)
+                    .help(tr("Імпорт з лаунчера"))
                 Button(tr("Оновити"), systemImage: "arrow.clockwise") {
                     coverKey = nil
                     loadedTab = nil
@@ -675,6 +812,8 @@ private struct LauncherView: View {
                     fileRefresh += 1
                     Task { await perform { try await refresh() } }
                 }
+                .labelStyle(.iconOnly)
+                .help(tr("Оновити"))
             }
         }
     }
@@ -726,6 +865,9 @@ private struct LauncherView: View {
                 HStack {
                     Text(tr("Бібліотека")).font(.largeTitle.bold())
                     Spacer()
+                    TextField(tr("Пошук профілів"), text: $search)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 260)
                     Button(tr("Новий профіль"), systemImage: "plus", action: beginCreateProfile)
                 }
                 statusDetails
@@ -744,6 +886,9 @@ private struct LauncherView: View {
                 }
             }
             .padding(24)
+        }
+        .toolbar {
+            ToolbarItem(placement: .automatic) { EmptyView() }
         }
         .task {
             do { quickEntries = try await core.call("quick_play", as: [QuickEntry].self) }
@@ -813,6 +958,30 @@ private struct LauncherView: View {
                         .disabled(busy || log.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button(tr("Завантажити на mclo.gs")) { uploadCurrentLog(profile) }
                         .disabled(busy || log.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button(tr("Очистити логи")) {
+                        mutate("clear_logs", ["id": profile.id], message: tr("Логи очищено."))
+                        log = ""
+                        archivedLogs = []
+                        selectedLog = nil
+                        displayedLog = nil
+                        crashDiagnosis = nil
+                        uploadedLogURL = nil
+                    }
+                    .disabled(busy || profile.running)
+                }
+                HStack(spacing: 10) {
+                    TextField(tr("Пошук у лозі"), text: $logSearch)
+                        .textFieldStyle(.roundedBorder)
+                    Picker(tr("Рівень"), selection: $logLevel) {
+                        Text(tr("Усі")).tag("all")
+                        Text("INFO").tag("info")
+                        Text("WARN").tag("warn")
+                        Text("ERROR").tag("error")
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 120)
+                    Toggle(tr("Автопрокрутка"), isOn: $logAutoScroll)
+                        .toggleStyle(.checkbox)
                 }
                 if let uploadedLogURL {
                     HStack {
@@ -835,14 +1004,62 @@ private struct LauncherView: View {
                         if !crashDiagnosis.suggestion.isEmpty {
                             Text(crashDiagnosis.suggestion).font(.callout)
                         }
+                        if crashDiagnosis.kind == "memory" && !profile.running {
+                            Button(tr("Збільшити RAM (+1024 МіБ)")) {
+                                bumpProfileMemory(profile)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(busy)
+                        } else if crashDiagnosis.kind == "mod" || crashDiagnosis.kind == "dependency" {
+                            let hint = crashDiagnosis.mod_hint ?? ""
+                            let matched = hint.isEmpty ? nil : content.first {
+                                $0.enabled && !$0.locked && !$0.synced && (
+                                    $0.file.localizedCaseInsensitiveContains(hint)
+                                    || $0.name.localizedCaseInsensitiveContains(hint)
+                                )
+                            }
+                            HStack(spacing: 8) {
+                                if let matched, !profile.running {
+                                    Button(tr("Вимкнути {0}", matched.name)) {
+                                        mutate("set_content_enabled", [
+                                            "id": profile.id, "path": matched.path, "action": "disable"
+                                        ], message: tr("Вимкнено: {0}", matched.name))
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .disabled(busy)
+                                }
+                                Button(tr("Відкрити контент")) {
+                                    if !hint.isEmpty { contentSearch = hint }
+                                    tab = .content
+                                }
+                                .controlSize(.small)
+                            }
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
                 }
-                Text(log.isEmpty ? tr("Лог порожній.") : log)
-                    .font(.system(.callout, design: .monospaced))
-                    .textSelection(.enabled)
+                let displayLog = filteredLogText
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(displayLog.isEmpty ? tr("Лог порожній.") : displayLog)
+                                .font(.system(.callout, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Color.clear.frame(height: 1).id("log-bottom")
+                        }
+                    }
+                    .frame(minHeight: 280, maxHeight: 460)
+                    .onChange(of: log) {
+                        if logAutoScroll {
+                            proxy.scrollTo("log-bottom", anchor: .bottom)
+                        }
+                    }
+                }
             } else {
                 Text(tr("Виберіть профіль."))
             }
@@ -883,7 +1100,13 @@ private struct LauncherView: View {
                         .toggleStyle(.checkbox)
                 }
                 if loadedTab != tabKey(profile, tab) {
-                    ProgressView()
+                    if loadingTab == tabKey(profile, tab) || busy {
+                        ProgressView()
+                    } else {
+                        Button(tr("Повторити")) {
+                            Task { await perform(loadSelection) }
+                        }
+                    }
                 } else if tab == .content {
                     let query = contentSearch.trimmingCharacters(in: .whitespacesAndNewlines)
                     let visible = content.filter { entry in
@@ -913,7 +1136,13 @@ private struct LauncherView: View {
         case .screenshots:
             if let profile {
                 if loadedTab != tabKey(profile, tab) {
-                    ProgressView()
+                    if loadingTab == tabKey(profile, tab) || busy {
+                        ProgressView()
+                    } else {
+                        Button(tr("Повторити")) {
+                            Task { await perform(loadSelection) }
+                        }
+                    }
                 } else {
                     screenshotGallery(profile)
                 }
@@ -1121,7 +1350,7 @@ private struct LauncherView: View {
                     mutate("profile_icon", ["id": profile.id, "path": url.path])
                 }
             }
-            Button(tr("Java та пам’ять")) {
+            Button(tr("Налаштування профілю")) {
                 editedProfile = profile
                 librarySheet = .launch
             }
@@ -1385,11 +1614,18 @@ private struct LauncherView: View {
     }
 
     private func jobRow(_ job: Job) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        let targetName = job.instance_id.map { id in
+            profiles.first { $0.id == id }?.name ?? id
+        } ?? tr("Модпак")
+        let statusLabel = InterfacePreferences.installLabel(job.status)
+        let phaseLabel = InterfacePreferences.installLabel(job.phase)
+        let showPhase = !["succeeded", "canceled"].contains(job.status)
+            && !job.phase.isEmpty
+            && phaseLabel != statusLabel
+        let parts = showPhase ? [targetName, statusLabel, phaseLabel] : [targetName, statusLabel]
+        return VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text([job.instance_id ?? tr("Модпак"),
-                      InterfacePreferences.installLabel(job.status), InterfacePreferences.installLabel(job.phase)]
-                    .joined(separator: " · "))
+                Text(parts.joined(separator: " · "))
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if job.can_pause {
                     jobAction(job, job.paused ? "resume" : "pause", job.paused ? tr("Продовжити") : tr("Пауза"))
@@ -1423,6 +1659,14 @@ private struct LauncherView: View {
                 jobs.insert(incoming, at: 0)
             }
             if ["succeeded", "failed", "canceled", "interrupted"].contains(incoming.status) {
+                let targetName = incoming.instance_id.flatMap { id in
+                    profiles.first { $0.id == id }?.name ?? id
+                } ?? tr("Модпак")
+                if incoming.status == "succeeded" {
+                    SystemNotifications.notify(title: targetName, body: tr("Встановлення завершено."))
+                } else if incoming.status == "failed" {
+                    SystemNotifications.notify(title: targetName, body: incoming.error ?? tr("Помилка встановлення."))
+                }
                 await poll()
             }
         case .process, .instance:
@@ -1470,7 +1714,10 @@ private struct LauncherView: View {
             }
             gameWindow = nil
         }
-        if profiles != nextProfiles { profiles = nextProfiles }
+        if profiles != nextProfiles {
+            profiles = nextProfiles
+            appState.profiles = sortedProfiles
+        }
         startingLibrary = false
         if selectedID != nil && profile == nil { returnToLibrary(); selectedID = nil }
         try await loadSelection()
@@ -1513,15 +1760,20 @@ private struct LauncherView: View {
         }
         let requestedCoverKey = "\(profile.id)/\(profile.running)/\(profile.last_played ?? "")"
         if coverKey != requestedCoverKey {
-            let path = try await core.call("cover", ["id": profile.id], as: String?.self)
-            guard selectedID == profile.id else { return }
-            cover = path.flatMap { NSImage(contentsOfFile: $0) }
-            coverKey = requestedCoverKey
+            if let path = try? await core.call("cover", ["id": profile.id], as: String?.self) {
+                guard selectedID == profile.id else { return }
+                cover = path.flatMap { NSImage(contentsOfFile: $0) }
+                coverKey = requestedCoverKey
+            } else {
+                guard selectedID == profile.id else { return }
+            }
         }
         let requestedTab = tab
         let key = tabKey(profile, requestedTab)
         switch requestedTab {
         case .content where key != loadedTab:
+            loadingTab = key
+            defer { if loadingTab == key { loadingTab = nil } }
             let request = ContentRequest(id: profile.id, include_pack: showPackContent)
             let entries = try await core.send(request, as: [ContentEntry].self)
             guard selectedID == profile.id, tab == requestedTab,
@@ -1529,11 +1781,15 @@ private struct LauncherView: View {
             content = entries
             loadedTab = key
         case .worlds where key != loadedTab:
+            loadingTab = key
+            defer { if loadingTab == key { loadingTab = nil } }
             let entries = try await core.call("worlds", ["id": profile.id], as: [WorldEntry].self)
             guard selectedID == profile.id, tab == requestedTab else { return }
             worlds = entries
             loadedTab = key
         case .screenshots where key != loadedTab:
+            loadingTab = key
+            defer { if loadingTab == key { loadingTab = nil } }
             let entries = try await core.call("screenshots", ["id": profile.id], as: [Screenshot].self)
             guard selectedID == profile.id, tab == requestedTab else { return }
             screenshots = entries
@@ -1580,6 +1836,40 @@ private struct LauncherView: View {
                 if let diagnosis = try? await core.send(req, as: CrashDiagnosis.self) {
                     crashDiagnosis = diagnosis
                 }
+            }
+        }
+    }
+
+    private var filteredLogText: String {
+        let query = logSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty || logLevel != "all" else { return log }
+        return log.split(separator: "\n", omittingEmptySubsequences: false).filter { line in
+            let text = String(line)
+            if !query.isEmpty && !text.localizedCaseInsensitiveContains(query) { return false }
+            switch logLevel {
+            case "info": return text.localizedCaseInsensitiveContains("/INFO") || text.localizedCaseInsensitiveContains("[INFO]")
+            case "warn": return text.localizedCaseInsensitiveContains("/WARN") || text.localizedCaseInsensitiveContains("[WARN")
+            case "error": return text.localizedCaseInsensitiveContains("/ERROR")
+                || text.localizedCaseInsensitiveContains("/FATAL")
+                || text.localizedCaseInsensitiveContains("Exception")
+            default: return true
+            }
+        }.joined(separator: "\n")
+    }
+
+    private func bumpProfileMemory(_ profile: Profile) {
+        struct LaunchValues: Decodable { let memory: String?; let java: String? }
+        Task {
+            await perform {
+                let current = try await core.call("profile_launch_settings", ["id": profile.id], as: LaunchValues.self)
+                let base = UInt32(current.memory ?? "") ?? 3072
+                let next = base + 1024
+                _ = try await core.call("save_profile_launch_settings", [
+                    "id": profile.id,
+                    "memory": String(next),
+                    "java": current.java ?? ""
+                ], as: EmptyReply.self)
+                status = tr("Пам’ять профілю збільшено до {0} МіБ.", String(next))
             }
         }
     }

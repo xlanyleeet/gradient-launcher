@@ -231,29 +231,71 @@ public sealed partial class MainWindow
 
     private Task ShowCatalogServer(DiscoverHit server)
     {
-        var profile = SelectedProfile;
-        bool canAdd = profile is not null && !string.IsNullOrWhiteSpace(server.address);
+        var defaultProfile = SelectedProfile ?? library.FirstOrDefault();
         var content = BeginProjectPage(server.name, server.author, server.description, server.icon, null, server.url);
         if (server.address is { } address)
             content.Children.Add(new TextBlock { Text = address, IsTextSelectionEnabled = true });
-        var add = new Button { Content = Tr("Додати сервер"), IsEnabled = canAdd };
-        var stickyAdd = new Button { Content = Tr("Додати сервер"), IsEnabled = canAdd };
-        ProjectStickyAction.Content = stickyAdd;
+        if (library.Length == 0)
+        {
+            ProjectStickyAction.Content = null;
+            content.Children.Add(new TextBlock { Text = Tr("Створіть профіль, щоб додати або приєднатися до сервера.") });
+            return Task.CompletedTask;
+        }
+        var picker = new ComboBox
+        {
+            Header = Tr("Профіль"),
+            ItemsSource = library,
+            DisplayMemberPath = nameof(Profile.name),
+            SelectedItem = defaultProfile,
+            MinWidth = 220,
+        };
+        content.Children.Add(picker);
+        Profile? ChosenProfile() => picker.SelectedItem as Profile;
+        bool CanAct() => ChosenProfile() is { running: false, quarantined: false } && !string.IsNullOrWhiteSpace(server.address);
+        var add = new Button { Content = Tr("Додати сервер"), IsEnabled = CanAct() };
+        var join = new Button { Content = Tr("Приєднатися"), IsEnabled = CanAct() };
+        if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accentStyle) && accentStyle is Style style)
+            join.Style = style;
+        var stickyJoin = new Button { Content = Tr("Приєднатися"), IsEnabled = CanAct() };
+        if (accentStyle is Style stickyStyle)
+            stickyJoin.Style = stickyStyle;
+        ProjectStickyAction.Content = stickyJoin;
+        void UpdateButtons()
+        {
+            var enabled = CanAct();
+            add.IsEnabled = join.IsEnabled = stickyJoin.IsEnabled = enabled;
+        }
+        picker.SelectionChanged += (_, _) => UpdateButtons();
         Task AddServer() => DiscoverAction(async () =>
         {
-            if (profile is null || !add.IsEnabled || ProjectPage.Visibility != Visibility.Visible) return;
-            add.IsEnabled = stickyAdd.IsEnabled = false;
+            if (ChosenProfile() is not { } chosen || !add.IsEnabled || ProjectPage.Visibility != Visibility.Visible) return;
+            add.IsEnabled = join.IsEnabled = stickyJoin.IsEnabled = false;
             try
             {
-                await core.Call<JsonElement>(new { method = "save_server", id = profile.id, name = server.name, address = server.address });
+                await core.Call<JsonElement>(new { method = "save_server", id = chosen.id, name = server.name, address = server.address });
                 serverViewKey = null;
                 if (projectNotice is { } notice) notice.Text = Tr("Сервер додано.");
             }
-            catch { add.IsEnabled = stickyAdd.IsEnabled = canAdd; throw; }
+            catch { UpdateButtons(); throw; }
+        });
+        Task JoinServer() => DiscoverAction(async () =>
+        {
+            if (ChosenProfile() is not { } chosen || !join.IsEnabled || ProjectPage.Visibility != Visibility.Visible) return;
+            add.IsEnabled = join.IsEnabled = stickyJoin.IsEnabled = false;
+            try
+            {
+                await core.Call<JsonElement>(new { method = "join_server_address", id = chosen.id, address = server.address });
+                if (projectNotice is { } notice) notice.Text = Tr("Запускаємо Minecraft…");
+            }
+            finally { UpdateButtons(); }
         });
         add.Click += async (_, _) => await AddServer();
-        stickyAdd.Click += async (_, _) => await AddServer();
-        content.Children.Add(add);
+        join.Click += async (_, _) => await JoinServer();
+        stickyJoin.Click += async (_, _) => await JoinServer();
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        actions.Children.Add(add);
+        actions.Children.Add(join);
+        content.Children.Add(actions);
         return Task.CompletedTask;
     }
 

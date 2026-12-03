@@ -2,6 +2,9 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:Gradient"
         xmlns:animated="using:Microsoft.UI.Xaml.Controls.AnimatedVisuals" Title="Gradient Launcher">
     <Grid x:Name="Layout" Loaded="Start" AllowDrop="True" DragOver="OnWindowDragOver" Drop="OnWindowDrop">
+        <Grid.KeyboardAccelerators>
+            <KeyboardAccelerator Key="K" Modifiers="Control" Invoked="OpenCommandPalette"/>
+        </Grid.KeyboardAccelerators>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
@@ -262,6 +265,20 @@
                                                     VerticalAlignment="Bottom" IsEnabled="False"/>
                                             <Button x:Name="UploadLogButton" Content="{local:Translate Key='Завантажити на mclo.gs'}" Click="UploadLogClick"
                                                     VerticalAlignment="Bottom" IsEnabled="False"/>
+                                            <Button x:Name="ClearLogsButton" Content="{local:Translate Key='Очистити логи'}" Click="ClearLogsClick"
+                                                    VerticalAlignment="Bottom" IsEnabled="False"/>
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBox x:Name="LogSearchBox" Width="260" PlaceholderText="{local:Translate Key='Пошук у лозі'}"
+                                                     TextChanged="LogFilterChanged"/>
+                                            <ComboBox x:Name="LogLevelPicker" SelectedIndex="0" Width="130" SelectionChanged="LogFilterChanged">
+                                                <ComboBoxItem Content="{local:Translate Key='Усі'}" Tag="all"/>
+                                                <ComboBoxItem Content="INFO" Tag="info"/>
+                                                <ComboBoxItem Content="WARN" Tag="warn"/>
+                                                <ComboBoxItem Content="ERROR" Tag="error"/>
+                                            </ComboBox>
+                                            <CheckBox x:Name="LogAutoScrollToggle" Content="{local:Translate Key='Автопрокрутка'}"
+                                                      IsChecked="True" VerticalAlignment="Center"/>
                                         </StackPanel>
                                         <HyperlinkButton x:Name="UploadedLogLink" Visibility="Collapsed"/>
                                         <Border x:Name="CrashDoctorPanel" Visibility="Collapsed" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
