@@ -3,7 +3,7 @@ name: Build Gradient Native
 on:
   workflow_dispatch:
   push:
-    branches: [native/github-actions]
+    branches: [main, native/github-actions]
     tags: ['native-v*']
 
 permissions:
