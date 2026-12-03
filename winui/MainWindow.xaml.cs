@@ -893,11 +893,7 @@ public sealed partial class MainWindow : Window
             {
                 items.Add($"{p.name} · {p.loader} {p.version}");
                 var target = p;
-                actions.Add(() =>
-                {
-                    SelectProfile(target);
-                    return Task.CompletedTask;
-                });
+                actions.Add(() => OpenProfileDetails(target));
             }
             items.Add(Tr("Відкрити Каталог"));
             actions.Add(() => { ShowDiscoverPage(); return Task.CompletedTask; });

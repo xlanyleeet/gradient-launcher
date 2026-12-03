@@ -105,7 +105,7 @@ public sealed partial class MainWindow
             GameLog.Text = string.IsNullOrWhiteSpace(filtered) ? Tr("Нічого не знайдено.") : filtered;
         }
         if (LogAutoScrollToggle.IsChecked == true && Equals(Details.SelectedItem, LogTab))
-            DetailScroll.ChangeView(null, DetailScroll.ScrollableHeight, null, true);
+            LibraryPage.ChangeView(null, LibraryPage.ScrollableHeight, null, true);
     }
 
     private async void ClearLogsClick(object sender, RoutedEventArgs e)
@@ -171,7 +171,7 @@ public sealed partial class MainWindow
         else if (crashActionKind is "mod" or "dependency")
         {
             if (!string.IsNullOrWhiteSpace(crashModHint))
-                ContentSearchBox.Text = crashModHint;
+                ContentSearch.Text = crashModHint;
             Details.SelectedItem = ContentTab;
         }
     }
