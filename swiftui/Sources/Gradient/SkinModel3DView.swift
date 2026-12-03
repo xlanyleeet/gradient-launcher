@@ -47,7 +47,7 @@ struct SkinModel3DView: NSViewRepresentable {
         view.antialiasingMode = .multisampling4X
 
         context.coordinator.characterNode = characterNode
-        rebuildModel(in: coordinator: context.coordinator)
+        rebuildModel(in: context.coordinator)
         return view
     }
 
@@ -59,7 +59,7 @@ struct SkinModel3DView: NSViewRepresentable {
             coord.lastSkinData = skinTextureData
             coord.lastCapeData = capeTextureData
             coord.lastSlim = isSlim
-            rebuildModel(in: coordinator: coord)
+            rebuildModel(in: coord)
         }
     }
 
@@ -281,8 +281,8 @@ final class RotatableSkinSCNView: SCNView {
         guard let characterNode else { return }
         let point = convert(event.locationInWindow, from: nil)
         if let lastPoint {
-            let dx = Float(point.x - lastPoint.x)
-            let dy = Float(point.y - lastPoint.y)
+            let dx = point.x - lastPoint.x
+            let dy = point.y - lastPoint.y
             characterNode.eulerAngles.y += dx * 0.015
             let nextX = characterNode.eulerAngles.x - dy * 0.01
             characterNode.eulerAngles.x = max(-0.35, min(0.35, nextX))
