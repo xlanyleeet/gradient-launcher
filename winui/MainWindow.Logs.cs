@@ -70,10 +70,19 @@ public sealed partial class MainWindow
         }
     }
 
-    private void LogFilterChanged(object sender, object e) => RenderFilteredLog();
+    private void LogSearchChanged(object sender, TextChangedEventArgs e)
+    {
+        if (ready) RenderFilteredLog();
+    }
+
+    private void LogLevelChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ready) RenderFilteredLog();
+    }
 
     private void RenderFilteredLog()
     {
+        if (GameLog is null || LogSearchBox is null || LogLevelPicker is null) return;
         if (string.IsNullOrWhiteSpace(rawLog))
         {
             GameLog.Text = Tr("Лог порожній.");
