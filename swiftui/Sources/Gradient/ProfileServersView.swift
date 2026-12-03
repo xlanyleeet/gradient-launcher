@@ -74,32 +74,7 @@ struct ProfileServersView: View {
             if busy { ProgressView().controlSize(.small) }
             if !status.isEmpty { Text(status) }
             ForEach(entries) { server in
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 10) {
-                        if let data = pings[server.id]?.favicon_png, let icon = NSImage(data: data) {
-                            Image(nsImage: icon)
-                                .resizable()
-                                .interpolation(.none)
-                                .frame(width: 36, height: 36)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(server.name).font(.headline)
-                            Text(server.address).foregroundStyle(.secondary).textSelection(.enabled)
-                        }
-                    }
-                    pingSummary(for: server)
-                    HStack {
-                        Button(tr("Приєднатися")) { send("join_server", ["server": server.id]) }
-                        if server.editable {
-                            Button(tr("Редагувати")) {
-                                editor = Edit(server: server.id, name: server.name, address: server.address)
-                            }
-                            Button(tr("Видалити")) { pendingRemoval = server }
-                        }
-                    }
-                    .disabled(busy || !canPlay)
-                }
+                serverCard(server)
             }
         }
         .task(id: refresh) { await run { try await load() } }
@@ -121,26 +96,122 @@ struct ProfileServersView: View {
         } message: { Text($0.name) }
     }
 
-    @ViewBuilder private func pingSummary(for server: Entry) -> some View {
-        if let info = pings[server.id] {
-            let parts = [
-                info.online.flatMap { on in info.max.map { "\(on)/\($0)" } },
-                info.ping.map { "\($0) мс" },
-                info.version
-            ].compactMap { $0 }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(parts.isEmpty ? tr("Онлайн") : parts.joined(separator: " · "))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if let motd = info.motd, !motd.isEmpty {
-                    Text(motd).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+    private func serverCard(_ server: Entry) -> some View {
+        let info = pings[server.id]
+        let isOffline = info == nil && failedPings.contains(server.id)
+        return HStack(alignment: .center, spacing: 14) {
+            Group {
+                if let data = info?.favicon_png, let icon = NSImage(data: data) {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.none)
+                        .scaledToFill()
+                } else {
+                    Image(systemName: "globe")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
                 }
             }
-        } else if failedPings.contains(server.id) {
-            Text(tr("Офлайн")).font(.caption).foregroundStyle(.secondary)
-        } else {
-            Text(tr("Перевіряємо…")).font(.caption).foregroundStyle(.secondary)
+            .frame(width: 48, height: 48)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(server.name).font(.headline).lineLimit(1)
+                if server.name.caseInsensitiveCompare(server.address) != .orderedSame {
+                    Text(server.address)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                if let version = info?.version, !version.isEmpty {
+                    Text(version.trimmingCharacters(in: .whitespacesAndNewlines))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                if let motd = info?.motd {
+                    let cleaned = cleanMotd(motd)
+                    if !cleaned.isEmpty {
+                        Text(cleaned)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(alignment: .trailing, spacing: 8) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(info != nil ? Color.green : (isOffline ? Color.secondary : Color.gray.opacity(0.6)))
+                        .frame(width: 8, height: 8)
+                    if let info {
+                        let players = info.online.flatMap { on in info.max.map { "\(on)/\($0)" } } ?? tr("Онлайн")
+                        Text(players).font(.caption).foregroundStyle(.secondary)
+                        if let ms = info.ping {
+                            Text("· \(ms) мс")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(pingColor(ms))
+                        }
+                    } else {
+                        Text(isOffline ? tr("Офлайн") : tr("Перевіряємо…"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    Button(tr("Приєднатися"), systemImage: "play.fill") {
+                        send("join_server", ["server": server.id])
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(busy || !canPlay)
+
+                    Menu {
+                        Button(tr("Копіювати IP"), systemImage: "doc.on.doc") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(server.address, forType: .string)
+                            status = tr("Адресу сервера скопійовано: {0}", server.address)
+                        }
+                        if server.editable && canPlay {
+                            Button(tr("Редагувати"), systemImage: "pencil") {
+                                editor = Edit(server: server.id, name: server.name, address: server.address)
+                            }
+                            .disabled(busy)
+                            Button(tr("Видалити"), systemImage: "trash", role: .destructive) {
+                                pendingRemoval = server
+                            }
+                            .disabled(busy)
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .frame(width: 24, height: 22)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help(tr("Дії"))
+                }
+            }
         }
+        .padding(12)
+        .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func cleanMotd(_ raw: String) -> String {
+        raw.split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+    }
+
+    private func pingColor(_ ms: Int64) -> Color {
+        if ms < 60 { return .green }
+        if ms < 150 { return .orange }
+        return .red
     }
 
     @MainActor private func load(forceRefresh: Bool = false) async throws {

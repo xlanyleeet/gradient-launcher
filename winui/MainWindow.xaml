@@ -110,6 +110,16 @@
                 </NavigationViewItem>
             </NavigationView.MenuItems>
             <NavigationView.FooterMenuItems>
+                <NavigationViewItem x:Name="UpdateNavigation" Content="{local:Translate Key='Оновити Gradient'}"
+                                    Visibility="Collapsed" SelectsOnInvoked="False"
+                                    ToolTipService.ToolTip="{local:Translate Key='Оновити Gradient'}">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE896;"/>
+                    </NavigationViewItem.Icon>
+                    <NavigationViewItem.InfoBadge>
+                        <InfoBadge/>
+                    </NavigationViewItem.InfoBadge>
+                </NavigationViewItem>
                 <NavigationViewItem x:Name="SkinNavigation" Content="{local:Translate Key='Скін Minecraft'}"
                                     Icon="Contact" Visibility="Collapsed" SelectsOnInvoked="False"/>
                 <NavigationViewItem x:Name="WhatsNewNavigation" Content="{local:Translate Key='Що нового'}" Icon="Message"
@@ -304,11 +314,9 @@
                                     <StackPanel Spacing="12">
                                         <Button x:Name="ExportShotsButton" Content="{local:Translate Key='Експортувати всі у ZIP'}"
                                                 IsEnabled="False" Click="ExportScreenshots"/>
-                                        <ComboBox x:Name="ScreenshotPicker" Header="{local:Translate Key='Скриншот'}" DisplayMemberPath="filename"
-                                                  IsEnabled="False" SelectionChanged="ScreenshotChanged"/>
                                         <TextBlock x:Name="ScreenshotStatus" Text="{local:Translate Key='Виберіть профіль.'}" TextWrapping="Wrap"/>
-                                        <Image x:Name="ScreenshotPreview" MaxHeight="440" Stretch="Uniform"
-                                               HorizontalAlignment="Left"/>
+                                        <VariableSizedWrapGrid x:Name="ScreenshotGrid" Orientation="Horizontal"
+                                                               ItemWidth="240" ItemHeight="148" MaximumRowsOrColumns="4"/>
                                     </StackPanel>
                                 </PivotItem>
                                 <PivotItem x:Name="FilesTab" Header="{local:Translate Key='Файли'}">
@@ -607,6 +615,44 @@
                         </StackPanel>
                         <TextBlock x:Name="DiscoverStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
                     </StackPanel>
+                </Grid>
+                <Grid x:Name="SkinsPage" Visibility="Collapsed" Padding="24" ColumnSpacing="24"
+                      Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="300"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="{local:Translate Key='Вибір скіна'}" FontSize="22" FontWeight="SemiBold"/>
+                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1" CornerRadius="14" Padding="10,5" HorizontalAlignment="Center">
+                            <TextBlock x:Name="SkinsPlayerName" FontWeight="SemiBold"/>
+                        </Border>
+                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1" CornerRadius="14" Height="340" ClipToBounds="True">
+                            <WebView2 x:Name="Skin3DWebView"/>
+                        </Border>
+                        <TextBlock Text="{local:Translate Key='Перетягніть для обертання'}"
+                                   HorizontalAlignment="Center" Opacity="0.65" FontSize="12"/>
+                        <ComboBox x:Name="SkinModelPicker" Header="{local:Translate Key='Модель'}"
+                                  SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="SkinModelChanged">
+                            <ComboBoxItem Content="{local:Translate Key='Класична'}"/>
+                            <ComboBoxItem Content="{local:Translate Key='Тонкі руки'}"/>
+                        </ComboBox>
+                        <Button x:Name="SkinApplyButton" Content="{local:Translate Key='Застосувати'}"
+                                Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"
+                                Visibility="Collapsed" Click="ApplyDraftSkinClick"/>
+                        <Button x:Name="SkinChooseButton" Content="{local:Translate Key='Вибрати PNG…'}"
+                                HorizontalAlignment="Stretch" Click="ChooseSkinClick"/>
+                        <Button x:Name="SkinResetButton" Content="{local:Translate Key='Скинути скін і плащ'}"
+                                HorizontalAlignment="Stretch" Click="ResetSkinClick"/>
+                        <TextBlock x:Name="SkinStatusText" TextWrapping="Wrap" Opacity="0.85"/>
+                    </StackPanel>
+                    <ScrollViewer Grid.Column="1">
+                        <StackPanel x:Name="SkinSectionsHost" Spacing="16" Padding="0,0,4,24"/>
+                    </ScrollViewer>
                 </Grid>
             </Grid>
         </NavigationView>

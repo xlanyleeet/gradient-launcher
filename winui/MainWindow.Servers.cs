@@ -1,6 +1,11 @@
 using System.Text.Json;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.UI;
 
 using static Gradient.InterfaceText;
 
@@ -42,99 +47,308 @@ public sealed partial class MainWindow
         var now = DateTimeOffset.UtcNow;
         foreach (var server in servers)
         {
-            var icon = new Image { Width = 36, Height = 36, Visibility = Visibility.Collapsed };
-            var statusText = new TextBlock { Text = Tr("Перевіряємо…"), TextWrapping = TextWrapping.Wrap, Opacity = 0.85 };
-            var motdText = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Opacity = 0.75 };
+            var placeholderIcon = new FontIcon
+            {
+                Glyph = "\uE774",
+                FontSize = 20,
+                Opacity = 0.6,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var icon = new Image
+            {
+                Width = 48,
+                Height = 48,
+                Stretch = Stretch.UniformToFill,
+                Visibility = Visibility.Collapsed
+            };
+            var iconContainer = new Grid { Width = 48, Height = 48 };
+            iconContainer.Children.Add(placeholderIcon);
+            iconContainer.Children.Add(icon);
+            var iconFrame = new Border
+            {
+                Width = 48,
+                Height = 48,
+                CornerRadius = new CornerRadius(8),
+                Child = iconContainer,
+                Background = new SolidColorBrush(Color.FromArgb(24, 255, 255, 255)),
+                VerticalAlignment = VerticalAlignment.Center
+            };
 
-            var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-            header.Children.Add(icon);
-            var titleStack = new StackPanel { Spacing = 2 };
-            titleStack.Children.Add(new TextBlock { Text = server.name, FontSize = 17, TextWrapping = TextWrapping.Wrap });
-            titleStack.Children.Add(new TextBlock { Text = server.address, TextWrapping = TextWrapping.Wrap, Opacity = 0.75 });
-            header.Children.Add(titleStack);
+            var infoStack = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+            infoStack.Children.Add(new TextBlock
+            {
+                Text = server.name,
+                FontSize = 15,
+                FontWeight = FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            if (!server.name.Equals(server.address, StringComparison.OrdinalIgnoreCase))
+            {
+                infoStack.Children.Add(new TextBlock
+                {
+                    Text = server.address,
+                    FontSize = 12,
+                    Opacity = 0.65,
+                    IsTextSelectionEnabled = true
+                });
+            }
+            var versionText = new TextBlock
+            {
+                FontSize = 12,
+                Opacity = 0.65,
+                MaxLines = 1,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Visibility = Visibility.Collapsed
+            };
+            var motdText = new TextBlock
+            {
+                FontSize = 12,
+                Opacity = 0.78,
+                MaxLines = 2,
+                TextWrapping = TextWrapping.Wrap,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Visibility = Visibility.Collapsed
+            };
+            infoStack.Children.Add(versionText);
+            infoStack.Children.Add(motdText);
 
-            var row = new StackPanel { Spacing = 6, Margin = new Thickness(0, 0, 0, 8) };
-            row.Children.Add(header);
-            row.Children.Add(statusText);
-            row.Children.Add(motdText);
+            var statusDot = new Ellipse
+            {
+                Width = 8,
+                Height = 8,
+                Fill = new SolidColorBrush(Color.FromArgb(255, 130, 130, 130)),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var statusText = new TextBlock
+            {
+                Text = Tr("Перевіряємо…"),
+                FontSize = 12,
+                Opacity = 0.85,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var pingText = new TextBlock
+            {
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Collapsed
+            };
+            var statusRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                HorizontalAlignment = HorizontalAlignment.Right
+            };
+            statusRow.Children.Add(statusDot);
+            statusRow.Children.Add(statusText);
+            statusRow.Children.Add(pingText);
 
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            var actions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                HorizontalAlignment = HorizontalAlignment.Right
+            };
             if (!profile.running && !profile.quarantined)
             {
                 var join = new Button { Content = Tr("Приєднатися") };
+                if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accentStyle) && accentStyle is Style style)
+                    join.Style = style;
                 join.Click += async (_, _) => await MutateProfile(profile,
                     new { method = "join_server", id = profile.id, server = server.id });
                 actions.Children.Add(join);
-                if (server.editable)
-                {
-                    var edit = new Button { Content = Tr("Редагувати") };
-                    edit.Click += async (_, _) => await Run(() => EditServer(profile, server));
-                    var remove = new Button { Content = Tr("Видалити") };
-                    remove.Click += async (_, _) => await Run(async () =>
-                    {
-                        var dialog = Editor(Tr("Видалити сервер?"), server.name, Tr("Видалити"));
-                        dialog.DefaultButton = ContentDialogButton.Close;
-                        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
-                            await SaveServerChange(new { method = "remove_server", id = profile.id, server = server.id });
-                    });
-                    actions.Children.Add(edit);
-                    actions.Children.Add(remove);
-                }
             }
-            row.Children.Add(actions);
-            ServerRows.Children.Add(row);
+
+            var menu = new MenuFlyout();
+            var copyItem = new MenuFlyoutItem
+            {
+                Text = Tr("Копіювати IP"),
+                Icon = new FontIcon { Glyph = "\uE8C8" }
+            };
+            copyItem.Click += (_, _) => CopyServerAddress(server.address);
+            menu.Items.Add(copyItem);
+
+            if (!profile.running && !profile.quarantined && server.editable)
+            {
+                var editItem = new MenuFlyoutItem
+                {
+                    Text = Tr("Редагувати"),
+                    Icon = new FontIcon { Glyph = "\uE70F" }
+                };
+                editItem.Click += async (_, _) => await Run(() => EditServer(profile, server));
+                var removeItem = new MenuFlyoutItem
+                {
+                    Text = Tr("Видалити"),
+                    Icon = new FontIcon { Glyph = "\uE74D" }
+                };
+                removeItem.Click += async (_, _) => await Run(async () =>
+                {
+                    var dialog = Editor(Tr("Видалити сервер?"), server.name, Tr("Видалити"));
+                    dialog.DefaultButton = ContentDialogButton.Close;
+                    if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+                        await SaveServerChange(new { method = "remove_server", id = profile.id, server = server.id });
+                });
+                menu.Items.Add(editItem);
+                menu.Items.Add(removeItem);
+            }
+            var moreButton = new Button
+            {
+                Content = new FontIcon { Glyph = "\uE712", FontSize = 14 },
+                Flyout = menu
+            };
+            ToolTipService.SetToolTip(moreButton, Tr("Дії"));
+            actions.Children.Add(moreButton);
+
+            var rightStack = new StackPanel
+            {
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Right
+            };
+            rightStack.Children.Add(statusRow);
+            rightStack.Children.Add(actions);
+
+            var cardGrid = new Grid { ColumnSpacing = 14 };
+            cardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            cardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            cardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(iconFrame, 0);
+            Grid.SetColumn(infoStack, 1);
+            Grid.SetColumn(rightStack, 2);
+            cardGrid.Children.Add(iconFrame);
+            cardGrid.Children.Add(infoStack);
+            cardGrid.Children.Add(rightStack);
+
+            var card = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(14, 12, 14, 12),
+                BorderThickness = new Thickness(1),
+                Margin = new Thickness(0, 0, 0, 4),
+                Child = cardGrid
+            };
+            if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var cardBg) && cardBg is Brush bgBrush)
+                card.Background = bgBrush;
+            if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var cardStroke) && cardStroke is Brush strokeBrush)
+                card.BorderBrush = strokeBrush;
+
+            ServerRows.Children.Add(card);
 
             if (!forceRefresh && serverPingCache.TryGetValue(server.address, out var cached) &&
                 now - cached.Timestamp < ServerPingCacheTtl)
             {
-                _ = ApplyServerPingAsync(cached.Ping, icon, statusText, motdText);
+                _ = ApplyServerPingAsync(cached.Ping, icon, placeholderIcon, statusDot, statusText, pingText, versionText, motdText);
             }
             else
             {
-                _ = PingServerAsync(profile.id, server.address, icon, statusText, motdText, pingToken);
+                _ = PingServerAsync(profile.id, server.address, icon, placeholderIcon, statusDot, statusText, pingText, versionText, motdText, pingToken);
             }
         }
         serverViewKey = key;
     }
 
-    private async Task ApplyServerPingAsync(ServerPing? result, Image icon, TextBlock statusText, TextBlock motdText)
+    private static string CleanMotd(string raw) =>
+        string.Join("\n", raw.Split('\n').Select(line => line.Trim()).Where(line => !string.IsNullOrEmpty(line)));
+
+    private static Color PingColor(long? ping, bool online)
+    {
+        if (!online) return Color.FromArgb(255, 130, 130, 130);
+        if (ping is null or < 60) return Color.FromArgb(255, 67, 181, 129);
+        if (ping < 150) return Color.FromArgb(255, 250, 166, 26);
+        return Color.FromArgb(255, 240, 71, 71);
+    }
+
+    private void CopyServerAddress(string address)
+    {
+        var data = new DataPackage();
+        data.SetText(address);
+        Clipboard.SetContent(data);
+        Status.Text = Tr("Адресу сервера скопійовано: {0}", address);
+    }
+
+    private async Task ApplyServerPingAsync(
+        ServerPing? result,
+        Image icon,
+        FontIcon placeholderIcon,
+        Ellipse statusDot,
+        TextBlock statusText,
+        TextBlock pingText,
+        TextBlock versionText,
+        TextBlock motdText)
     {
         if (result is null)
         {
+            statusDot.Fill = new SolidColorBrush(PingColor(null, online: false));
             statusText.Text = Tr("Офлайн");
+            pingText.Visibility = Visibility.Collapsed;
             return;
         }
-        var parts = new List<string>();
-        if (result.online is int on && result.max is int max) parts.Add($"{on}/{max}");
-        if (result.ping is long ms) parts.Add($"{ms} мс");
-        if (!string.IsNullOrWhiteSpace(result.version)) parts.Add(result.version);
-        statusText.Text = parts.Count > 0 ? string.Join(" · ", parts) : Tr("Онлайн");
+        var color = PingColor(result.ping, online: true);
+        statusDot.Fill = new SolidColorBrush(Color.FromArgb(255, 67, 181, 129));
+        statusText.Text = result.online is int on && result.max is int max
+            ? $"{on:N0}/{max:N0}"
+            : Tr("Онлайн");
+        if (result.ping is long ms)
+        {
+            pingText.Text = $"· {ms} мс";
+            pingText.Foreground = new SolidColorBrush(color);
+            pingText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            pingText.Visibility = Visibility.Collapsed;
+        }
+        if (!string.IsNullOrWhiteSpace(result.version))
+        {
+            versionText.Text = result.version.Trim();
+            versionText.Visibility = Visibility.Visible;
+        }
         if (!string.IsNullOrWhiteSpace(result.motd))
         {
-            motdText.Text = result.motd;
-            motdText.Visibility = Visibility.Visible;
+            var cleaned = CleanMotd(result.motd);
+            if (!string.IsNullOrEmpty(cleaned))
+            {
+                motdText.Text = cleaned;
+                motdText.Visibility = Visibility.Visible;
+            }
         }
         if (!string.IsNullOrWhiteSpace(result.favicon_png))
         {
             await SetPngSource(icon, result.favicon_png);
             icon.Visibility = Visibility.Visible;
+            placeholderIcon.Visibility = Visibility.Collapsed;
         }
     }
 
-    private async Task PingServerAsync(string profileId, string address, Image icon, TextBlock statusText, TextBlock motdText, CancellationToken token)
+    private async Task PingServerAsync(
+        string profileId,
+        string address,
+        Image icon,
+        FontIcon placeholderIcon,
+        Ellipse statusDot,
+        TextBlock statusText,
+        TextBlock pingText,
+        TextBlock versionText,
+        TextBlock motdText,
+        CancellationToken token)
     {
         try
         {
             var result = await core.Call<ServerPing>(new { method = "ping_server", address });
             serverPingCache[address] = (DateTimeOffset.UtcNow, result);
             if (token.IsCancellationRequested || SelectedProfile?.id != profileId || !Equals(Details.SelectedItem, ServersTab)) return;
-            await ApplyServerPingAsync(result, icon, statusText, motdText);
+            await ApplyServerPingAsync(result, icon, placeholderIcon, statusDot, statusText, pingText, versionText, motdText);
         }
         catch
         {
             serverPingCache[address] = (DateTimeOffset.UtcNow, null);
             if (!token.IsCancellationRequested && SelectedProfile?.id == profileId && Equals(Details.SelectedItem, ServersTab))
+            {
+                statusDot.Fill = new SolidColorBrush(PingColor(null, online: false));
                 statusText.Text = Tr("Офлайн");
+                pingText.Visibility = Visibility.Collapsed;
+            }
         }
     }
 

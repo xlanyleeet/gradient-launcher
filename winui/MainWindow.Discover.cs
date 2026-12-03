@@ -59,6 +59,7 @@ public sealed partial class MainWindow
         var returningFromProject = ProjectPage.Visibility == Visibility.Visible;
         ProjectPage.Visibility = Visibility.Collapsed;
         SettingsPage.Visibility = Visibility.Collapsed;
+        SkinsPage.Visibility = Visibility.Collapsed;
         LibraryPage.Visibility = Visibility.Collapsed;
         LibraryHome.Visibility = Visibility.Collapsed;
         BackButton.Visibility = Visibility.Visible;
@@ -603,47 +604,104 @@ public sealed partial class MainWindow
 
     private async Task ViewProjectScreenshots(string[] screenshots, int position)
     {
+        if (screenshots.Length == 0) return;
+        position = Math.Clamp(position, 0, screenshots.Length - 1);
         var root = Layout.XamlRoot;
-        var image = new Image { Stretch = Stretch.Uniform };
-        var previous = new Button { Content = new SymbolIcon(Symbol.Back) };
-        var next = new Button { Content = new SymbolIcon(Symbol.Forward) };
-        var count = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(previous, Tr("Попередній скриншот"));
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(next, Tr("Наступний скриншот"));
-        var navigation = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Spacing = 12 };
-        navigation.Children.Add(previous);
-        navigation.Children.Add(count);
-        navigation.Children.Add(next);
+        var flipView = new FlipView
+        {
+            ItemsSource = screenshots.Select(path => new Image
+            {
+                Source = new BitmapImage(new Uri(path)),
+                Stretch = Stretch.Uniform
+            }).ToArray(),
+            SelectedIndex = position
+        };
+
+        var count = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.75 };
+        var thumbRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var thumbBorders = new List<Border>(screenshots.Length);
+        for (var i = 0; i < screenshots.Length; i++)
+        {
+            var idx = i;
+            var thumbImg = new Image
+            {
+                Source = new BitmapImage(new Uri(screenshots[idx])) { DecodePixelWidth = 220 },
+                Stretch = Stretch.UniformToFill
+            };
+            var thumbBtn = new Button
+            {
+                Content = thumbImg,
+                Padding = new Thickness(0),
+                Width = 88,
+                Height = 50,
+                CornerRadius = new CornerRadius(6)
+            };
+            thumbBtn.Click += (_, _) => flipView.SelectedIndex = idx;
+            var border = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(2),
+                Padding = new Thickness(1),
+                Child = thumbBtn
+            };
+            thumbBorders.Add(border);
+            thumbRow.Children.Add(border);
+        }
+        var filmstrip = new ScrollViewer
+        {
+            Content = thumbRow,
+            HorizontalScrollMode = ScrollMode.Enabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollMode = ScrollMode.Disabled,
+            Visibility = screenshots.Length > 1 ? Visibility.Visible : Visibility.Collapsed
+        };
+
         var content = new Grid { RowSpacing = 12 };
         content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Grid.SetRow(navigation, 1);
-        content.Children.Add(image);
-        content.Children.Add(navigation);
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(flipView, 0);
+        Grid.SetRow(filmstrip, 1);
+        Grid.SetRow(count, 2);
+        count.HorizontalAlignment = HorizontalAlignment.Center;
+        content.Children.Add(flipView);
+        content.Children.Add(filmstrip);
+        content.Children.Add(count);
+
         var dialog = new ContentDialog
         {
             RequestedTheme = Layout.ActualTheme,
-            XamlRoot = root, Title = Tr("Скриншоти"), Content = content,
-            CloseButtonText = Tr("Закрити"), DefaultButton = ContentDialogButton.Close
+            XamlRoot = root,
+            Title = Tr("Скриншоти"),
+            Content = content,
+            CloseButtonText = Tr("Закрити"),
+            DefaultButton = ContentDialogButton.Close
         };
-        dialog.Resources["ContentDialogMaxWidth"] = 1008d;
+        dialog.Resources["ContentDialogMaxWidth"] = 1120d;
+
         void FitViewport()
         {
-            content.Width = Math.Clamp(root.Size.Width - 96, 180, 960);
-            content.Height = Math.Clamp(root.Size.Height - 256, 48, 560);
+            content.Width = Math.Clamp(root.Size.Width - 96, 260, 1060);
+            content.Height = Math.Clamp(root.Size.Height - 220, 180, 660);
         }
-        void OnRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => FitViewport();
-        void ShowScreenshot()
+        void UpdateSelection()
         {
-            var bitmap = new BitmapImage(new Uri(screenshots[position]));
-            image.Source = bitmap;
-            count.Text = Tr("{0} із {1}", position + 1, screenshots.Length);
-            previous.IsEnabled = position > 0;
-            next.IsEnabled = position + 1 < screenshots.Length;
+            var idx = Math.Clamp(flipView.SelectedIndex, 0, screenshots.Length - 1);
+            count.Text = Tr("{0} із {1}", idx + 1, screenshots.Length);
+            var accent = Application.Current.Resources.TryGetValue("AccentFillColorDefaultBrush", out var brush) && brush is Brush accentBrush
+                ? accentBrush
+                : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 160, 120, 255));
+            var transparent = new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
+            for (var i = 0; i < thumbBorders.Count; i++)
+            {
+                thumbBorders[i].BorderBrush = i == idx ? accent : transparent;
+                thumbBorders[i].Opacity = i == idx ? 1.0 : 0.65;
+            }
         }
-        previous.Click += (_, _) => { position--; ShowScreenshot(); };
-        next.Click += (_, _) => { position++; ShowScreenshot(); };
-        ShowScreenshot();
+        flipView.SelectionChanged += (_, _) => UpdateSelection();
+        void OnRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => FitViewport();
+
+        UpdateSelection();
         FitViewport();
         root.Changed += OnRootChanged;
         try { await dialog.ShowAsync(); }

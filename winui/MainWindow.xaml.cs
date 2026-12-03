@@ -139,6 +139,7 @@ public sealed partial class MainWindow : Window
         _ = RefreshAccountAvatarBackgroundAsync();
         _ = LoadQuickPlayBackgroundAsync();
         _ = RefreshNetworkStatusBackgroundAsync();
+        _ = CheckUpdateOnStartupAsync();
     }
 
     private sealed record NetworkStatus(bool online);

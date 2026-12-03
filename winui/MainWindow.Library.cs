@@ -74,12 +74,33 @@ public sealed partial class MainWindow
             await ApplyProfileChange(new { method = "play", id = target.id });
     }, waitForCore: true);
 
-    private sealed record SkinPreview(string preview, string variant);
-    private sealed record SkinEntry(string texture_key, string? name, string variant, string? cape_id, string source, bool is_equipped);
-    private sealed record CapeEntry(string id, string name, bool is_equipped);
+    private sealed record SkinPreview(
+        string preview,
+        string variant,
+        string? texture = null,
+        string? player_name = null,
+        string? cape_texture = null);
+    private sealed record SkinEntry(
+        string texture_key,
+        string? name,
+        string? section,
+        string variant,
+        string? cape_id,
+        string source,
+        bool is_equipped,
+        string? preview = null,
+        string? texture = null);
+    private sealed record CapeEntry(
+        string id,
+        string name,
+        bool is_equipped,
+        string? preview = null,
+        string? texture = null);
     private sealed record SkinLibraryData(bool online, SkinEntry[] skins, CapeEntry[] capes);
 
-    private async void ManageSkin(object sender, RoutedEventArgs e) => await Run(async () =>
+    private async void ManageSkin(object sender, RoutedEventArgs e) => await Run(OpenSkinsPageAsync, waitForCore: true);
+
+    private async Task ManageSkinLegacyDialogAsync()
     {
         var model = new ComboBox { Header = Tr("Модель"), ItemsSource = new[] { Tr("Класична"), Tr("Тонкі руки") }, SelectedIndex = 0 };
         var image = new Image { Width = 92, Height = 184, HorizontalAlignment = HorizontalAlignment.Center };
@@ -236,7 +257,7 @@ public sealed partial class MainWindow
             await RefreshAccountAvatar();
             Status.Text = Tr("Скін Minecraft скинуто.");
         }
-    }, waitForCore: true);
+    }
 
     private static Task SetSkinPreview(Image image, SkinPreview preview) => SetPngSource(image, preview.preview);
 

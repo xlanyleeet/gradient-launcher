@@ -28,6 +28,72 @@ public sealed partial class MainWindow
     private sealed record JavaRuntime(uint parsed_version, string version, string path);
     private sealed record UpdateInfo(string installed, AvailableUpdate? available);
     private sealed record AvailableUpdate(string version, string download_url);
+    private UpdateManager? pendingUpdateManager;
+    private Velopack.UpdateInfo? pendingVelopackUpdate;
+
+    private static string PromptedUpdateFilePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Gradient",
+        "prompted-update.txt");
+
+    private async Task CheckUpdateOnStartupAsync()
+    {
+        try
+        {
+            var manager = new UpdateManager(new GithubSource("https://github.com/xlanyleeet/gradient-launcher", null, false));
+            if (!manager.IsInstalled || closed) return;
+            var update = await manager.CheckForUpdatesAsync();
+            if (update is null || closed) return;
+            pendingUpdateManager = manager;
+            pendingVelopackUpdate = update;
+
+            var version = update.TargetFullRelease.Version.ToString();
+            UpdateNavigation.Content = Tr("Оновити до {0}", version);
+            ToolTipService.SetToolTip(UpdateNavigation, Tr("Оновити до {0}", version));
+            UpdateNavigation.Visibility = Visibility.Visible;
+
+            var lastPrompted = File.Exists(PromptedUpdateFilePath)
+                ? (await File.ReadAllTextAsync(PromptedUpdateFilePath)).Trim()
+                : "";
+            if (!string.Equals(lastPrompted, version, StringComparison.OrdinalIgnoreCase))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(PromptedUpdateFilePath)!);
+                await File.WriteAllTextAsync(PromptedUpdateFilePath, version);
+                await PromptAndInstallPendingUpdateAsync();
+            }
+        }
+        catch { }
+    }
+
+    private async Task PromptAndInstallPendingUpdateAsync()
+    {
+        if (pendingUpdateManager is not { } manager || pendingVelopackUpdate is not { } update || closed) return;
+        var version = update.TargetFullRelease.Version;
+        var dialog = Editor(
+            Tr("Доступно оновлення Gradient"),
+            Tr("Доступна версія {0}. Оновити лаунчер зараз?", version),
+            Tr("Оновити"));
+        dialog.CloseButtonText = Tr("Пізніше");
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+        UpdateNavigation.IsEnabled = false;
+        await Run(async () =>
+        {
+            try
+            {
+                Status.Text = Tr("Завантажуємо {0}…", version);
+                await core.Call<JsonElement>(new { method = "prepare_launcher_update" });
+                await manager.DownloadUpdatesAsync(update);
+                await core.StopForUpdateAsync();
+                manager.ApplyUpdatesAndRestart(update.TargetFullRelease);
+            }
+            catch (Exception error)
+            {
+                Status.Text = error.Message;
+                UpdateNavigation.IsEnabled = true;
+            }
+        }, waitForCore: true);
+    }
 
     private async void CheckUpdate(object sender, RoutedEventArgs e)
     {
@@ -282,6 +348,7 @@ public sealed partial class MainWindow
         ProjectPage.Visibility = Visibility.Collapsed;
         BackButton.Visibility = Visibility.Visible;
         DiscoverPage.Visibility = Visibility.Collapsed;
+        SkinsPage.Visibility = Visibility.Collapsed;
         SettingsPage.Visibility = Visibility.Visible;
         Navigation.SelectedItem = SettingsNavigation;
         SettingsPage.ChangeView(null, 0, null, true);

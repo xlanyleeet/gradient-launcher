@@ -6,11 +6,6 @@ app=$1
 arch=$2
 sparkle=${3:-false}
 case "$arch" in arm64|x86_64) ;; *) exit 1 ;; esac
-: "${MACOS_CERTIFICATE_BASE64:?Set the MACOS_CERTIFICATE_BASE64 repository secret}"
-: "${MACOS_CERTIFICATE_PASSWORD:?Set the MACOS_CERTIFICATE_PASSWORD repository secret}"
-: "${MACOS_NOTARY_KEY_BASE64:?Set the MACOS_NOTARY_KEY_BASE64 repository secret}"
-: "${MACOS_NOTARY_KEY_ID:?Set the MACOS_NOTARY_KEY_ID repository secret}"
-: "${MACOS_NOTARY_ISSUER:?Set the MACOS_NOTARY_ISSUER repository secret}"
 
 temp=$(mktemp -d)
 keychain="$temp/signing.keychain-db"
@@ -33,25 +28,35 @@ if [[ "$sparkle" == true ]]; then
 fi
 plutil -lint "$plist"
 
-printf '%s' "$MACOS_CERTIFICATE_BASE64" | base64 -D > "$temp/signing.p12"
-printf '%s' "$MACOS_NOTARY_KEY_BASE64" | base64 -D > "$temp/notary.p8"
-security create-keychain -p "$keychain_password" "$keychain"
-security unlock-keychain -p "$keychain_password" "$keychain"
-security import "$temp/signing.p12" -k "$keychain" -f pkcs12 -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
-identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ && !found++ { print $2 }')
-test -n "$identity"
-bash "$(dirname "$0")/sign-macos-app.sh" "$app" --timestamp --options runtime --keychain "$keychain" --sign "$identity"
+if [[ -n "${MACOS_CERTIFICATE_BASE64:-}" ]]; then
+  : "${MACOS_CERTIFICATE_PASSWORD:?Set the MACOS_CERTIFICATE_PASSWORD repository secret}"
+  : "${MACOS_NOTARY_KEY_BASE64:?Set the MACOS_NOTARY_KEY_BASE64 repository secret}"
+  : "${MACOS_NOTARY_KEY_ID:?Set the MACOS_NOTARY_KEY_ID repository secret}"
+  : "${MACOS_NOTARY_ISSUER:?Set the MACOS_NOTARY_ISSUER repository secret}"
+  printf '%s' "$MACOS_CERTIFICATE_BASE64" | base64 -D > "$temp/signing.p12"
+  printf '%s' "$MACOS_NOTARY_KEY_BASE64" | base64 -D > "$temp/notary.p8"
+  security create-keychain -p "$keychain_password" "$keychain"
+  security unlock-keychain -p "$keychain_password" "$keychain"
+  security import "$temp/signing.p12" -k "$keychain" -f pkcs12 -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+  security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
+  identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ && !found++ { print $2 }')
+  test -n "$identity"
+  bash "$(dirname "$0")/sign-macos-app.sh" "$app" --timestamp --options runtime --keychain "$keychain" --sign "$identity"
 
-bash "$(dirname "$0")/package-macos-dmg.sh" "$app" "$arch"
-bundle_id=$(plutil -extract CFBundleIdentifier raw "$plist")
-codesign --timestamp --keychain "$keychain" --sign "$identity" --identifier "$bundle_id.dmg.$arch" "$archive"
-codesign --verify --verbose=2 "$archive"
-xcrun notarytool submit "$archive" --key "$temp/notary.p8" --key-id "$MACOS_NOTARY_KEY_ID" \
-  --issuer "$MACOS_NOTARY_ISSUER" --wait --output-format json > "$temp/notary.json"
-jq -e '.status == "Accepted"' "$temp/notary.json"
-xcrun stapler staple "$archive"
-xcrun stapler validate "$archive"
+  bash "$(dirname "$0")/package-macos-dmg.sh" "$app" "$arch"
+  bundle_id=$(plutil -extract CFBundleIdentifier raw "$plist")
+  codesign --timestamp --keychain "$keychain" --sign "$identity" --identifier "$bundle_id.dmg.$arch" "$archive"
+  codesign --verify --verbose=2 "$archive"
+  xcrun notarytool submit "$archive" --key "$temp/notary.p8" --key-id "$MACOS_NOTARY_KEY_ID" \
+    --issuer "$MACOS_NOTARY_ISSUER" --wait --output-format json > "$temp/notary.json"
+  jq -e '.status == "Accepted"' "$temp/notary.json"
+  xcrun stapler staple "$archive"
+  xcrun stapler validate "$archive"
+else
+  echo "::notice::Using ad-hoc signature for Sparkle package (no MACOS_CERTIFICATE_BASE64 configured)."
+  bash "$(dirname "$0")/sign-macos-app.sh" "$app" --sign -
+  bash "$(dirname "$0")/package-macos-dmg.sh" "$app" "$arch"
+fi
 
 if [[ "$sparkle" != true ]]; then exit 0; fi
 

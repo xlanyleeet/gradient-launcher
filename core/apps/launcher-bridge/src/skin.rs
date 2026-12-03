@@ -37,10 +37,20 @@ pub(super) fn read_texture(path: &Path) -> super::Result<Vec<u8>> {
 
 pub(super) async fn current_preview() -> super::Result<Value> {
     if let Some(id) = active_offline_account().await? {
-        return match offline_skin(id)? {
-            Some((png, slim)) => preview(&png, slim),
-            None => Box::pin(default_preview()).await,
+        let player_name = theseus::minecraft_auth::users()
+            .await?
+            .into_iter()
+            .find(|account| account.offline_profile.id == id)
+            .map(|account| account.offline_profile.name);
+        let mut value = match offline_skin(id)? {
+            Some((png, slim)) => preview(&png, slim)?,
+            None => Box::pin(default_preview()).await?,
         };
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("player_name".to_string(), json!(player_name));
+            obj.insert("cape_texture".to_string(), Value::Null);
+        }
+        return Ok(value);
     }
     let Some(account) = theseus::minecraft_auth::users()
         .await?
@@ -49,18 +59,86 @@ pub(super) async fn current_preview() -> super::Result<Value> {
     else {
         return Box::pin(default_preview()).await;
     };
+    let player_name = account
+        .online_profile()
+        .await
+        .map(|p| p.name.clone())
+        .or_else(|| Some(account.offline_profile.name.clone()));
     let Some(profile) = account.online_profile_fresh().await else {
-        return Box::pin(default_preview()).await;
+        let mut value = Box::pin(default_preview()).await?;
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("player_name".to_string(), json!(player_name));
+            obj.insert("cape_texture".to_string(), Value::Null);
+        }
+        return Ok(value);
     };
     let Ok(skin) = profile.current_skin() else {
-        return Box::pin(default_preview()).await;
+        let mut value = Box::pin(default_preview()).await?;
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("player_name".to_string(), json!(player_name));
+            obj.insert("cape_texture".to_string(), Value::Null);
+        }
+        return Ok(value);
     };
     let mut cached = ONLINE_TEXTURE.lock().await;
     let texture = load_online_texture(&mut cached, &skin.url).await?;
-    preview(
+    let mut value = preview(
         &texture.png,
         matches!(skin.variant, MinecraftSkinVariant::Slim),
+    )?;
+    let cape_texture = fetch_equipped_cape_texture().await;
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("player_name".to_string(), json!(player_name));
+        obj.insert("cape_texture".to_string(), json!(cape_texture));
+    }
+    Ok(value)
+}
+
+async fn fetch_equipped_cape_texture() -> Option<String> {
+    let capes = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        Box::pin(minecraft_skins::get_available_capes()),
     )
+    .await
+    .ok()?
+    .ok()?;
+    let equipped = capes.into_iter().find(|cape| cape.is_equipped)?;
+    let bytes = fetch_texture_bytes(&equipped.texture).await?;
+    Some(STANDARD.encode(bytes))
+}
+
+async fn fetch_texture_bytes(source: &Url) -> Option<Vec<u8>> {
+    let mut url = source.clone();
+    if url.scheme() == "http" && url.host_str() == Some("textures.minecraft.net") {
+        let _ = url.set_scheme("https");
+    }
+    if url.scheme() == "data" {
+        return tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            Box::pin(minecraft_skins::normalize_skin_texture(&UrlOrBlob::Url(url))),
+        )
+        .await
+        .ok()?
+        .ok()
+        .map(|b| b.to_vec());
+    }
+    let response = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(4))
+        .https_only(true)
+        .build()
+        .ok()?
+        .get(url)
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let bytes = response.bytes().await.ok()?;
+    if bytes.len() > 2 * 1024 * 1024 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    Some(bytes.to_vec())
 }
 
 async fn default_preview() -> super::Result<Value> {
@@ -144,7 +222,7 @@ fn decode_texture(bytes: &[u8]) -> super::Result<RgbaImage> {
     )
 }
 
-pub(super) fn preview(bytes: &[u8], slim: bool) -> super::Result<Value> {
+fn render_preview_png(bytes: &[u8], slim: bool) -> super::Result<String> {
     let atlas = decode_texture(bytes)?;
     let modern = atlas.height() == 64;
     let arm = if slim && modern { 3 } else { 4 };
@@ -188,9 +266,33 @@ pub(super) fn preview(bytes: &[u8], slim: bool) -> super::Result<Value> {
         imageops::FilterType::Nearest,
     ))
     .write_to(&mut png, ImageFormat::Png)?;
-    Ok(
-        json!({ "preview": STANDARD.encode(png.into_inner()), "variant": if slim { "slim" } else { "classic" } }),
-    )
+    Ok(STANDARD.encode(png.into_inner()))
+}
+
+fn render_cape_preview_png(bytes: &[u8]) -> super::Result<String> {
+    let atlas = image::load_from_memory_with_format(bytes, ImageFormat::Png)?.into_rgba8();
+    if atlas.width() < 11 || atlas.height() < 17 {
+        return Err("Invalid cape texture size".into());
+    }
+    let front = imageops::crop_imm(&atlas, 1, 1, 10, 16).to_image();
+    let mut png = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(imageops::resize(
+        &front,
+        80,
+        128,
+        imageops::FilterType::Nearest,
+    ))
+    .write_to(&mut png, ImageFormat::Png)?;
+    Ok(STANDARD.encode(png.into_inner()))
+}
+
+pub(super) fn preview(bytes: &[u8], slim: bool) -> super::Result<Value> {
+    let preview_b64 = render_preview_png(bytes, slim)?;
+    Ok(json!({
+        "preview": preview_b64,
+        "texture": STANDARD.encode(bytes),
+        "variant": if slim { "slim" } else { "classic" }
+    }))
 }
 
 pub(super) fn is_offline(access_token: &str, refresh_token: &str) -> bool {
@@ -287,20 +389,78 @@ pub(super) async fn library() -> super::Result<Value> {
     }
     let skins = Box::pin(minecraft_skins::get_available_skins()).await?;
     let capes = Box::pin(minecraft_skins::get_available_capes()).await?;
+
+    let mut skin_set = tokio::task::JoinSet::new();
+    for (idx, skin) in skins.iter().enumerate() {
+        let url = skin.texture.as_ref().clone();
+        let slim = matches!(skin.variant, MinecraftSkinVariant::Slim);
+        skin_set.spawn(async move {
+            let resolved = tokio::time::timeout(
+                std::time::Duration::from_secs(4),
+                Box::pin(minecraft_skins::normalize_skin_texture(&UrlOrBlob::Url(url))),
+            )
+            .await
+            .ok()
+            .and_then(|res| res.ok());
+            let (preview, texture) = match resolved {
+                Some(bytes) => {
+                    let preview_b64 = render_preview_png(&bytes, slim).ok();
+                    let tex_b64 = Some(STANDARD.encode(&bytes));
+                    (preview_b64, tex_b64)
+                }
+                None => (None, None),
+            };
+            (idx, preview, texture)
+        });
+    }
+    let mut skin_media = vec![(None::<String>, None::<String>); skins.len()];
+    while let Some(res) = skin_set.join_next().await {
+        if let Ok((idx, preview, texture)) = res {
+            skin_media[idx] = (preview, texture);
+        }
+    }
+
+    let mut cape_set = tokio::task::JoinSet::new();
+    for (idx, cape) in capes.iter().enumerate() {
+        let url = cape.texture.as_ref().clone();
+        cape_set.spawn(async move {
+            let (preview, texture) = match fetch_texture_bytes(&url).await {
+                Some(bytes) => {
+                    let preview_b64 = render_cape_preview_png(&bytes).ok();
+                    let tex_b64 = Some(STANDARD.encode(&bytes));
+                    (preview_b64, tex_b64)
+                }
+                None => (None, None),
+            };
+            (idx, preview, texture)
+        });
+    }
+    let mut cape_media = vec![(None::<String>, None::<String>); capes.len()];
+    while let Some(res) = cape_set.join_next().await {
+        if let Ok((idx, preview, texture)) = res {
+            cape_media[idx] = (preview, texture);
+        }
+    }
+
     Ok(json!({
         "online": true,
-        "skins": skins.into_iter().map(|skin| json!({
+        "skins": skins.into_iter().enumerate().map(|(idx, skin)| json!({
             "texture_key": skin.texture_key,
             "name": skin.name,
+            "section": skin.section,
             "variant": skin.variant,
             "cape_id": skin.cape_id,
             "source": skin.source,
             "is_equipped": skin.is_equipped,
+            "preview": skin_media[idx].0,
+            "texture": skin_media[idx].1,
         })).collect::<Vec<_>>(),
-        "capes": capes.into_iter().map(|cape| json!({
+        "capes": capes.into_iter().enumerate().map(|(idx, cape)| json!({
             "id": cape.id,
             "name": cape.name,
             "is_equipped": cape.is_equipped,
+            "preview": cape_media[idx].0,
+            "texture": cape_media[idx].1,
         })).collect::<Vec<_>>(),
     }))
 }

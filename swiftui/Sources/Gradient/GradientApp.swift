@@ -237,6 +237,16 @@ private struct NetworkStatus: Decodable {
     let online: Bool
 }
 
+private struct AvailableUpdateInfo: Decodable {
+    let version: String
+    let download_url: URL
+}
+
+private struct UpdateCheckReply: Decodable {
+    let installed: String
+    let available: AvailableUpdateInfo?
+}
+
 private struct LogTargetRequest: Encodable {
     let method: String
     let id: String
@@ -300,6 +310,7 @@ private struct LauncherView: View {
     @State private var screenshots: [Screenshot] = []
     @State private var selectedScreenshot = ""
     @State private var screenshotPreview: NSImage?
+    @State private var profileGallery: DiscoverView.ScreenshotGallery?
     @State private var pendingRemoval: (profileID: String, entry: ContentEntry)?
     @State private var modVersion: ModVersionView.Target?
     @State private var diagnosticsJob: Job?
@@ -327,6 +338,9 @@ private struct LauncherView: View {
     @State private var logSearch = ""
     @State private var logLevel = "all"
     @State private var logAutoScroll = true
+    @AppStorage("updates.promptedVersion") private var promptedUpdateVersion = ""
+    @State private var availableUpdate: AvailableUpdateInfo?
+    @State private var showUpdateAlert = false
 
     private var profile: Profile? { profiles.first { $0.id == selectedID } }
     private var filteredProfiles: [Profile] {
@@ -356,6 +370,7 @@ private struct LauncherView: View {
                 }
             }
             await loadNativePreferences()
+            await checkUpdateOnStartup()
         }
         .onReceive(NotificationCenter.default.publisher(for: PreferenceBridge.didSave)) { _ in
             Task { await loadNativePreferences() }
@@ -494,6 +509,12 @@ private struct LauncherView: View {
             }
             Button(tr("Скасувати"), role: .cancel) {}
         } message: { Text($0.lastPathComponent) }
+        .alert(tr("Доступно оновлення Gradient"), isPresented: $showUpdateAlert, presenting: availableUpdate) { update in
+            Button(tr("Оновити")) { triggerAppUpdate(update) }
+            Button(tr("Пізніше"), role: .cancel) {}
+        } message: { update in
+            Text(tr("Доступна версія {0}. Оновити лаунчер зараз?", update.version))
+        }
     }
 
     private var accountPresentation: some View {
@@ -544,10 +565,8 @@ private struct LauncherView: View {
         .sheet(item: $diagnosticsJob) { job in
             JobDiagnosticsView(core: core, jobID: job.id)
         }
-        .sheet(isPresented: $skinSettings) {
-            SkinSettingsView(core: core) {
-                if let updated = try? await core.call("accounts", as: [Account].self) { accounts = updated }
-            }
+        .sheet(item: $profileGallery) { gallery in
+            DiscoverView.ScreenshotViewer(urls: gallery.urls, position: gallery.position)
         }
         .sheet(isPresented: $appState.showCommandPalette) {
             CommandPaletteView(
@@ -581,6 +600,7 @@ private struct LauncherView: View {
                     mutate("join_server_address", ["id": id, "address": address], message: tr("Запускаємо Minecraft…"))
                 },
                 onOpenDiscover: {
+                    skinSettings = false
                     showDiscover = true
                 },
                 onCreateProfile: {
@@ -620,25 +640,41 @@ private struct LauncherView: View {
     }
 
     private var sidebarProfiles: [Profile] {
-        let entries = sortedProfiles
+        let entries = search.isEmpty ? sortedProfiles : filteredProfiles
         return showAllProfiles ? entries : Array(entries.prefix(max(1, sidebarLimit)))
     }
 
     private func sidebarProfileRow(_ entry: Profile) -> some View {
-        let selected = !showLibraryHome && !showDiscover && entry.id == selectedID
+        let selected = !showLibraryHome && !showDiscover && !skinSettings && entry.id == selectedID
         return Button {
             openProfile(entry)
         } label: {
-            Group {
-                if let icon = entry.icon, let image = NSImage(contentsOfFile: icon) {
-                    Image(nsImage: image).resizable().scaledToFit().frame(width: 28, height: 28)
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
-                } else {
-                    Image(systemName: entry.running ? "play.circle.fill" : "cube").font(.title3)
+            HStack(spacing: 10) {
+                Group {
+                    if let icon = entry.icon, let image = NSImage(contentsOfFile: icon) {
+                        Image(nsImage: image).resizable().scaledToFit()
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                    } else {
+                        Image(systemName: entry.running ? "play.circle.fill" : "cube")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                .frame(width: 22, height: 22)
+                Text(entry.name)
+                    .font(.callout.weight(selected ? .semibold : .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if entry.running {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 7, height: 7)
                 }
             }
-            .frame(width: 40, height: 40)
-            .background(selected ? Color.accentColor.opacity(0.20) : .clear, in: RoundedRectangle(cornerRadius: 9))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Color.primary.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: 9))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -649,48 +685,132 @@ private struct LauncherView: View {
 
     private var sidebar: some View {
         ScrollView {
-            LazyVStack(spacing: 5) {
-                sidebarAction(tr("Бібліотека"), icon: "square.grid.2x2", action: returnToLibrary)
-                sidebarAction(tr("Каталог"), icon: "safari") { showDiscover = true }
-                if nativePreferences?.show_skin_selector_in_sidebar == true {
-                    sidebarAction(tr("Скін Minecraft"), icon: "person.crop.square") { skinSettings = true }
+            LazyVStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    TextField(tr("Пошук"), text: $search)
+                        .textFieldStyle(.plain)
+                    if !search.isEmpty {
+                        Button {
+                            search = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                Divider().padding(.horizontal, 8).padding(.vertical, 4)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.quaternary.opacity(0.6), in: Capsule())
+                .overlay(Capsule().stroke(.secondary.opacity(0.25), lineWidth: 1))
+                .padding(.bottom, 8)
+
+                sidebarAction(tr("Бібліотека"), icon: "square.grid.2x2",
+                              selected: showLibraryHome && !showDiscover && !skinSettings,
+                              action: returnToLibrary)
+                sidebarAction(tr("Каталог"), icon: "safari", selected: showDiscover) {
+                    skinSettings = false
+                    showDiscover = true
+                }
+                if nativePreferences?.show_skin_selector_in_sidebar != false {
+                    sidebarAction(tr("Скін Minecraft"), icon: "person.crop.square", selected: skinSettings) {
+                        showDiscover = false
+                        skinSettings = true
+                    }
+                }
+                Divider().padding(.vertical, 6)
                 ForEach(sidebarProfiles, content: sidebarProfileRow)
-                if profiles.count > sidebarLimit {
+                if profiles.count > sidebarLimit && search.isEmpty {
                     sidebarAction(tr(showAllProfiles ? "Менше" : "Більше"),
                                   icon: showAllProfiles ? "chevron.up" : "ellipsis") { showAllProfiles.toggle() }
                 }
-                Divider().padding(.horizontal, 8).padding(.vertical, 4)
+                Divider().padding(.vertical, 6)
                 Menu {
                     Button(tr("Новий профіль"), action: beginCreateProfile)
                     Button(tr("Імпортувати .mrpack"), action: importPack)
                     Button(tr("Імпорт з лаунчера")) { transfer = .importLauncher }
                 } label: {
-                    Image(systemName: "plus").font(.title3).frame(width: 36, height: 36)
+                    HStack(spacing: 10) {
+                        Image(systemName: "plus.circle")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 22)
+                        Text(tr("Додати профіль"))
+                            .font(.callout.weight(.medium))
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
-                .fixedSize()
                 .help(tr("Додати профіль"))
                 .accessibilityLabel(Text(tr("Додати профіль")))
             }
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
-        .navigationSplitViewColumnWidth(min: 78, ideal: 78, max: 78)
+        .navigationSplitViewColumnWidth(min: 220, ideal: 220, max: 220)
         .safeAreaInset(edge: .bottom) {
-            accountMenu
+            VStack(spacing: 0) {
+                if let update = availableUpdate {
+                    Divider()
+                    Button {
+                        triggerAppUpdate(update)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 22)
+                            Text(tr("Оновити до {0}", update.version))
+                                .font(.callout.weight(.semibold))
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(tr("Оновити до {0}", update.version))
+                }
+                Divider()
+                accountMenu
+            }
         }
     }
 
-    private func sidebarAction(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+    private func sidebarAction(_ title: String, icon: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.title3).frame(width: 40, height: 38)
-                .contentShape(Rectangle())
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 22)
+                Text(title)
+                    .font(.body.weight(selected ? .semibold : .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Color.primary.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(title)
         .accessibilityLabel(Text(title))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder private var detailView: some View {
@@ -704,6 +824,15 @@ private struct LauncherView: View {
                 incomingLink: $catalogLink,
                 back: returnToLibrary,
                 installed: { loadedTab = nil }
+            )
+        } else if skinSettings {
+            SkinSettingsView(
+                core: core,
+                playerName: accounts.first(where: \.selected)?.name ?? "",
+                back: returnToLibrary,
+                onSkinChanged: {
+                    if let updated = try? await core.call("accounts", as: [Account].self) { accounts = updated }
+                }
             )
         } else if showLibraryHome {
             libraryHome
@@ -826,6 +955,7 @@ private struct LauncherView: View {
 
     private func returnToLibrary() {
         showDiscover = false
+        skinSettings = false
         showLibraryHome = true
     }
 
@@ -833,6 +963,7 @@ private struct LauncherView: View {
         if selectedID != entry.id { tab = .content }
         selectedID = entry.id
         showDiscover = false
+        skinSettings = false
         showLibraryHome = false
     }
 
@@ -865,9 +996,6 @@ private struct LauncherView: View {
                 HStack {
                     Text(tr("Бібліотека")).font(.largeTitle.bold())
                     Spacer()
-                    TextField(tr("Пошук профілів"), text: $search)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 260)
                     Button(tr("Новий профіль"), systemImage: "plus", action: beginCreateProfile)
                 }
                 statusDetails
@@ -1172,9 +1300,13 @@ private struct LauncherView: View {
             Text(tr("Скриншотів ще немає."))
         } else {
             HStack {
-                Picker(tr("Скриншот"), selection: $selectedScreenshot) {
-                    ForEach(screenshots) { shot in Text(shot.filename).tag(shot.id) }
-                }
+                Text(tr("{0}", String(screenshots.count)))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(.quaternary, in: Capsule())
+                Spacer()
                 Button(tr("Експортувати всі у ZIP"), systemImage: "square.and.arrow.up") {
                     let panel = NSSavePanel()
                     panel.allowedContentTypes = [.zip]
@@ -1185,14 +1317,37 @@ private struct LauncherView: View {
                 }
                 .disabled(busy)
             }
-            if let screenshotPreview {
-                Image(nsImage: screenshotPreview)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxHeight: 440)
-                    .accessibilityLabel(Text(selectedScreenshot))
-            } else {
-                Text(tr("Файл скриншота недоступний."))
+            let urls = screenshots.map { URL(fileURLWithPath: $0.path) }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 280), spacing: 12)], spacing: 12) {
+                ForEach(Array(screenshots.enumerated()), id: \.element.id) { index, shot in
+                    Button {
+                        profileGallery = DiscoverView.ScreenshotGallery(urls: urls, position: index)
+                    } label: {
+                        Group {
+                            if let img = NSImage(contentsOfFile: shot.path) {
+                                Image(nsImage: img)
+                                    .resizable()
+                                    .scaledToFill()
+                            } else {
+                                Color.secondary.opacity(0.15)
+                            }
+                        }
+                        .frame(height: 140)
+                        .frame(maxWidth: .infinity)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .overlay(alignment: .bottomLeading) {
+                            Text(shot.filename)
+                                .font(.caption2)
+                                .lineLimit(1)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .padding(8)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(shot.filename))
+                }
             }
         }
     }
@@ -1489,32 +1644,43 @@ private struct LauncherView: View {
                 Divider()
             }
             Button(tr("Керувати акаунтами"), systemImage: "person.2", action: showAccounts)
-            Button(tr("Скін Minecraft"), systemImage: "person.crop.square") { skinSettings = true }
+            Button(tr("Скін Minecraft"), systemImage: "person.crop.square") {
+                showDiscover = false
+                skinSettings = true
+            }
                 .disabled(active == nil)
             Divider()
             Button(tr("Увійти в Microsoft"), systemImage: "person.crop.circle", action: beginMicrosoft)
             Button(tr("Додати офлайн-акаунт"), systemImage: "person.badge.plus") { showLogin = true }
         } label: {
-            Group {
-                if let png = active?.avatar_png, let head = NSImage(data: png) {
-                    Image(nsImage: head).resizable().interpolation(.none).scaledToFit()
-                } else {
-                    AsyncImage(url: active?.avatar_url) { image in
-                        image.resizable().interpolation(.none).scaledToFit()
-                    } placeholder: {
-                        defaultAccountHead
+            HStack(spacing: 10) {
+                Group {
+                    if let png = active?.avatar_png, let head = NSImage(data: png) {
+                        Image(nsImage: head).resizable().interpolation(.none).scaledToFit()
+                    } else {
+                        AsyncImage(url: active?.avatar_url) { image in
+                            image.resizable().interpolation(.none).scaledToFit()
+                        } placeholder: {
+                            defaultAccountHead
+                        }
                     }
                 }
+                .frame(width: 34, height: 34)
+                .clipShape(Circle())
+                Text(accountName)
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
             }
-            .frame(width: 30, height: 30)
-            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .fixedSize()
         .help(accountName)
         .accessibilityLabel(Text(accountName))
-        .padding(.vertical, 8)
     }
 
     @ViewBuilder private func libraryEditor(_ sheet: LibrarySheet) -> some View {
@@ -1726,6 +1892,27 @@ private struct LauncherView: View {
         if jobs != nextJobs { jobs = nextJobs }
         refreshAccountsInBackground()
         refreshNetworkStatusInBackground()
+    }
+
+    @MainActor private func checkUpdateOnStartup() async {
+        guard let reply = try? await core.call("check_update", as: UpdateCheckReply.self),
+              let update = reply.available else { return }
+        availableUpdate = update
+        if promptedUpdateVersion != update.version {
+            promptedUpdateVersion = update.version
+            showUpdateAlert = true
+        }
+    }
+
+    @MainActor private func triggerAppUpdate(_ update: AvailableUpdateInfo) {
+        if SparkleUpdates.shared.isConfigured {
+            Task {
+                do { try await SparkleUpdates.shared.check(using: core) }
+                catch { status = error.localizedDescription }
+            }
+        } else {
+            NSWorkspace.shared.open(update.download_url)
+        }
     }
 
     private func refreshNetworkStatusInBackground() {

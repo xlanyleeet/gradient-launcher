@@ -4,32 +4,44 @@ import UniformTypeIdentifiers
 
 struct SkinSettingsView: View {
     let core: CoreClient
+    let playerName: String
+    let back: () -> Void
     let onSkinChanged: @MainActor () async -> Void
-    @Environment(\.dismiss) private var dismiss
+
     @State private var variant = "classic"
     @State private var confirmReset = false
     @State private var busy = false
     @State private var status = ""
-    @State private var image: NSImage?
+    @State private var activePlayerName = ""
+    @State private var activeTextureData: Data?
+    @State private var activeCapeTextureData: Data?
     @State private var draftURL: URL?
     @State private var draftReady = false
     @State private var isOnline = false
     @State private var skins: [SkinEntry] = []
     @State private var capes: [CapeEntry] = []
-    @State private var selectedCapeID = ""
+    @State private var savedExpanded = true
+    @State private var capesExpanded = true
+    @State private var sectionExpanded: [String: Bool] = [:]
 
     private struct Preview: Decodable {
         let preview: Data
+        let texture: Data?
         let variant: String
+        let player_name: String?
+        let cape_texture: Data?
     }
 
     private struct SkinEntry: Decodable, Identifiable {
         let texture_key: String
         let name: String?
+        let section: String?
         let variant: String
         let cape_id: String?
         let source: String
         let is_equipped: Bool
+        let preview: Data?
+        let texture: Data?
         var id: String { texture_key }
     }
 
@@ -37,6 +49,8 @@ struct SkinSettingsView: View {
         let id: String
         let name: String
         let is_equipped: Bool
+        let preview: Data?
+        let texture: Data?
     }
 
     private struct SkinLibrary: Decodable {
@@ -56,78 +70,35 @@ struct SkinSettingsView: View {
         let cape_id: String?
     }
 
-    var body: some View {
-        ScrollView {
-            Form {
-                Text(tr("Скін активного Minecraft-акаунта")).font(.title2.bold())
-                if let image {
-                    Image(nsImage: image).resizable().interpolation(.none).scaledToFit()
-                        .frame(height: 180)
-                        .frame(maxWidth: .infinity)
-                        .accessibilityLabel(Text(tr("Передперегляд скіна")))
-                }
-                Picker(tr("Модель"), selection: $variant) {
-                    Text(tr("Класична")).tag("classic")
-                    Text(tr("Тонкі руки")).tag("slim")
-                }
-                .disabled(busy)
-                HStack {
-                    Button(tr("Вибрати PNG…"), action: selectSkin).disabled(busy)
-                    Button(tr("Застосувати")) {
-                        guard let draftURL else { return }
-                        Task {
-                            await apply("upload_skin", ["path": draftURL.path, "variant": variant],
-                                        success: tr("Скін Minecraft застосовано."))
-                        }
-                    }
-                    .disabled(busy || !draftReady)
-                    Button(tr("Скинути скін і плащ"), role: .destructive) { confirmReset = true }
-                        .disabled(busy)
-                }
-                if isOnline && !capes.isEmpty {
-                    Picker(tr("Плащ"), selection: $selectedCapeID) {
-                        Text(tr("Без плаща")).tag("")
-                        ForEach(capes) { cape in
-                            Text(cape.name).tag(cape.id)
-                        }
-                    }
-                    .disabled(busy)
-                    .onChange(of: selectedCapeID) { _, next in
-                        let current = capes.first(where: \.is_equipped)?.id ?? ""
-                        guard next != current else { return }
-                        Task { await equipCape(next.isEmpty ? nil : next) }
-                    }
-                }
-                if isOnline && !skins.isEmpty {
-                    Divider()
-                    Text(tr("Бібліотека скінів")).font(.headline)
-                    ForEach(skins.prefix(12)) { skin in
-                        HStack {
-                            let title = skin.name?.isEmpty == false ? skin.name! : String(skin.texture_key.prefix(8))
-                            Text(skin.is_equipped ? "\(title) · \(tr("Активний"))" : title)
-                            Spacer()
-                            if !skin.is_equipped {
-                                Button(tr("Надягти")) {
-                                    Task { await equipSkin(skin) }
-                                }
-                                .disabled(busy)
-                            }
-                            if skin.source == "custom" && !skin.is_equipped {
-                                Button(tr("Видалити"), role: .destructive) {
-                                    Task { await removeSkin(skin) }
-                                }
-                                .disabled(busy)
-                            }
-                        }
-                    }
-                }
-                if busy { ProgressView().controlSize(.small) }
-                if !status.isEmpty { Text(status) }
-                Button(tr("Закрити")) { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            .padding(24)
+    private var customSkins: [SkinEntry] {
+        skins.filter { $0.source == "custom" }
+    }
+
+    private var groupedDefaultSections: [(title: String, items: [SkinEntry])] {
+        let defaults = skins.filter { $0.source != "custom" }
+        var order: [String] = []
+        var map: [String: [SkinEntry]] = [:]
+        for item in defaults {
+            let key = (item.section?.isEmpty == false ? item.section! : tr("Усталені скіни"))
+            if map[key] == nil { order.append(key) }
+            map[key, default: []].append(item)
         }
-        .frame(width: 500, height: 560)
+        return order.map { ($0, map[$0] ?? []) }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 24) {
+            leftStage
+            rightLibrary
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button(tr("Назад"), systemImage: "chevron.left", action: back)
+                    .labelStyle(.iconOnly)
+            }
+        }
         .task { await loadCurrent() }
         .onChange(of: variant) { if draftURL != nil { Task { await loadDraft() } } }
         .confirmationDialog(tr("Скинути скін і плащ?"), isPresented: $confirmReset) {
@@ -138,6 +109,307 @@ struct SkinSettingsView: View {
         } message: {
             Text(tr("Minecraft повернеться до стандартного скіна."))
         }
+    }
+
+    private var leftStage: some View {
+        VStack(spacing: 12) {
+            Text(tr("Вибір скіна"))
+                .font(.title2.bold())
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            let displayName = activePlayerName.isEmpty ? playerName : activePlayerName
+            if !displayName.isEmpty {
+                Text(displayName)
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(.quaternary, in: Capsule())
+            }
+
+            SkinModel3DView(
+                skinTextureData: activeTextureData,
+                capeTextureData: activeCapeTextureData,
+                isSlim: variant == "slim"
+            )
+            .frame(height: 330)
+            .frame(maxWidth: .infinity)
+            .background(
+                LinearGradient(
+                    colors: [.clear, .primary.opacity(0.06)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                in: RoundedRectangle(cornerRadius: 16)
+            )
+            .accessibilityLabel(Text(tr("Передперегляд скіна")))
+
+            Label(tr("Перетягніть для обертання"), systemImage: "arrow.left.and.right")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Picker(tr("Модель"), selection: $variant) {
+                Text(tr("Класична")).tag("classic")
+                Text(tr("Тонкі руки")).tag("slim")
+            }
+            .pickerStyle(.segmented)
+            .disabled(busy)
+
+            if draftReady, let draftURL {
+                Button(tr("Застосувати")) {
+                    Task {
+                        await apply("upload_skin", ["path": draftURL.path, "variant": variant],
+                                    success: tr("Скін Minecraft застосовано."))
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .frame(maxWidth: .infinity)
+                .disabled(busy)
+            }
+
+            Button(tr("Вибрати PNG…"), systemImage: "square.and.pencil", action: selectSkin)
+                .frame(maxWidth: .infinity)
+                .disabled(busy)
+
+            Button(tr("Скинути скін і плащ"), role: .destructive) { confirmReset = true }
+                .controlSize(.small)
+                .disabled(busy)
+
+            if busy { ProgressView().controlSize(.small) }
+            if !status.isEmpty {
+                Text(status)
+                    .font(.callout)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .frame(width: 280)
+    }
+
+    private var rightLibrary: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                DisclosureGroup(tr("Збережені скіни"), isExpanded: $savedExpanded) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 118, maximum: 140), spacing: 12)], spacing: 12) {
+                        addSkinCard
+                        ForEach(customSkins) { skin in
+                            skinCard(skin)
+                        }
+                    }
+                    .padding(.top, 8)
+                }
+
+                if isOnline {
+                    ForEach(groupedDefaultSections, id: \.title) { section in
+                        DisclosureGroup(
+                            section.title,
+                            isExpanded: Binding(
+                                get: { sectionExpanded[section.title] ?? true },
+                                set: { sectionExpanded[section.title] = $0 }
+                            )
+                        ) {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 118, maximum: 140), spacing: 12)], spacing: 12) {
+                                ForEach(section.items) { skin in
+                                    skinCard(skin)
+                                }
+                            }
+                            .padding(.top, 8)
+                        }
+                    }
+
+                    if !capes.isEmpty {
+                        DisclosureGroup(tr("Плащі"), isExpanded: $capesExpanded) {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 118, maximum: 140), spacing: 12)], spacing: 12) {
+                                noCapeCard
+                                ForEach(capes) { cape in
+                                    capeCard(cape)
+                                }
+                            }
+                            .padding(.top, 8)
+                        }
+                    }
+                }
+            }
+            .padding(.bottom, 24)
+        }
+    }
+
+    private var addSkinCard: some View {
+        Button(action: selectSkin) {
+            VStack(spacing: 8) {
+                Image(systemName: "plus")
+                    .font(.title2)
+                Text(tr("Додати скін"))
+                    .font(.caption.weight(.semibold))
+                Text(tr("Перетягніть сюди"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 158)
+            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [5]))
+                    .foregroundStyle(.secondary.opacity(0.45))
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            handleSkinDrop(providers)
+        }
+    }
+
+    private func skinCard(_ skin: SkinEntry) -> some View {
+        let title = skin.name?.isEmpty == false ? skin.name! : String(skin.texture_key.prefix(8))
+        return ZStack(alignment: .topTrailing) {
+            Button {
+                Task { await equipSkin(skin) }
+            } label: {
+                VStack(spacing: 6) {
+                    Group {
+                        if let data = skin.preview, let img = NSImage(data: data) {
+                            Image(nsImage: img)
+                                .resizable()
+                                .interpolation(.none)
+                                .scaledToFit()
+                        } else {
+                            Image(systemName: "person.fill")
+                                .font(.title)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(height: 116)
+                    Text(title)
+                        .font(.caption)
+                        .lineLimit(1)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity)
+                .frame(height: 158)
+                .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(skin.is_equipped ? Color.accentColor : Color.clear, lineWidth: 2)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(busy || skin.is_equipped)
+
+            if skin.is_equipped {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.white, Color.accentColor)
+                    .padding(6)
+            } else if skin.source == "custom" {
+                Button {
+                    Task { await removeSkin(skin) }
+                } label: {
+                    Image(systemName: "trash.circle.fill")
+                        .foregroundStyle(.white, Color.red)
+                }
+                .buttonStyle(.plain)
+                .padding(6)
+                .disabled(busy)
+                .help(tr("Видалити"))
+            }
+        }
+    }
+
+    private var noCapeCard: some View {
+        let equipped = capes.allSatisfy { !$0.is_equipped }
+        return ZStack(alignment: .topTrailing) {
+            Button {
+                Task { await equipCape(nil) }
+            } label: {
+                VStack(spacing: 8) {
+                    Image(systemName: "nosign")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                        .frame(height: 100)
+                    Text(tr("Без плаща"))
+                        .font(.caption)
+                        .lineLimit(1)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity)
+                .frame(height: 146)
+                .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(equipped ? Color.accentColor : Color.clear, lineWidth: 2)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(busy || equipped)
+
+            if equipped {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.white, Color.accentColor)
+                    .padding(6)
+            }
+        }
+    }
+
+    private func capeCard(_ cape: CapeEntry) -> some View {
+        ZStack(alignment: .topTrailing) {
+            Button {
+                Task { await equipCape(cape.id) }
+            } label: {
+                VStack(spacing: 6) {
+                    Group {
+                        if let data = cape.preview, let img = NSImage(data: data) {
+                            Image(nsImage: img)
+                                .resizable()
+                                .interpolation(.none)
+                                .scaledToFit()
+                        } else {
+                            Image(systemName: "shield")
+                                .font(.title2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(height: 100)
+                    Text(cape.name)
+                        .font(.caption)
+                        .lineLimit(1)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity)
+                .frame(height: 146)
+                .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(cape.is_equipped ? Color.accentColor : Color.clear, lineWidth: 2)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(busy || cape.is_equipped)
+
+            if cape.is_equipped {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.white, Color.accentColor)
+                    .padding(6)
+            }
+        }
+    }
+
+    private func handleSkinDrop(_ providers: [NSItemProvider]) -> Bool {
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let url: URL? = if let data = item as? Data {
+                    URL(dataRepresentation: data, relativeTo: nil)
+                } else {
+                    item as? URL
+                }
+                guard let url, url.pathExtension.lowercased() == "png" else { return }
+                Task { @MainActor in
+                    draftURL = url
+                    draftReady = false
+                    await loadDraft()
+                }
+            }
+            return true
+        }
+        return false
     }
 
     private func selectSkin() {
@@ -158,27 +430,31 @@ struct SkinSettingsView: View {
 
     @MainActor private func refreshCurrent() async throws {
         let active = try await core.call("current_skin_preview", as: Preview?.self)
-        image = active.flatMap { NSImage(data: $0.preview) }
-        if let active { variant = active.variant }
+        if let active {
+            variant = active.variant
+            activeTextureData = active.texture ?? active.preview
+            activeCapeTextureData = active.cape_texture
+            if let name = active.player_name, !name.isEmpty {
+                activePlayerName = name
+            }
+        }
         let library = try await core.call("skin_library", as: SkinLibrary.self)
         isOnline = library.online
         skins = library.skins
         capes = library.capes
-        selectedCapeID = library.capes.first(where: \.is_equipped)?.id ?? ""
     }
 
     @MainActor private func loadDraft() async {
-        guard !busy, let draftURL else { return }
+        guard let draftURL else { return }
         busy = true
-        draftReady = false
         defer { busy = false }
         do {
             let preview = try await core.call("preview_skin", ["path": draftURL.path, "variant": variant], as: Preview.self)
-            image = NSImage(data: preview.preview)
-            draftReady = image != nil
-            status = draftURL.lastPathComponent
+            activeTextureData = preview.texture ?? preview.preview
+            draftReady = true
+            status = ""
         } catch {
-            image = nil
+            draftReady = false
             status = error.localizedDescription
         }
     }
@@ -186,14 +462,13 @@ struct SkinSettingsView: View {
     @MainActor private func apply(_ method: String, _ arguments: [String: String], success: String) async {
         guard !busy else { return }
         busy = true
-        status = ""
         defer { busy = false }
         do {
             _ = try await core.call(method, arguments, as: EmptyReply.self)
-            await onSkinChanged()
             draftURL = nil
             draftReady = false
             try await refreshCurrent()
+            await onSkinChanged()
             status = success
         } catch { status = error.localizedDescription }
     }
@@ -201,12 +476,13 @@ struct SkinSettingsView: View {
     @MainActor private func equipSkin(_ skin: SkinEntry) async {
         guard !busy else { return }
         busy = true
-        status = ""
         defer { busy = false }
         do {
             _ = try await core.send(EquipSkinRequest(texture_key: skin.texture_key, cape_id: skin.cape_id), as: EmptyReply.self)
-            await onSkinChanged()
+            draftURL = nil
+            draftReady = false
             try await refreshCurrent()
+            await onSkinChanged()
             status = tr("Скін Minecraft застосовано.")
         } catch { status = error.localizedDescription }
     }
@@ -214,22 +490,22 @@ struct SkinSettingsView: View {
     @MainActor private func removeSkin(_ skin: SkinEntry) async {
         guard !busy else { return }
         busy = true
-        status = ""
         defer { busy = false }
         do {
             _ = try await core.call("remove_skin", ["texture_key": skin.texture_key], as: EmptyReply.self)
             try await refreshCurrent()
+            status = tr("Скін видалено.")
         } catch { status = error.localizedDescription }
     }
 
     @MainActor private func equipCape(_ capeID: String?) async {
         guard !busy else { return }
         busy = true
-        status = ""
         defer { busy = false }
         do {
             _ = try await core.send(EquipCapeRequest(cape_id: capeID), as: EmptyReply.self)
             try await refreshCurrent()
+            await onSkinChanged()
             status = tr("Плащ оновлено.")
         } catch { status = error.localizedDescription }
     }

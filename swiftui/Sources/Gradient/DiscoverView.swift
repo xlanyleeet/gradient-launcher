@@ -444,20 +444,133 @@ struct DiscoverView: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private struct ScreenshotGallery: Identifiable {
+    struct ScreenshotGallery: Identifiable {
         let id = UUID()
         let urls: [URL]
         let position: Int
     }
 
-    private struct ScreenshotViewer: View {
+    struct ScreenshotViewer: View {
         let urls: [URL]
         @State var position: Int
         @Environment(\.dismiss) private var dismiss
+        @FocusState private var focused: Bool
 
         var body: some View {
             VStack(spacing: 14) {
-                AsyncImage(url: urls[position]) { phase in
+                HStack {
+                    Text(tr("{0} із {1}", String(position + 1), String(urls.count)))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .help(tr("Закрити"))
+                }
+
+                ZStack {
+                    screenshotContent(urls[position])
+                        .id(position)
+                        .transition(.opacity)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                    HStack {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) { position = max(0, position - 1) }
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.title3.weight(.semibold))
+                                .frame(width: 40, height: 40)
+                                .background(.regularMaterial, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(position == 0)
+                        .opacity(position == 0 ? 0.25 : 0.95)
+                        .help(tr("Попередній скриншот"))
+
+                        Spacer()
+
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) { position = min(urls.count - 1, position + 1) }
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.title3.weight(.semibold))
+                                .frame(width: 40, height: 40)
+                                .background(.regularMaterial, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(position + 1 >= urls.count)
+                        .opacity(position + 1 >= urls.count ? 0.25 : 0.95)
+                        .help(tr("Наступний скриншот"))
+                    }
+                    .padding(.horizontal, 12)
+                }
+                .animation(.easeInOut(duration: 0.18), value: position)
+
+                if urls.count > 1 {
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(Array(urls.enumerated()), id: \.offset) { index, url in
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.18)) { position = index }
+                                    } label: {
+                                        thumbnailView(url)
+                                            .frame(width: 88, height: 50)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 8)
+                                                    .stroke(position == index ? Color.accentColor : Color.clear, lineWidth: 2)
+                                            )
+                                            .opacity(position == index ? 1 : 0.65)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .id(index)
+                                }
+                            }
+                            .padding(.horizontal, 2)
+                        }
+                        .onChange(of: position) { _, next in
+                            withAnimation { proxy.scrollTo(next, anchor: .center) }
+                        }
+                    }
+                }
+            }
+            .padding(20)
+            .frame(minWidth: 680, idealWidth: 960, minHeight: 460, idealHeight: 660)
+            .focusable()
+            .focused($focused)
+            .onAppear { focused = true }
+            .onKeyPress(.leftArrow) {
+                guard position > 0 else { return .ignored }
+                withAnimation(.easeInOut(duration: 0.18)) { position -= 1 }
+                return .handled
+            }
+            .onKeyPress(.rightArrow) {
+                guard position + 1 < urls.count else { return .ignored }
+                withAnimation(.easeInOut(duration: 0.18)) { position += 1 }
+                return .handled
+            }
+        }
+
+        @ViewBuilder
+        private func screenshotContent(_ url: URL) -> some View {
+            if url.isFileURL {
+                if let img = NSImage(contentsOfFile: url.path) {
+                    Image(nsImage: img).resizable().scaledToFit()
+                } else {
+                    Text(tr("Не вдалося завантажити скриншот."))
+                }
+            } else {
+                AsyncImage(url: url) { phase in
                     if let image = phase.image {
                         image.resizable().scaledToFit()
                     } else if phase.error != nil {
@@ -466,21 +579,24 @@ struct DiscoverView: View {
                         ProgressView()
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                HStack {
-                    Button(tr("Попередній скриншот"), systemImage: "chevron.left") { position -= 1 }
-                        .labelStyle(.iconOnly)
-                        .disabled(position == 0)
-                    Text(tr("{0} із {1}", String(position + 1), String(urls.count)))
-                    Button(tr("Наступний скриншот"), systemImage: "chevron.right") { position += 1 }
-                        .labelStyle(.iconOnly)
-                        .disabled(position + 1 == urls.count)
-                    Spacer()
-                    Button(tr("Закрити")) { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }
+
+        @ViewBuilder
+        private func thumbnailView(_ url: URL) -> some View {
+            if url.isFileURL {
+                if let img = NSImage(contentsOfFile: url.path) {
+                    Image(nsImage: img).resizable().scaledToFill()
+                } else {
+                    Color.secondary.opacity(0.15)
+                }
+            } else {
+                AsyncImage(url: url) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Color.secondary.opacity(0.15)
                 }
             }
-            .padding(20)
-            .frame(minWidth: 520, idealWidth: 820, minHeight: 360, idealHeight: 540)
         }
     }
 

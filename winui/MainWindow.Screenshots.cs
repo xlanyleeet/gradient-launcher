@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Storage.Pickers;
 using WinRT.Interop;
@@ -14,13 +15,13 @@ public sealed partial class MainWindow
     public sealed record Screenshot(string filename, string path);
 
     private string? screenshotProfile;
+    private Screenshot[] loadedScreenshots = [];
 
     private void ClearScreenshots(string message)
     {
-        ScreenshotPicker.ItemsSource = null;
-        ScreenshotPicker.IsEnabled = false;
+        ScreenshotGrid.Children.Clear();
+        loadedScreenshots = [];
         ExportShotsButton.IsEnabled = false;
-        ScreenshotPreview.Source = null;
         ScreenshotStatus.Text = message;
         screenshotProfile = null;
     }
@@ -35,11 +36,35 @@ public sealed partial class MainWindow
         {
             var rows = await core.Call<Screenshot[]>(new { method = "screenshots", id = profile.id });
             if (SelectedProfile?.id != profile.id || !Equals(Details.SelectedItem, ScreenshotsTab)) return;
-            ScreenshotPicker.ItemsSource = rows;
-            ScreenshotPicker.IsEnabled = rows.Length > 0;
+            loadedScreenshots = rows;
             ExportShotsButton.IsEnabled = rows.Length > 0;
             ScreenshotStatus.Text = rows.Length == 0 ? Tr("Скриншотів ще немає.") : "";
-            if (rows.Length > 0) ScreenshotPicker.SelectedIndex = 0;
+
+            var paths = rows.Select(s => s.path).ToArray();
+            for (var index = 0; index < rows.Length; index++)
+            {
+                var position = index;
+                var shot = rows[position];
+                if (!File.Exists(shot.path)) continue;
+                var thumb = new Image
+                {
+                    Source = new BitmapImage(new Uri(shot.path)) { DecodePixelWidth = 480 },
+                    Stretch = Stretch.UniformToFill
+                };
+                var cardButton = new Button
+                {
+                    Content = thumb,
+                    Padding = new Thickness(0),
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    VerticalAlignment = VerticalAlignment.Stretch,
+                    CornerRadius = new CornerRadius(10),
+                    Margin = new Thickness(4)
+                };
+                ToolTipService.SetToolTip(cardButton, shot.filename);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cardButton, shot.filename);
+                cardButton.Click += async (_, _) => await ViewProjectScreenshots(paths, position);
+                ScreenshotGrid.Children.Add(cardButton);
+            }
             screenshotProfile = key;
         }
         catch
@@ -47,20 +72,6 @@ public sealed partial class MainWindow
             ScreenshotStatus.Text = Tr("Не вдалося завантажити скриншоти.");
             throw;
         }
-    }
-
-    private void ScreenshotChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (!ready || ScreenshotPicker.SelectedItem is not Screenshot shot) return;
-        if (!File.Exists(shot.path))
-        {
-            ScreenshotPreview.Source = null;
-            ScreenshotStatus.Text = Tr("Файл скриншота більше не доступний.");
-            return;
-        }
-        ScreenshotPreview.Source = new BitmapImage(new Uri(shot.path)) { DecodePixelWidth = 1400 };
-        ScreenshotStatus.Text = "";
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ScreenshotPreview, shot.filename);
     }
 
     private async void ExportScreenshots(object sender, RoutedEventArgs e) => await Run(async () =>

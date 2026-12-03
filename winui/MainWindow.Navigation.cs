@@ -63,6 +63,8 @@ public sealed partial class MainWindow
             await OpenSettings();
         else if (Equals(args.InvokedItemContainer, SkinNavigation))
             ManageSkin(sender, null!);
+        else if (Equals(args.InvokedItemContainer, UpdateNavigation))
+            await PromptAndInstallPendingUpdateAsync();
         else if (Equals(args.InvokedItemContainer, WhatsNewNavigation))
             await ShowWhatsNew();
         else if (Equals(args.InvokedItemContainer, AddProfileNavigation))
@@ -121,7 +123,7 @@ public sealed partial class MainWindow
     {
         var changed = selectedProfileId != id;
         selectedProfileId = id;
-        SettingsPage.Visibility = DiscoverPage.Visibility = LibraryHome.Visibility = ProjectPage.Visibility = Visibility.Collapsed;
+        SettingsPage.Visibility = DiscoverPage.Visibility = SkinsPage.Visibility = LibraryHome.Visibility = ProjectPage.Visibility = Visibility.Collapsed;
         LibraryPage.Visibility = Visibility.Visible;
         BackButton.Visibility = Visibility.Visible;
         if (changed)
@@ -153,6 +155,7 @@ public sealed partial class MainWindow
     {
         SettingsPage.Visibility = Visibility.Collapsed;
         DiscoverPage.Visibility = Visibility.Collapsed;
+        SkinsPage.Visibility = Visibility.Collapsed;
         ProjectPage.Visibility = Visibility.Collapsed;
         LibraryPage.Visibility = Visibility.Collapsed;
         LibraryHome.Visibility = Visibility.Visible;

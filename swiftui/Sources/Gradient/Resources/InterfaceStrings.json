@@ -441,7 +441,21 @@
     "Відкрити контент": "Open content",
     "Пам’ять профілю збільшено до {0} МіБ.": "Profile memory increased to {0} MiB.",
     "Встановлення завершено.": "Installation complete.",
-    "Помилка встановлення.": "Installation failed."
+    "Помилка встановлення.": "Installation failed.",
+    "Копіювати IP": "Copy IP",
+    "Адресу сервера скопійовано: {0}": "Server address copied: {0}",
+    "Вибір скіна": "Skin selector",
+    "Перетягніть для обертання": "Drag to rotate",
+    "Збережені скіни": "Saved skins",
+    "Додати скін": "Add skin",
+    "Перетягніть сюди": "Drag here",
+    "Усталені скіни": "Default skins",
+    "Плащі": "Capes",
+    "Доступно оновлення Gradient": "Gradient update available",
+    "Оновити Gradient": "Update Gradient",
+    "Оновити до {0}": "Update to {0}",
+    "Доступна версія {0}. Оновити лаунчер зараз?": "Version {0} is available. Update the launcher now?",
+    "Пізніше": "Later"
   },
   "install": {
     "queued": "У черзі",
