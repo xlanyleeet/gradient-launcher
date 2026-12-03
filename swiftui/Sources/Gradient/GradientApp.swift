@@ -1760,11 +1760,12 @@ private struct LauncherView: View {
         }
         let requestedCoverKey = "\(profile.id)/\(profile.running)/\(profile.last_played ?? "")"
         if coverKey != requestedCoverKey {
-            if let path = try? await core.call("cover", ["id": profile.id], as: String?.self) {
+            do {
+                let path = try await core.call("cover", ["id": profile.id], as: String?.self)
                 guard selectedID == profile.id else { return }
                 cover = path.flatMap { NSImage(contentsOfFile: $0) }
                 coverKey = requestedCoverKey
-            } else {
+            } catch {
                 guard selectedID == profile.id else { return }
             }
         }

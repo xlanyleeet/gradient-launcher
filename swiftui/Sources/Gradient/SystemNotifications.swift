@@ -1,6 +1,6 @@
 import AppKit
 import Foundation
-import UserNotifications
+@preconcurrency import UserNotifications
 
 @MainActor
 enum SystemNotifications {
@@ -18,7 +18,7 @@ enum SystemNotifications {
             center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
                 guard granted else { return }
                 Task { @MainActor in
-                    post(center: center, title: title, body: body)
+                    post(title: title, body: body)
                 }
             }
             return
@@ -27,12 +27,12 @@ enum SystemNotifications {
             guard settings.authorizationStatus == .authorized
                     || settings.authorizationStatus == .provisional else { return }
             Task { @MainActor in
-                post(center: center, title: title, body: body)
+                post(title: title, body: body)
             }
         }
     }
 
-    private static func post(center: UNUserNotificationCenter, title: String, body: String) {
+    private static func post(title: String, body: String) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
@@ -42,6 +42,6 @@ enum SystemNotifications {
             content: content,
             trigger: nil
         )
-        center.add(request)
+        UNUserNotificationCenter.current().add(request)
     }
 }
