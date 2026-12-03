@@ -34,11 +34,27 @@ jobs:
           echo "number=$version" >> "$GITHUB_OUTPUT"
 
   windows:
-    name: Windows x64
-    runs-on: windows-2025
+    name: Windows ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
     needs: version
     env:
       GRADIENT_NATIVE_VERSION: ${{ needs.version.outputs.number }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: x64
+            runner: windows-2025
+            arch: x64
+            rid: win-x64
+            vpk_framework: net8-x64-desktop
+            run_tests: true
+          - platform: ARM64
+            runner: windows-11-arm
+            arch: arm64
+            rid: win-arm64
+            vpk_framework: net8-arm64-desktop
+            run_tests: false
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
@@ -50,11 +66,24 @@ jobs:
           dotnet-version: '8.0.x'
       - uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
         with:
-          msbuild-architecture: x64
+          msbuild-architecture: ${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core -> target
+          key: windows-${{ matrix.arch }}
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ matrix.arch }}-${{ hashFiles('winui/Gradient.WinUI.csproj') }}
+          restore-keys: |
+            nuget-${{ matrix.arch }}-
       - name: Build Rust core
         working-directory: core
         run: cargo build --locked --release -p gradient-core
       - name: Run Rust security tests
+        if: matrix.run_tests
         working-directory: core
         shell: pwsh
         run: |
@@ -65,11 +94,11 @@ jobs:
           cargo test --locked -p gradient-core
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build WinUI
-        run: MSBuild winui/Gradient.WinUI.csproj /restore /p:Platform=x64 /p:Configuration=Release "/p:Version=$env:GRADIENT_NATIVE_VERSION"
+        run: MSBuild winui/Gradient.WinUI.csproj /restore /p:Platform=${{ matrix.platform }} /p:RuntimeIdentifier=${{ matrix.rid }} /p:Configuration=Release "/p:Version=$env:GRADIENT_NATIVE_VERSION"
       - name: Verify output
         shell: pwsh
         run: |
-          $output = 'winui/bin/x64/Release/net8.0-windows10.0.19041.0/win-x64'
+          $output = 'winui/bin/${{ matrix.platform }}/Release/net8.0-windows10.0.19041.0/${{ matrix.rid }}'
           foreach ($path in 'Gradient.WinUI.exe', 'gradient-core.exe', 'Assets/Cover.png', 'Assets/Launcher.png', 'Assets/Launcher.ico', 'Assets/Modrinth.svg', 'InterfaceStrings.json') {
             if (!(Test-Path (Join-Path $output $path) -PathType Leaf)) {
               throw "Build output missing: $path"
@@ -78,7 +107,7 @@ jobs:
       - name: Verify WinUI opens its main window
         shell: pwsh
         run: |
-          $output = (Resolve-Path 'winui/bin/x64/Release/net8.0-windows10.0.19041.0/win-x64').Path
+          $output = (Resolve-Path 'winui/bin/${{ matrix.platform }}/Release/net8.0-windows10.0.19041.0/${{ matrix.rid }}').Path
           $env:THESEUS_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'gradient-winui-smoke'
           $launcher = Start-Process -FilePath (Join-Path $output 'Gradient.WinUI.exe') -WorkingDirectory $output -PassThru
           try {
@@ -102,21 +131,21 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: github.ref_type != 'tag'
         with:
-          name: gradient-native-windows-x64
-          path: winui/bin/x64/Release/net8.0-windows10.0.19041.0/win-x64/
+          name: gradient-native-windows-${{ matrix.arch }}
+          path: winui/bin/${{ matrix.platform }}/Release/net8.0-windows10.0.19041.0/${{ matrix.rid }}/
           if-no-files-found: error
       - name: Archive Windows release
         if: github.ref_type == 'tag'
         shell: pwsh
         run: |
-          $output = 'winui/bin/x64/Release/net8.0-windows10.0.19041.0/win-x64'
-          tar.exe -a -cf gradient-native-windows-x64.zip -C $output .
+          $output = 'winui/bin/${{ matrix.platform }}/Release/net8.0-windows10.0.19041.0/${{ matrix.rid }}'
+          tar.exe -a -cf gradient-native-windows-${{ matrix.arch }}.zip -C $output .
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: github.ref_type == 'tag'
         with:
-          name: gradient-native-release-windows-x64
-          path: gradient-native-windows-x64.zip
+          name: gradient-native-release-windows-${{ matrix.arch }}
+          path: gradient-native-windows-${{ matrix.arch }}.zip
           if-no-files-found: error
       - name: Sign binaries and package the Velopack installer
         shell: pwsh
@@ -124,13 +153,13 @@ jobs:
           WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
-          $output = 'winui/bin/x64/Release/net8.0-windows10.0.19041.0/win-x64'
+          $output = 'winui/bin/${{ matrix.platform }}/Release/net8.0-windows10.0.19041.0/${{ matrix.rid }}'
           $pfx = Join-Path $env:RUNNER_TEMP 'windows-signing.pfx'
           $hasCert = ![string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_BASE64) -and ![string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_PASSWORD)
           try {
             if ($hasCert) {
               [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
-              $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+              $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\${{ matrix.arch }}\signtool.exe" -ErrorAction SilentlyContinue |
                 Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
               if (!$signtool) { throw 'signtool.exe was not found on the runner.' }
               foreach ($bin in 'Gradient.WinUI.exe', 'gradient-core.exe') {
@@ -154,9 +183,9 @@ jobs:
               '--mainExe', 'Gradient.WinUI.exe',
               '--packTitle', 'Gradient Launcher',
               '--icon', 'winui/Assets/Launcher.ico',
-              '--channel', 'win-x64',
-              '--runtime', 'win-x64',
-              '--framework', 'net8-x64-desktop',
+              '--channel', '${{ matrix.rid }}',
+              '--runtime', '${{ matrix.rid }}',
+              '--framework', '${{ matrix.vpk_framework }}',
               '--outputDir', 'velopack'
             )
             if ($hasCert) {
@@ -164,7 +193,7 @@ jobs:
             }
             & "$env:RUNNER_TEMP/vpk/vpk.exe" @vpkArgs
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            foreach ($pattern in 'releases.win-x64.json', '*-full.nupkg', '*-Setup.exe') {
+            foreach ($pattern in 'releases.${{ matrix.rid }}.json', '*-full.nupkg', '*-Setup.exe') {
               if (!(Get-ChildItem -Path velopack -Filter $pattern -File)) { throw "Missing Velopack output: $pattern" }
             }
           } finally {
@@ -172,9 +201,9 @@ jobs:
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: gradient-native-velopack
+          name: gradient-native-velopack-${{ matrix.arch }}
           path: |
-            velopack/releases.win-x64.json
+            velopack/releases.${{ matrix.rid }}.json
             velopack/*-full.nupkg
             velopack/*-Setup.exe
           if-no-files-found: error
@@ -206,6 +235,18 @@ jobs:
         run: |
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-version
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core -> target
+          key: macos-${{ matrix.arch }}
+      - name: Cache SwiftPM dependencies
+        uses: actions/cache@v4
+        with:
+          path: swiftui/.build
+          key: swiftpm-${{ matrix.arch }}-${{ hashFiles('swiftui/Package.swift') }}
+          restore-keys: |
+            swiftpm-${{ matrix.arch }}-
       - name: Build SwiftUI
         working-directory: swiftui
         run: swift build -c release
@@ -213,6 +254,7 @@ jobs:
         working-directory: core
         run: cargo build --locked --release -p gradient-core
       - name: Run Rust security tests
+        if: matrix.arch == 'arm64'
         working-directory: core
         shell: pwsh
         run: |
@@ -303,12 +345,17 @@ jobs:
           tag="$GITHUB_REF_NAME"
           assets=(
             downloads/gradient-native-release-windows-x64/gradient-native-windows-x64.zip
+            downloads/gradient-native-release-windows-arm64/gradient-native-windows-arm64.zip
             downloads/gradient-native-macos-arm64/gradient-native-macos-arm64.dmg
             downloads/gradient-native-macos-x86_64/gradient-native-macos-x86_64.dmg
           )
           for path in "${assets[@]}"; do test -s "$path"; done
-          velopack=downloads/gradient-native-velopack
-          assets+=("$velopack/releases.win-x64.json" "$velopack/"*-full.nupkg "$velopack/"*-Setup.exe)
+          velopack_x64=downloads/gradient-native-velopack-x64
+          velopack_arm64=downloads/gradient-native-velopack-arm64
+          assets+=(
+            "$velopack_x64/releases.win-x64.json" "$velopack_x64/"*-full.nupkg "$velopack_x64/"*-Setup.exe
+            "$velopack_arm64/releases.win-arm64.json" "$velopack_arm64/"*-full.nupkg "$velopack_arm64/"*-Setup.exe
+          )
           if [[ -n "$SPARKLE_PUBLIC_KEY" ]]; then
             assets+=(downloads/gradient-native-macos-arm64/appcast-macos-arm64.xml)
             assets+=(downloads/gradient-native-macos-x86_64/appcast-macos-x86_64.xml)
