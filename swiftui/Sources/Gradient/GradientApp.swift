@@ -1194,23 +1194,11 @@ private struct LauncherView: View {
         case .content, .worlds:
             if let profile {
                 if tab == .content {
+                    let includePack = profile.is_modpack == true && showPackContent
                     let hasUpdatable = content.contains {
-                        $0.has_update && !$0.locked && !$0.synced && (showPackContent || $0.pack_default != true)
+                        $0.has_update && !$0.locked && !$0.synced && (includePack || $0.pack_default != true)
                     }
-                    HStack {
-                        Menu(tr("Додати файл"), systemImage: "plus") {
-                            Button(tr("Мод (.jar)")) { addContentFile(profile, kind: "mod") }
-                            Button(tr("Пакет ресурсів (.zip)")) { addContentFile(profile, kind: "resourcepack") }
-                            Button(tr("Шейдер (.zip)")) { addContentFile(profile, kind: "shaderpack") }
-                            Button(tr("Пакет даних (.zip)")) { addContentFile(profile, kind: "datapack") }
-                        }
-                        .disabled(busy || profile.running || profile.quarantined)
-                        if hasUpdatable {
-                            Button(tr("Оновити все")) { updateAllContent(profile) }
-                                .disabled(busy || profile.running || profile.quarantined)
-                        }
-                    }
-                    HStack {
+                    HStack(spacing: 8) {
                         TextField(tr("Пошук контенту"), text: $contentSearch)
                             .textFieldStyle(.roundedBorder)
                         Picker(tr("Фільтр контенту"), selection: $contentFilter) {
@@ -1222,10 +1210,24 @@ private struct LauncherView: View {
                             Text(tr("Є оновлення")).tag("updates")
                         }
                         .labelsHidden()
-                        .frame(maxWidth: 180)
+                        .frame(maxWidth: 160)
+                        if hasUpdatable {
+                            Button(tr("Оновити все")) { updateAllContent(profile) }
+                                .disabled(busy || profile.running || profile.quarantined)
+                        }
+                        Menu(tr("Додати файл"), systemImage: "plus") {
+                            Button(tr("Мод (.jar)")) { addContentFile(profile, kind: "mod") }
+                            Button(tr("Пакет ресурсів (.zip)")) { addContentFile(profile, kind: "resourcepack") }
+                            Button(tr("Шейдер (.zip)")) { addContentFile(profile, kind: "shaderpack") }
+                            Button(tr("Пакет даних (.zip)")) { addContentFile(profile, kind: "datapack") }
+                        }
+                        .fixedSize()
+                        .disabled(busy || profile.running || profile.quarantined)
                     }
-                    Toggle(tr("Показувати стандартний контент"), isOn: $showPackContent)
-                        .toggleStyle(.checkbox)
+                    if profile.is_modpack == true {
+                        Toggle(tr("Показувати стандартний контент"), isOn: $showPackContent)
+                            .toggleStyle(.checkbox)
+                    }
                 }
                 if loadedTab != tabKey(profile, tab) {
                     if loadingTab == tabKey(profile, tab) || busy {
@@ -1236,9 +1238,10 @@ private struct LauncherView: View {
                         }
                     }
                 } else if tab == .content {
+                    let includePack = profile.is_modpack == true && showPackContent
                     let query = contentSearch.trimmingCharacters(in: .whitespacesAndNewlines)
                     let visible = content.filter { entry in
-                        if !showPackContent && entry.pack_default == true { return false }
+                        if !includePack && entry.pack_default == true { return false }
                         if !query.isEmpty &&
                            !entry.name.localizedCaseInsensitiveContains(query) &&
                            !entry.file.localizedCaseInsensitiveContains(query) {
@@ -1251,7 +1254,51 @@ private struct LauncherView: View {
                         }
                     }
                     if visible.isEmpty {
-                        Text(content.isEmpty ? tr("Контенту ще немає.") : tr("Нічого не знайдено."))
+                        VStack(spacing: 10) {
+                            Image(systemName: content.isEmpty ? "shippingbox" : "magnifyingglass")
+                                .font(.system(size: 28))
+                                .foregroundStyle(.secondary)
+                            Text(content.isEmpty ? tr("Контенту ще немає.") : tr("Нічого не знайдено."))
+                                .font(.headline)
+                            if content.isEmpty {
+                                Text(tr("Перетягніть .jar або .zip сюди, додайте файл або відкрийте каталог."))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                                    .frame(maxWidth: 420)
+                                HStack(spacing: 8) {
+                                    Button(tr("Відкрити Каталог")) {
+                                        skinSettings = false
+                                        showDiscover = true
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    Menu(tr("Додати файл"), systemImage: "plus") {
+                                        Button(tr("Мод (.jar)")) { addContentFile(profile, kind: "mod") }
+                                        Button(tr("Пакет ресурсів (.zip)")) { addContentFile(profile, kind: "resourcepack") }
+                                        Button(tr("Шейдер (.zip)")) { addContentFile(profile, kind: "shaderpack") }
+                                        Button(tr("Пакет даних (.zip)")) { addContentFile(profile, kind: "datapack") }
+                                    }
+                                    .fixedSize()
+                                    .disabled(busy || profile.running || profile.quarantined)
+                                }
+                            } else {
+                                Button(tr("Скинути фільтри")) {
+                                    contentSearch = ""
+                                    contentFilter = "all"
+                                }
+                            }
+                        }
+                        .padding(.vertical, 28)
+                        .padding(.horizontal, 20)
+                        .frame(maxWidth: .infinity)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(.quaternary.opacity(0.35))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(.separator.opacity(0.5))
+                        )
                     }
                     ForEach(visible) { entry in contentRow(profile, entry) }
                 } else {
@@ -1962,10 +2009,11 @@ private struct LauncherView: View {
         case .content where key != loadedTab:
             loadingTab = key
             defer { if loadingTab == key { loadingTab = nil } }
-            let request = ContentRequest(id: profile.id, include_pack: showPackContent)
+            let includePack = profile.is_modpack == true && showPackContent
+            let request = ContentRequest(id: profile.id, include_pack: includePack)
             let entries = try await core.send(request, as: [ContentEntry].self)
             guard selectedID == profile.id, tab == requestedTab,
-                  request.include_pack == showPackContent else { return }
+                  request.include_pack == (profile.is_modpack == true && showPackContent) else { return }
             content = entries
             loadedTab = key
         case .worlds where key != loadedTab:

@@ -1,6 +1,8 @@
 using System.Text.Json;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Windows.Storage.Pickers;
 using WinRT.Interop;
 
@@ -46,6 +48,7 @@ public sealed partial class MainWindow
         bool content = Equals(Details.SelectedItem, ContentTab);
         var panel = content ? ContentRows : WorldRows;
         AddModButton.IsEnabled = !profile.running && !profile.quarantined;
+        ShowPackContent.Visibility = profile.is_modpack ? Visibility.Visible : Visibility.Collapsed;
         string key = $"{profile.id}/{profile.running}/{profile.quarantined}/{content}";
         if (loadedTab == key && panel.Children.Count > 0) return;
 
@@ -57,7 +60,7 @@ public sealed partial class MainWindow
             {
                 var entries = await core.Call<ContentEntry[]>(new
                 {
-                    method = "content", id = profile.id, include_pack = ShowPackContent.IsChecked == true
+                    method = "content", id = profile.id, include_pack = profile.is_modpack && ShowPackContent.IsChecked == true
                 });
                 if (SelectedProfile?.id != profile.id || !Equals(Details.SelectedItem, ContentTab)) return;
                 loadedContent = entries;
@@ -86,7 +89,8 @@ public sealed partial class MainWindow
     private void RenderContentRows(Profile profile)
     {
         ContentRows.Children.Clear();
-        var showPack = ShowPackContent.IsChecked == true;
+        ShowPackContent.Visibility = profile.is_modpack ? Visibility.Visible : Visibility.Collapsed;
+        var showPack = profile.is_modpack && ShowPackContent.IsChecked == true;
         var query = ContentSearch.Text.Trim();
         var filterTag = (ContentKindFilter.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
         var hasUpdatable = loadedContent.Any(entry =>
@@ -113,10 +117,91 @@ public sealed partial class MainWindow
             ContentRows.Children.Add(ContentRow(profile, entry));
 
         if (ContentRows.Children.Count == 0)
-            ContentRows.Children.Add(new TextBlock
+            ContentRows.Children.Add(BuildContentEmptyState(profile, loadedContent.Length > 0));
+    }
+
+    private Border BuildContentEmptyState(Profile profile, bool hasAnyContent)
+    {
+        var stack = new StackPanel
+        {
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        stack.Children.Add(new FontIcon
+        {
+            Glyph = hasAnyContent ? "\uE721" : "\uE74C",
+            FontSize = 28,
+            Opacity = 0.7,
+            HorizontalAlignment = HorizontalAlignment.Center
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = hasAnyContent ? Tr("Нічого не знайдено.") : Tr("Контенту ще немає."),
+            FontSize = 16,
+            FontWeight = FontWeights.SemiBold,
+            TextAlignment = TextAlignment.Center
+        });
+
+        if (!hasAnyContent)
+        {
+            stack.Children.Add(new TextBlock
             {
-                Text = loadedContent.Length == 0 ? Tr("Контенту ще немає.") : Tr("Нічого не знайдено.")
+                Text = Tr("Перетягніть .jar або .zip сюди, додайте файл або відкрийте каталог."),
+                Opacity = 0.72,
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+                MaxWidth = 420
             });
+            var actions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 4, 0, 0)
+            };
+            var catalog = new Button { Content = Tr("Відкрити Каталог") };
+            if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accentStyle) && accentStyle is Style accent)
+                catalog.Style = accent;
+            catalog.Click += async (_, _) => await Run(OpenDiscover);
+            var addFile = new Button
+            {
+                Content = Tr("Додати файл"),
+                IsEnabled = !profile.running && !profile.quarantined
+            };
+            addFile.Click += (_, _) => AddModButton.Flyout?.ShowAt(AddModButton);
+            actions.Children.Add(catalog);
+            actions.Children.Add(addFile);
+            stack.Children.Add(actions);
+        }
+        else
+        {
+            var reset = new Button
+            {
+                Content = Tr("Скинути фільтри"),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 4, 0, 0)
+            };
+            reset.Click += (_, _) =>
+            {
+                ContentSearch.Text = "";
+                ContentKindFilter.SelectedIndex = 0;
+            };
+            stack.Children.Add(reset);
+        }
+
+        var border = new Border
+        {
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(24, 28, 24, 28),
+            Margin = new Thickness(0, 8, 0, 0),
+            Child = stack
+        };
+        if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var cardBg) && cardBg is Brush bgBrush)
+            border.Background = bgBrush;
+        if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var cardStroke) && cardStroke is Brush strokeBrush)
+            border.BorderBrush = strokeBrush;
+        return border;
     }
 
     private StackPanel ContentRow(Profile profile, ContentEntry entry)

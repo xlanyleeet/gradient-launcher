@@ -455,7 +455,9 @@
     "Оновити Gradient": "Update Gradient",
     "Оновити до {0}": "Update to {0}",
     "Доступна версія {0}. Оновити лаунчер зараз?": "Version {0} is available. Update the launcher now?",
-    "Пізніше": "Later"
+    "Пізніше": "Later",
+    "Перетягніть .jar або .zip сюди, додайте файл або відкрийте каталог.": "Drag and drop .jar or .zip files here, add a file, or open the catalog.",
+    "Скинути фільтри": "Reset filters"
   },
   "install": {
     "queued": "У черзі",

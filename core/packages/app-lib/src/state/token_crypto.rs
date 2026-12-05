@@ -385,9 +385,9 @@ fn protect_platform(plaintext: &str) -> crate::Result<String> {
     zeroize_bytes(&mut key);
     let mut nonce_bytes = [0u8; 12];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::from(nonce_bytes);
     let ciphertext = cipher
-        .encrypt(nonce, plaintext.as_bytes())
+        .encrypt(&nonce, plaintext.as_bytes())
         .map_err(|_| crypto_error("AES-GCM token encryption failed"))?;
     let mut payload = Vec::with_capacity(12 + ciphertext.len());
     payload.extend_from_slice(&nonce_bytes);
@@ -411,10 +411,12 @@ fn unprotect_platform(stored: &str) -> crate::Result<String> {
         return Err(crypto_error("AES-GCM token payload too short"));
     }
     let (nonce_bytes, ciphertext) = payload.split_at(12);
+    let nonce_array: [u8; 12] = nonce_bytes.try_into().expect("12-byte AES-GCM nonce");
+    let nonce = Nonce::from(nonce_array);
     let cipher = Aes256Gcm::new_from_slice(&key).expect("32-byte AES-256 key");
     zeroize_bytes(&mut key);
     let mut plaintext = cipher
-        .decrypt(Nonce::from_slice(nonce_bytes), ciphertext)
+        .decrypt(&nonce, ciphertext)
         .map_err(|_| crypto_error("AES-GCM token decryption failed"))?;
     let text = String::from_utf8(plaintext.clone())
         .map_err(|_| crypto_error("AES-GCM decrypted token is not valid UTF-8"));

@@ -1,7 +1,7 @@
 <Window x:Class="Gradient.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:Gradient"
         xmlns:animated="using:Microsoft.UI.Xaml.Controls.AnimatedVisuals" Title="Gradient Launcher">
-    <Grid x:Name="Layout" Loaded="Start" AllowDrop="True" DragOver="OnWindowDragOver" Drop="OnWindowDrop">
+    <Grid x:Name="Layout" Loaded="Start" AllowDrop="True" DragOver="OnWindowDragOver" Drop="OnWindowDrop" KeyboardAcceleratorPlacementMode="Hidden">
         <Grid.KeyboardAccelerators>
             <KeyboardAccelerator Key="K" Modifiers="Control" Invoked="OpenCommandPalette"/>
         </Grid.KeyboardAccelerators>
@@ -232,22 +232,11 @@
                             <Pivot x:Name="Details" SelectionChanged="DetailChanged">
                                 <PivotItem x:Name="ContentTab" Header="{local:Translate Key='Контент'}">
                                     <StackPanel Spacing="8">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <DropDownButton x:Name="AddModButton" Content="{local:Translate Key='Додати файл'}" IsEnabled="False">
-                                                <DropDownButton.Flyout>
-                                                    <MenuFlyout>
-                                                        <MenuFlyoutItem Text="{local:Translate Key='Мод (.jar)'}" Tag="mod" Click="AddContentFile"/>
-                                                        <MenuFlyoutItem Text="{local:Translate Key='Пакет ресурсів (.zip)'}" Tag="resourcepack" Click="AddContentFile"/>
-                                                        <MenuFlyoutItem Text="{local:Translate Key='Шейдер (.zip)'}" Tag="shaderpack" Click="AddContentFile"/>
-                                                        <MenuFlyoutItem Text="{local:Translate Key='Пакет даних (.zip)'}" Tag="datapack" Click="AddContentFile"/>
-                                                    </MenuFlyout>
-                                                </DropDownButton.Flyout>
-                                            </DropDownButton>
-                                            <Button x:Name="UpdateAllContentButton" Content="{local:Translate Key='Оновити все'}" Click="UpdateAllContent" Visibility="Collapsed"/>
-                                        </StackPanel>
                                         <Grid ColumnSpacing="8">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
                                             <TextBox x:Name="ContentSearch" PlaceholderText="{local:Translate Key='Пошук контенту'}" TextChanged="ChangeContentSearch"/>
@@ -260,9 +249,20 @@
                                                 <ComboBoxItem Content="{local:Translate Key='Пакети даних'}" Tag="datapack"/>
                                                 <ComboBoxItem Content="{local:Translate Key='Є оновлення'}" Tag="updates"/>
                                             </ComboBox>
+                                            <Button x:Name="UpdateAllContentButton" Grid.Column="2" Content="{local:Translate Key='Оновити все'}" Click="UpdateAllContent" Visibility="Collapsed"/>
+                                            <DropDownButton x:Name="AddModButton" Grid.Column="3" Content="{local:Translate Key='Додати файл'}" IsEnabled="False">
+                                                <DropDownButton.Flyout>
+                                                    <MenuFlyout>
+                                                        <MenuFlyoutItem Text="{local:Translate Key='Мод (.jar)'}" Tag="mod" Click="AddContentFile"/>
+                                                        <MenuFlyoutItem Text="{local:Translate Key='Пакет ресурсів (.zip)'}" Tag="resourcepack" Click="AddContentFile"/>
+                                                        <MenuFlyoutItem Text="{local:Translate Key='Шейдер (.zip)'}" Tag="shaderpack" Click="AddContentFile"/>
+                                                        <MenuFlyoutItem Text="{local:Translate Key='Пакет даних (.zip)'}" Tag="datapack" Click="AddContentFile"/>
+                                                    </MenuFlyout>
+                                                </DropDownButton.Flyout>
+                                            </DropDownButton>
                                         </Grid>
                                         <CheckBox x:Name="ShowPackContent" Content="{local:Translate Key='Показувати стандартний контент'}"
-                                                  Checked="ChangeContentFilter" Unchecked="ChangeContentFilter"/>
+                                                  Visibility="Collapsed" Checked="ChangeContentFilter" Unchecked="ChangeContentFilter"/>
                                         <StackPanel x:Name="ContentRows" Spacing="8"/>
                                     </StackPanel>
                                 </PivotItem>
