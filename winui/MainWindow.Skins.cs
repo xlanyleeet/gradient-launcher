@@ -107,7 +107,7 @@ public sealed partial class MainWindow
             .Where(s => s.source != "custom")
             .GroupBy(s => string.IsNullOrWhiteSpace(s.section) ? Tr("Усталені скіни") : s.section!);
         foreach (var group in groups)
-            SkinSectionsHost.Children.Add(BuildSkinExpander(group.Key, group.Select(BuildSkinCard).ToList()));
+            SkinSectionsHost.Children.Add(BuildSkinExpander(group.Key, group.Select(BuildSkinCard)));
 
         if (lib.capes.Length > 0)
         {
@@ -117,7 +117,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private static Expander BuildSkinExpander(string header, List<UIElement> cards)
+    private static Expander BuildSkinExpander(string header, IEnumerable<UIElement> cards)
     {
         var wrap = new VariableSizedWrapGrid
         {
