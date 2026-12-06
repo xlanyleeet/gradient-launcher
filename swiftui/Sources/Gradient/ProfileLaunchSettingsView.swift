@@ -1,8 +1,21 @@
+import AppKit
 import SwiftUI
 
 struct ProfileLaunchSettingsView: View {
     let core: CoreClient
     let profileID: String
+    let profileName: String
+    let profileIconPath: String?
+    let isModpack: Bool
+    @Binding var showPackContent: Bool
+    let back: () -> Void
+    let onChangeIcon: () -> Void
+    let onOpenGroups: () -> Void
+    let onUpdateModpack: () -> Void
+    let onDuplicate: () -> Void
+    let onExport: () -> Void
+    let onCreateShortcut: () -> Void
+    let onDelete: () -> Void
     let saved: () -> Void
 
     private struct Values: Decodable {
@@ -37,6 +50,7 @@ struct ProfileLaunchSettingsView: View {
     }
 
     @Environment(\.dismiss) private var dismiss
+    @State private var nameDraft = ""
     @State private var memory = ""
     @State private var java = ""
     @State private var arguments = ""
@@ -47,6 +61,7 @@ struct ProfileLaunchSettingsView: View {
     @State private var loader = "vanilla"
     @State private var loaderVersion = ""
     @State private var includeSnapshots = false
+    @State private var showPackContentDraft = false
     @State private var gameVersions: [String] = []
     @State private var loaderVersions: [String] = []
     @State private var status = ""
@@ -54,10 +69,50 @@ struct ProfileLaunchSettingsView: View {
     @State private var loaded = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(tr("Налаштування профілю")).font(.title2.bold())
-            Form {
-                Section(tr("Версія та завантажувач")) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 12) {
+                    Button(tr("Назад"), systemImage: "chevron.left", action: back)
+                        .labelStyle(.iconOnly)
+                    Text(tr("Налаштування профілю")).font(.title2.bold())
+                    Spacer()
+                    Button(tr("Скасувати"), action: back)
+                    Button(tr("Зберегти")) { Task { await save() } }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!loaded || busy)
+                }
+
+                Form {
+                    Section(tr("Загальне")) {
+                        HStack(spacing: 12) {
+                            Group {
+                                if let profileIconPath, let image = NSImage(contentsOfFile: profileIconPath) {
+                                    Image(nsImage: image).resizable().scaledToFill()
+                                } else {
+                                    Image(systemName: "square.grid.2x2")
+                                        .font(.title2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .frame(width: 48, height: 48)
+                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                            TextField(tr("Назва"), text: $nameDraft)
+                            Button(tr("Змінити іконку"), action: onChangeIcon)
+                        }
+                        HStack(spacing: 8) {
+                            Button(tr("Групи профілю"), action: onOpenGroups)
+                            if isModpack {
+                                Button(tr("Оновити модпак"), action: onUpdateModpack)
+                            }
+                        }
+                        if isModpack {
+                            Toggle(tr("Показувати стандартний контент"), isOn: $showPackContentDraft)
+                        }
+                    }
+
+                    Section(tr("Версія та завантажувач")) {
                     Toggle(tr("Показувати знімки (Snapshots)"), isOn: $includeSnapshots)
                         .onChange(of: includeSnapshots) { _, next in
                             Task { await reloadGameVersions(next) }
@@ -110,18 +165,23 @@ struct ProfileLaunchSettingsView: View {
                         Text(tr("Вимкнено")).tag("false")
                     }
                 }
+
+                    Section(tr("Керування профілем")) {
+                        HStack(spacing: 10) {
+                            Button(tr("Дублювати"), action: onDuplicate)
+                            Button(tr("Експортувати .mrpack"), action: onExport)
+                            Button(tr("Створити ярлик"), action: onCreateShortcut)
+                            Spacer()
+                            Button(tr("Видалити профіль"), role: .destructive, action: onDelete)
+                        }
+                    }
+                }
+                .formStyle(.grouped)
+                if !status.isEmpty { Text(status).font(.callout) }
             }
-            if !status.isEmpty { Text(status).font(.callout) }
-            HStack {
-                Spacer()
-                Button(tr("Скасувати")) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(tr("Зберегти")) { Task { await save() } }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!loaded || busy)
-            }
+            .frame(maxWidth: 760)
+            .padding(24)
         }
-        .padding(24)
-        .frame(width: 520)
         .task {
             defer { busy = false }
             do {
@@ -135,6 +195,8 @@ struct ProfileLaunchSettingsView: View {
                 gameVersion = values.game_version ?? ""
                 loader = values.loader ?? "vanilla"
                 loaderVersion = values.loader_version ?? ""
+                nameDraft = profileName
+                showPackContentDraft = showPackContent
                 await reloadGameVersions(false)
                 await reloadLoaderVersions()
                 loaded = true
@@ -181,6 +243,10 @@ struct ProfileLaunchSettingsView: View {
         busy = true
         defer { busy = false }
         do {
+            let trimmedName = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedName.isEmpty && trimmedName != profileName {
+                _ = try await core.call("rename_profile", ["id": profileID, "name": trimmedName], as: EmptyReply.self)
+            }
             let req = SaveRequest(
                 id: profileID,
                 memory: memory,
@@ -194,8 +260,8 @@ struct ProfileLaunchSettingsView: View {
                 loader_version: loaderVersion
             )
             _ = try await core.send(req, as: EmptyReply.self)
+            showPackContent = showPackContentDraft
             saved()
-            dismiss()
         } catch { status = error.localizedDescription }
     }
 }

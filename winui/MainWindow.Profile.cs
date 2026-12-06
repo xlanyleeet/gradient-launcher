@@ -19,12 +19,7 @@ public sealed partial class MainWindow
     private sealed record UpdateAllResult(int updated, int failed);
     private string? loadedTab;
     private ContentEntry[] loadedContent = [];
-
-    private async void ChangeContentFilter(object sender, RoutedEventArgs args)
-    {
-        loadedTab = null;
-        if (ready) await Run(LoadSelected, waitForCore: true);
-    }
+    private bool showPackContent;
 
     private void ChangeContentSearch(object sender, TextChangedEventArgs args)
     {
@@ -48,7 +43,6 @@ public sealed partial class MainWindow
         bool content = Equals(Details.SelectedItem, ContentTab);
         var panel = content ? ContentRows : WorldRows;
         AddModButton.IsEnabled = !profile.running && !profile.quarantined;
-        ShowPackContent.Visibility = profile.is_modpack ? Visibility.Visible : Visibility.Collapsed;
         string key = $"{profile.id}/{profile.running}/{profile.quarantined}/{content}";
         if (loadedTab == key && panel.Children.Count > 0) return;
 
@@ -60,7 +54,7 @@ public sealed partial class MainWindow
             {
                 var entries = await core.Call<ContentEntry[]>(new
                 {
-                    method = "content", id = profile.id, include_pack = profile.is_modpack && ShowPackContent.IsChecked == true
+                    method = "content", id = profile.id, include_pack = profile.is_modpack && showPackContent
                 });
                 if (SelectedProfile?.id != profile.id || !Equals(Details.SelectedItem, ContentTab)) return;
                 loadedContent = entries;
@@ -89,8 +83,7 @@ public sealed partial class MainWindow
     private void RenderContentRows(Profile profile)
     {
         ContentRows.Children.Clear();
-        ShowPackContent.Visibility = profile.is_modpack ? Visibility.Visible : Visibility.Collapsed;
-        var showPack = profile.is_modpack && ShowPackContent.IsChecked == true;
+        var showPack = profile.is_modpack && showPackContent;
         var query = ContentSearch.Text.Trim();
         var filterTag = (ContentKindFilter.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
         var hasUpdatable = loadedContent.Any(entry =>

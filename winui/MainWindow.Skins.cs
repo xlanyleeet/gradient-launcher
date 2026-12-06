@@ -18,10 +18,47 @@ public sealed partial class MainWindow
     private string? skinDraftPath;
     private string? activeSkinTextureB64;
     private string? activeCapeTextureB64;
+    private CancellationTokenSource? skinToastCts;
+
+    private void ShowSkinToast(string message, InfoBarSeverity severity = InfoBarSeverity.Success, bool autoDismiss = true)
+    {
+        skinToastCts?.Cancel();
+        skinToastCts?.Dispose();
+        skinToastCts = null;
+
+        if (string.IsNullOrEmpty(message))
+        {
+            SkinStatusToast.IsOpen = false;
+            return;
+        }
+
+        SkinStatusToast.Severity = severity;
+        SkinStatusToast.Message = message;
+        SkinStatusToast.IsOpen = true;
+
+        if (autoDismiss)
+        {
+            var cts = new CancellationTokenSource();
+            skinToastCts = cts;
+            _ = DismissSkinToastAsync(cts.Token);
+        }
+    }
+
+    private async Task DismissSkinToastAsync(CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(3000, token);
+            if (!closed && !token.IsCancellationRequested)
+                SkinStatusToast.IsOpen = false;
+        }
+        catch (OperationCanceledException) { }
+    }
 
     private async Task OpenSkinsPageAsync()
     {
         SettingsPage.Visibility = Visibility.Collapsed;
+        ProfileSettingsPage.Visibility = Visibility.Collapsed;
         DiscoverPage.Visibility = Visibility.Collapsed;
         ProjectPage.Visibility = Visibility.Collapsed;
         LibraryPage.Visibility = Visibility.Collapsed;
@@ -29,6 +66,7 @@ public sealed partial class MainWindow
         SkinsPage.Visibility = Visibility.Visible;
         BackButton.Visibility = Visibility.Visible;
         Navigation.SelectedItem = SkinNavigation;
+        AnimatePageEntrance(SkinsPage);
 
         await EnsureSkinWebViewAsync();
         await RefreshSkinsPageAsync();
@@ -65,7 +103,7 @@ public sealed partial class MainWindow
 
     private async Task RefreshSkinsPageAsync()
     {
-        SkinStatusText.Text = "";
+        ShowSkinToast("");
         SkinChooseButton.IsEnabled = SkinResetButton.IsEnabled = SkinModelPicker.IsEnabled = false;
         try
         {
@@ -84,7 +122,7 @@ public sealed partial class MainWindow
         }
         catch (Exception error)
         {
-            SkinStatusText.Text = error.Message;
+            ShowSkinToast(error.Message, InfoBarSeverity.Error, autoDismiss: false);
         }
         finally
         {
@@ -195,7 +233,13 @@ public sealed partial class MainWindow
     private Border BuildSkinCard(SkinEntry skin)
     {
         var title = !string.IsNullOrWhiteSpace(skin.name) ? skin.name : skin.texture_key[..Math.Min(8, skin.texture_key.Length)];
-        var preview = new Image { Height = 110, Stretch = Stretch.Uniform };
+        var preview = new Image
+        {
+            Width = 96,
+            Height = 110,
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
         if (!string.IsNullOrEmpty(skin.preview))
             _ = SetPngSource(preview, skin.preview);
 
@@ -213,6 +257,7 @@ public sealed partial class MainWindow
         {
             Content = body,
             HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
             IsEnabled = !skin.is_equipped,
             Padding = new Thickness(8)
@@ -276,7 +321,13 @@ public sealed partial class MainWindow
 
     private Border BuildCapeCard(CapeEntry cape)
     {
-        var preview = new Image { Height = 104, Stretch = Stretch.Uniform };
+        var preview = new Image
+        {
+            Width = 96,
+            Height = 104,
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
         if (!string.IsNullOrEmpty(cape.preview))
             _ = SetPngSource(preview, cape.preview);
         var body = new StackPanel { Spacing = 6 };
@@ -292,6 +343,7 @@ public sealed partial class MainWindow
         {
             Content = body,
             HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
             IsEnabled = !cape.is_equipped,
             Padding = new Thickness(8)
@@ -344,14 +396,14 @@ public sealed partial class MainWindow
             var draft = await core.Call<SkinPreview>(new { method = "preview_skin", path, variant });
             activeSkinTextureB64 = draft.texture ?? draft.preview;
             SkinApplyButton.Visibility = Visibility.Visible;
-            SkinStatusText.Text = Path.GetFileName(path);
+            ShowSkinToast(Path.GetFileName(path), InfoBarSeverity.Informational);
             await UpdateSkin3DAsync();
         }
         catch (Exception error)
         {
             skinDraftPath = null;
             SkinApplyButton.Visibility = Visibility.Collapsed;
-            SkinStatusText.Text = error.Message;
+            ShowSkinToast(error.Message, InfoBarSeverity.Error, autoDismiss: false);
         }
     }
 
@@ -375,7 +427,7 @@ public sealed partial class MainWindow
             SkinApplyButton.Visibility = Visibility.Collapsed;
             await RefreshSkinsPageAsync();
             await RefreshAccountAvatar();
-            SkinStatusText.Text = Tr("Скін Minecraft застосовано.");
+            ShowSkinToast(Tr("Скін Minecraft застосовано."));
         }, waitForCore: true);
     }
 
@@ -390,7 +442,7 @@ public sealed partial class MainWindow
             SkinApplyButton.Visibility = Visibility.Collapsed;
             await RefreshSkinsPageAsync();
             await RefreshAccountAvatar();
-            SkinStatusText.Text = Tr("Скін Minecraft скинуто.");
+            ShowSkinToast(Tr("Скін Minecraft скинуто."));
         }, waitForCore: true);
     }
 
@@ -401,14 +453,14 @@ public sealed partial class MainWindow
         SkinApplyButton.Visibility = Visibility.Collapsed;
         await RefreshSkinsPageAsync();
         await RefreshAccountAvatar();
-        SkinStatusText.Text = Tr("Скін Minecraft застосовано.");
+        ShowSkinToast(Tr("Скін Minecraft застосовано."));
     }, waitForCore: true);
 
     private async Task RemoveSkinAsync(SkinEntry skin) => await Run(async () =>
     {
         await core.Call<JsonElement>(new { method = "remove_skin", texture_key = skin.texture_key });
         await RefreshSkinsPageAsync();
-        SkinStatusText.Text = Tr("Скін видалено.");
+        ShowSkinToast(Tr("Скін видалено."));
     }, waitForCore: true);
 
     private async Task EquipCapeAsync(string? capeId) => await Run(async () =>
@@ -416,7 +468,7 @@ public sealed partial class MainWindow
         await core.Call<JsonElement>(new { method = "equip_cape", cape_id = capeId });
         await RefreshSkinsPageAsync();
         await RefreshAccountAvatar();
-        SkinStatusText.Text = Tr("Плащ оновлено.");
+        ShowSkinToast(Tr("Плащ оновлено."));
     }, waitForCore: true);
 
     private const string SkinViewerHtml = """
@@ -562,9 +614,9 @@ function loadTex(url, cb) {
 }
 
 window.setSkin = (skinUrl, slim, capeUrl) => {
-  loadTex(skinUrl, (t, modern) => { skinTex = t; skinMeshes = buildSkinMeshes(slim, modern); draw(); });
-  if (capeUrl) loadTex(capeUrl, (t) => { capeTex = t; draw(); });
-  else { capeTex = null; draw(); }
+  loadTex(skinUrl, (t, modern) => { skinTex = t; skinMeshes = buildSkinMeshes(slim, modern); draw(); requestAnimationFrame(draw); });
+  if (capeUrl) loadTex(capeUrl, (t) => { capeTex = t; draw(); requestAnimationFrame(draw); });
+  else { capeTex = null; draw(); requestAnimationFrame(draw); }
 };
 
 function drawMesh(m, tex) {

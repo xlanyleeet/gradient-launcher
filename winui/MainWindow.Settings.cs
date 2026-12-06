@@ -30,11 +30,26 @@ public sealed partial class MainWindow
     private sealed record AvailableUpdate(string version, string download_url);
     private UpdateManager? pendingUpdateManager;
     private Velopack.UpdateInfo? pendingVelopackUpdate;
+    private bool installingUpdate;
+    private string? currentDataDirectory;
 
     private static string PromptedUpdateFilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Gradient",
         "prompted-update.txt");
+
+    private void ShowUpdateBanner(string version)
+    {
+        UpdateNavigation.Content = Tr("Оновити до {0}", version);
+        ToolTipService.SetToolTip(UpdateNavigation, Tr("Оновити до {0}", version));
+        UpdateNavigation.Visibility = Visibility.Visible;
+        UpdateBanner.Severity = InfoBarSeverity.Informational;
+        UpdateBanner.Title = Tr("Доступно оновлення Gradient");
+        UpdateBanner.Message = Tr("Доступна версія {0}.", version);
+        UpdateBanner.IsClosable = true;
+        UpdateBannerButton.IsEnabled = true;
+        UpdateBanner.IsOpen = true;
+    }
 
     private async Task CheckUpdateOnStartupAsync()
     {
@@ -59,7 +74,7 @@ public sealed partial class MainWindow
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(PromptedUpdateFilePath)!);
                 await File.WriteAllTextAsync(PromptedUpdateFilePath, version);
-                await PromptAndInstallPendingUpdateAsync();
+                ShowUpdateBanner(version);
             }
         }
         catch { }
@@ -67,16 +82,29 @@ public sealed partial class MainWindow
 
     private async Task PromptAndInstallPendingUpdateAsync()
     {
-        if (pendingUpdateManager is not { } manager || pendingVelopackUpdate is not { } update || closed) return;
-        var version = update.TargetFullRelease.Version;
-        var dialog = Editor(
-            Tr("Доступно оновлення Gradient"),
-            Tr("Доступна версія {0}. Оновити лаунчер зараз?", version),
-            Tr("Оновити"));
-        dialog.CloseButtonText = Tr("Пізніше");
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (pendingUpdateManager is null || pendingVelopackUpdate is not { } update || closed) return;
+        if (!UpdateBanner.IsOpen)
+        {
+            ShowUpdateBanner(update.TargetFullRelease.Version.ToString());
+            return;
+        }
+        await InstallPendingUpdateAsync();
+    }
 
+    private async void InstallPendingUpdateClick(object sender, RoutedEventArgs e) =>
+        await InstallPendingUpdateAsync();
+
+    private async Task InstallPendingUpdateAsync()
+    {
+        if (installingUpdate || pendingUpdateManager is not { } manager || pendingVelopackUpdate is not { } update || closed) return;
+        var version = update.TargetFullRelease.Version;
+        installingUpdate = true;
         UpdateNavigation.IsEnabled = false;
+        UpdateBannerButton.IsEnabled = false;
+        UpdateBanner.IsClosable = false;
+        UpdateBanner.Severity = InfoBarSeverity.Informational;
+        UpdateBanner.Message = Tr("Завантажуємо {0}…", version);
+        UpdateBanner.IsOpen = true;
         await Run(async () =>
         {
             try
@@ -89,8 +117,13 @@ public sealed partial class MainWindow
             }
             catch (Exception error)
             {
+                installingUpdate = false;
                 Status.Text = error.Message;
                 UpdateNavigation.IsEnabled = true;
+                UpdateBannerButton.IsEnabled = true;
+                UpdateBanner.IsClosable = true;
+                UpdateBanner.Severity = InfoBarSeverity.Error;
+                UpdateBanner.Message = error.Message;
             }
         }, waitForCore: true);
     }
@@ -139,15 +172,11 @@ public sealed partial class MainWindow
             SetSettingsStatus(UpdateStatus, Tr("Встановлено {0}. Новішого релізу немає.", manager.CurrentVersion));
             return;
         }
-        var version = update.TargetFullRelease.Version;
+        pendingUpdateManager = manager;
+        pendingVelopackUpdate = update;
+        var version = update.TargetFullRelease.Version.ToString();
         SetSettingsStatus(UpdateStatus, Tr("Доступна версія {0}.", version));
-        var dialog = Editor(Tr("Оновлення Gradient"), Tr("Завантажити версію {0} й перезапустити лаунчер?", version), Tr("Оновити й перезапустити"));
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-        await core.Call<JsonElement>(new { method = "prepare_launcher_update" });
-        SetSettingsStatus(UpdateStatus, Tr("Завантажуємо {0}…", version));
-        await manager.DownloadUpdatesAsync(update);
-        await core.StopForUpdateAsync();
-        manager.ApplyUpdatesAndRestart(update.TargetFullRelease);
+        ShowUpdateBanner(version);
     }
 
     private void RegisterProjectLinks(object sender, RoutedEventArgs e)
@@ -237,85 +266,150 @@ public sealed partial class MainWindow
         catch (Exception error) { SetSettingsStatus(JavaStatus, error.Message); }
     }, waitForCore: true);
 
-    private async void EditProfileLaunchSettings(object sender, RoutedEventArgs e) => await Run(async () =>
+    private bool loadingProfileSettings;
+
+    private async void OpenProfileSettings(object sender, RoutedEventArgs e) => await Run(async () =>
     {
         if (SelectedProfile is not { running: false } profile) return;
-        var values = await core.Call<ProfileLaunchSettings>(new { method = "profile_launch_settings", id = profile.id });
-        var gameVersions = await core.Call<string[]>(new { method = "game_versions", include_snapshots = false });
-        var versionItems = gameVersions.ToList();
-        if (!string.IsNullOrEmpty(values.game_version) && !versionItems.Contains(values.game_version))
-            versionItems.Insert(0, values.game_version);
-        var gamePicker = new ComboBox { Header = "Minecraft", ItemsSource = versionItems, SelectedItem = values.game_version ?? versionItems.FirstOrDefault(), MinWidth = 220 };
-        var loaders = new[] { "vanilla", "fabric", "forge", "neoforge", "quilt" };
-        var loaderPicker = new ComboBox { Header = Tr("Завантажувач"), ItemsSource = loaders, SelectedItem = values.loader ?? "vanilla", MinWidth = 220 };
-        var loaderVersionPicker = new ComboBox { Header = Tr("Версія завантажувача"), MinWidth = 220 };
-        async Task RefreshLoaderVersions(string? preferred)
+        loadingProfileSettings = true;
+        try
         {
-            var selectedLoader = loaderPicker.SelectedItem as string ?? "vanilla";
-            var selectedGame = gamePicker.SelectedItem as string ?? "";
-            if (selectedLoader == "vanilla" || string.IsNullOrEmpty(selectedGame))
-            {
-                loaderVersionPicker.ItemsSource = new[] { Tr("Автоматично") };
-                loaderVersionPicker.SelectedIndex = 0;
-                loaderVersionPicker.IsEnabled = false;
-                return;
-            }
-            loaderVersionPicker.IsEnabled = true;
-            var list = await core.Call<string[]>(new { method = "loader_versions", loader = selectedLoader, game_version = selectedGame });
-            var items = new List<string> { Tr("Автоматично") };
-            items.AddRange(list);
-            loaderVersionPicker.ItemsSource = items;
-            loaderVersionPicker.SelectedItem = !string.IsNullOrEmpty(preferred) && items.Contains(preferred) ? preferred : items[0];
-        }
-        await RefreshLoaderVersions(values.loader_version);
-        gamePicker.SelectionChanged += async (_, _) => { try { await RefreshLoaderVersions(null); } catch { } };
-        loaderPicker.SelectionChanged += async (_, _) => { try { await RefreshLoaderVersions(null); } catch { } };
+            var values = await core.Call<ProfileLaunchSettings>(new { method = "profile_launch_settings", id = profile.id });
+            var gameVersions = await core.Call<string[]>(new { method = "game_versions", include_snapshots = false });
+            var versionItems = gameVersions.ToList();
+            if (!string.IsNullOrEmpty(values.game_version) && !versionItems.Contains(values.game_version))
+                versionItems.Insert(0, values.game_version);
 
-        var memory = new TextBox { Header = Tr("Пам’ять (МіБ)"), Text = values.memory ?? "", PlaceholderText = Tr("З налаштувань лаунчера") };
-        var java = new TextBox { Header = Tr("Шлях до Java"), Text = values.java ?? "", PlaceholderText = Tr("Автоматично") };
-        var arguments = new TextBox { Header = Tr("Аргументи JVM"), Text = values.arguments ?? "", PlaceholderText = Tr("З налаштувань лаунчера") };
-        var widthBox = new TextBox { Header = Tr("Ширина"), Text = values.width ?? "", PlaceholderText = Tr("За замовчуванням"), Width = 140 };
-        var heightBox = new TextBox { Header = Tr("Висота"), Text = values.height ?? "", PlaceholderText = Tr("За замовчуванням"), Width = 140 };
-        var resRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        resRow.Children.Add(widthBox);
-        resRow.Children.Add(heightBox);
-        var fullscreenOptions = new[] { Tr("З налаштувань лаунчера"), Tr("Увімкнено"), Tr("Вимкнено") };
-        var fullscreenPicker = new ComboBox
+            ProfileSettingsName.Text = profile.name;
+            ProfileSettingsIcon.Source = profile.IconSource;
+            ProfileSettingsUpdateModpackButton.Visibility = profile.is_modpack ? Visibility.Visible : Visibility.Collapsed;
+            ProfileSettingsUpdateModpackButton.IsEnabled = profile is { is_modpack: true, running: false, quarantined: false };
+            ProfileSettingsShowPackContent.Visibility = profile.is_modpack ? Visibility.Visible : Visibility.Collapsed;
+            ProfileSettingsShowPackContent.IsChecked = showPackContent;
+
+            ProfileSettingsGameVersion.ItemsSource = versionItems;
+            ProfileSettingsGameVersion.SelectedItem = values.game_version ?? versionItems.FirstOrDefault();
+
+            var loaders = new[] { "vanilla", "fabric", "forge", "neoforge", "quilt" };
+            ProfileSettingsLoader.ItemsSource = loaders;
+            ProfileSettingsLoader.SelectedItem = values.loader ?? "vanilla";
+
+            await RefreshProfileSettingsLoaderVersionsAsync(values.loader_version);
+
+            ProfileSettingsMemory.Text = values.memory ?? "";
+            ProfileSettingsJava.Text = values.java ?? "";
+            ProfileSettingsArguments.Text = values.arguments ?? "";
+            ProfileSettingsWidth.Text = values.width ?? "";
+            ProfileSettingsHeight.Text = values.height ?? "";
+            ProfileSettingsFullscreen.ItemsSource = new[] { Tr("З налаштувань лаунчера"), Tr("Увімкнено"), Tr("Вимкнено") };
+            ProfileSettingsFullscreen.SelectedIndex = values.fullscreen switch { "true" => 1, "false" => 2, _ => 0 };
+
+            LibraryPage.Visibility = Visibility.Collapsed;
+            LibraryHome.Visibility = Visibility.Collapsed;
+            DiscoverPage.Visibility = Visibility.Collapsed;
+            ProjectPage.Visibility = Visibility.Collapsed;
+            SettingsPage.Visibility = Visibility.Collapsed;
+            SkinsPage.Visibility = Visibility.Collapsed;
+            ProfileSettingsPage.Visibility = Visibility.Visible;
+            BackButton.Visibility = Visibility.Visible;
+            ProfileSettingsPage.ChangeView(null, 0, null, true);
+            AnimatePageEntrance(ProfileSettingsPage);
+        }
+        finally
         {
-            Header = Tr("Повноекранний режим"),
-            ItemsSource = fullscreenOptions,
-            SelectedIndex = values.fullscreen switch { "true" => 1, "false" => 2, _ => 0 },
-            MinWidth = 220,
-        };
-        var form = new StackPanel { Spacing = 10 };
-        form.Children.Add(gamePicker);
-        form.Children.Add(loaderPicker);
-        form.Children.Add(loaderVersionPicker);
-        form.Children.Add(memory);
-        form.Children.Add(java);
-        form.Children.Add(arguments);
-        form.Children.Add(resRow);
-        form.Children.Add(fullscreenPicker);
-        if (await Editor(Tr("Налаштування профілю"), new ScrollViewer { Content = form, MaxHeight = 460 }, Tr("Зберегти")).ShowAsync() == ContentDialogResult.Primary)
+            loadingProfileSettings = false;
+        }
+    }, waitForCore: true);
+
+    private async Task RefreshProfileSettingsLoaderVersionsAsync(string? preferred)
+    {
+        var selectedLoader = ProfileSettingsLoader.SelectedItem as string ?? "vanilla";
+        var selectedGame = ProfileSettingsGameVersion.SelectedItem as string ?? "";
+        if (selectedLoader == "vanilla" || string.IsNullOrEmpty(selectedGame))
         {
-            var chosenLoaderVersion = loaderVersionPicker.SelectedIndex <= 0 ? "" : (loaderVersionPicker.SelectedItem as string ?? "");
-            var chosenFullscreen = fullscreenPicker.SelectedIndex switch { 1 => "true", 2 => "false", _ => "" };
+            ProfileSettingsLoaderVersion.ItemsSource = new[] { Tr("Автоматично") };
+            ProfileSettingsLoaderVersion.SelectedIndex = 0;
+            ProfileSettingsLoaderVersion.IsEnabled = false;
+            return;
+        }
+        ProfileSettingsLoaderVersion.IsEnabled = true;
+        var list = await core.Call<string[]>(new { method = "loader_versions", loader = selectedLoader, game_version = selectedGame });
+        var items = new List<string> { Tr("Автоматично") };
+        items.AddRange(list);
+        ProfileSettingsLoaderVersion.ItemsSource = items;
+        ProfileSettingsLoaderVersion.SelectedItem = !string.IsNullOrEmpty(preferred) && items.Contains(preferred) ? preferred : items[0];
+    }
+
+    private async void ProfileSettingsVersionOrLoaderChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (loadingProfileSettings || ProfileSettingsPage.Visibility != Visibility.Visible) return;
+        try { await RefreshProfileSettingsLoaderVersionsAsync(null); }
+        catch { }
+    }
+
+    private async void ChangeProfileIconFromSettings(object sender, RoutedEventArgs e) => await Run(async () =>
+    {
+        if (SelectedProfile is not { } profile) return;
+        var picker = new FileOpenPicker();
+        foreach (var extension in new[] { ".png", ".jpg", ".jpeg", ".webp" })
+            picker.FileTypeFilter.Add(extension);
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+        var file = await picker.PickSingleFileAsync();
+        if (file is null) return;
+        await ApplyProfileChange(new { method = "profile_icon", id = profile.id, path = file.Path });
+        ProfileSettingsIcon.Source = SelectedProfile?.IconSource;
+    });
+
+    private void CloseProfileSettings(object sender, RoutedEventArgs e)
+    {
+        ProfileSettingsPage.Visibility = Visibility.Collapsed;
+        LibraryPage.Visibility = Visibility.Visible;
+        AnimatePageEntrance(LibraryPage);
+    }
+
+    private async void SaveProfileSettings(object sender, RoutedEventArgs e) => await Run(async () =>
+    {
+        if (SelectedProfile is not { running: false } profile) return;
+        SaveProfileSettingsButton.IsEnabled = false;
+        try
+        {
+            var newName = ProfileSettingsName.Text.Trim();
+            if (!string.IsNullOrEmpty(newName) && !string.Equals(newName, profile.name, StringComparison.Ordinal))
+                await core.Call<JsonElement>(new { method = "rename_profile", id = profile.id, name = newName });
+
+            if (profile.is_modpack)
+                showPackContent = ProfileSettingsShowPackContent.IsChecked == true;
+
+            var chosenLoaderVersion = ProfileSettingsLoaderVersion.SelectedIndex <= 0
+                ? ""
+                : (ProfileSettingsLoaderVersion.SelectedItem as string ?? "");
+            var chosenFullscreen = ProfileSettingsFullscreen.SelectedIndex switch { 1 => "true", 2 => "false", _ => "" };
+
             await ApplyProfileChange(new
             {
                 method = "save_profile_launch_settings",
                 id = profile.id,
-                memory = memory.Text,
-                java = java.Text,
-                arguments = arguments.Text,
-                width = widthBox.Text,
-                height = heightBox.Text,
+                memory = ProfileSettingsMemory.Text,
+                java = ProfileSettingsJava.Text,
+                arguments = ProfileSettingsArguments.Text,
+                width = ProfileSettingsWidth.Text,
+                height = ProfileSettingsHeight.Text,
                 fullscreen = chosenFullscreen,
-                game_version = gamePicker.SelectedItem as string ?? values.game_version ?? "",
-                loader = loaderPicker.SelectedItem as string ?? values.loader ?? "vanilla",
+                game_version = ProfileSettingsGameVersion.SelectedItem as string ?? "",
+                loader = ProfileSettingsLoader.SelectedItem as string ?? "vanilla",
                 loader_version = chosenLoaderVersion
-            }, Tr("Налаштування профілю збережено."));
+            });
+
+            ProfileSettingsPage.Visibility = Visibility.Collapsed;
+            LibraryPage.Visibility = Visibility.Visible;
+            AnimatePageEntrance(LibraryPage);
+            ShowAppToast(Tr("Налаштування профілю збережено."));
         }
-    });
+        finally
+        {
+            SaveProfileSettingsButton.IsEnabled = true;
+        }
+    }, waitForCore: true);
 
     private Task OpenSettings() => Run(async () =>
     {
@@ -343,16 +437,72 @@ public sealed partial class MainWindow
         SetSettingsStatus(DiscordStatus, discordPresence.HasValue ? "" : Tr("Для Discord Rich Presence потрібне оновлення ядра."));
         SaveSettingsButton.IsEnabled = true;
         SetSettingsStatus(SettingsStatus, "");
+        SetSettingsStatus(StorageStatus, "");
+        var asmVer = typeof(MainWindow).Assembly.GetName().Version;
+        var versionStr = asmVer is not null ? $"{asmVer.Major}.{asmVer.Minor}.{asmVer.Build}" : "—";
+        AboutVersionText.Text = Tr("Версія {0}", versionStr);
+        try
+        {
+            var loc = await PreferenceCall<PreferenceLocations>(new { action = "locations" });
+            currentDataDirectory = loc.data;
+            UpdateStorageDisplay(loc.data);
+        }
+        catch { }
         LibraryPage.Visibility = Visibility.Collapsed;
         LibraryHome.Visibility = Visibility.Collapsed;
         ProjectPage.Visibility = Visibility.Collapsed;
         BackButton.Visibility = Visibility.Visible;
         DiscoverPage.Visibility = Visibility.Collapsed;
         SkinsPage.Visibility = Visibility.Collapsed;
+        ProfileSettingsPage.Visibility = Visibility.Collapsed;
         SettingsPage.Visibility = Visibility.Visible;
         Navigation.SelectedItem = SettingsNavigation;
         SettingsPage.ChangeView(null, 0, null, true);
+        AnimatePageEntrance(SettingsPage);
     }, waitForCore: true);
+
+    private void UpdateStorageDisplay(string path)
+    {
+        StorageFolderPath.Text = path;
+        try
+        {
+            var root = Path.GetPathRoot(path);
+            if (!string.IsNullOrEmpty(root))
+            {
+                var drive = new DriveInfo(root);
+                var driveName = root.TrimEnd('\\');
+                var freeGb = drive.AvailableFreeSpace / (double)(1UL << 30);
+                StorageDriveInfo.Text = Tr("({0}) Вільно {1} ГБ", driveName, freeGb.ToString("0.0"));
+                return;
+            }
+        }
+        catch { }
+        StorageDriveInfo.Text = "";
+    }
+
+    private void OpenDataFolderFromSettings(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrEmpty(currentDataDirectory))
+            OpenLocation(currentDataDirectory);
+    }
+
+    private async void ChangeDataFolderFromSettings(object sender, RoutedEventArgs e) => await Run(async () =>
+    {
+        var picker = new FolderPicker();
+        picker.FileTypeFilter.Add("*");
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+        var folder = await picker.PickSingleFolderAsync();
+        if (folder is not null && await PreferenceCall<bool>(new { action = "move_directory", path = folder.Path }))
+        {
+            currentDataDirectory = folder.Path;
+            UpdateStorageDisplay(folder.Path);
+            var msg = Tr("Нова папка застосовується після перезапуску Gradient.");
+            SetSettingsStatus(StorageStatus, msg);
+            ShowAppToast(msg);
+        }
+    }, waitForCore: true);
+
+    private async void OpenWhatsNewFromSettings(object sender, RoutedEventArgs e) => await ShowWhatsNew();
 
     private async void ChangeDiscordPresence(object sender, RoutedEventArgs e)
     {

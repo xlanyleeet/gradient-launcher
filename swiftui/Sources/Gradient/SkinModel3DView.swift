@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import SceneKit
 import SwiftUI
 
@@ -47,7 +48,10 @@ struct SkinModel3DView: NSViewRepresentable {
         view.antialiasingMode = .multisampling4X
 
         context.coordinator.characterNode = characterNode
-        rebuildModel(in: context.coordinator)
+        context.coordinator.lastSkinData = skinTextureData
+        context.coordinator.lastCapeData = capeTextureData
+        context.coordinator.lastSlim = isSlim
+        rebuildModel(in: context.coordinator, on: view)
         return view
     }
 
@@ -59,17 +63,32 @@ struct SkinModel3DView: NSViewRepresentable {
             coord.lastSkinData = skinTextureData
             coord.lastCapeData = capeTextureData
             coord.lastSlim = isSlim
-            rebuildModel(in: coord)
+            rebuildModel(in: coord, on: nsView)
         }
     }
 
-    private func rebuildModel(in coordinator: Coordinator) {
+    private static func decodeCGImage(_ data: Data) -> CGImage? {
+        if let source = CGImageSourceCreateWithData(data as CFData, nil),
+           let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+            return image
+        }
+        return NSImage(data: data)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }
+
+    private func rebuildModel(in coordinator: Coordinator, on view: SCNView) {
         guard let root = coordinator.characterNode else { return }
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        defer {
+            SCNTransaction.commit()
+            SCNTransaction.flush()
+            view.needsDisplay = true
+            view.setNeedsDisplay(view.bounds)
+        }
         root.childNodes.forEach { $0.removeFromParentNode() }
 
         guard let skinTextureData,
-              let image = NSImage(data: skinTextureData),
-              let cgSkin = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+              let cgSkin = Self.decodeCGImage(skinTextureData) else {
             return
         }
 
@@ -203,8 +222,7 @@ struct SkinModel3DView: NSViewRepresentable {
 
         // Cape (10x16x1)
         if let capeTextureData,
-           let capeImage = NSImage(data: capeTextureData),
-           let cgCape = capeImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+           let cgCape = Self.decodeCGImage(capeTextureData) {
             let capeNode = makePart(
                 atlas: cgCape,
                 size: (10, 16, 1),

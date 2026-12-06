@@ -191,7 +191,24 @@ struct LaunchSettingsView: View {
     }
 
     private var updateSettings: some View {
-        Form {
+        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
+        return Form {
+            Section(tr("Про програму")) {
+                HStack(spacing: 12) {
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable()
+                        .frame(width: 36, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Gradient Launcher").fontWeight(.semibold)
+                        Text(tr("Версія {0}", appVersion)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if let repoURL = URL(string: "https://github.com/xlanyleeet/gradient-launcher") {
+                        Link(tr("Репозиторій GitHub"), destination: repoURL)
+                    }
+                }
+            }
             Section(tr("Оновлення Gradient")) {
                 Button(tr("Перевірити оновлення")) { Task { await checkForUpdate() } }
                     .disabled(checkingUpdate)

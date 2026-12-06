@@ -315,6 +315,7 @@ private struct LauncherView: View {
     @State private var modVersion: ModVersionView.Target?
     @State private var diagnosticsJob: Job?
     @State private var skinSettings = false
+    @State private var profileSettings = false
     @State private var search = ""
     @State private var showLogin = false
     @State private var nickname = ""
@@ -340,7 +341,9 @@ private struct LauncherView: View {
     @State private var logAutoScroll = true
     @AppStorage("updates.promptedVersion") private var promptedUpdateVersion = ""
     @State private var availableUpdate: AvailableUpdateInfo?
-    @State private var showUpdateAlert = false
+    @State private var showUpdateBanner = false
+    @State private var appToast = ""
+    @State private var appToastDismissTask: Task<Void, Never>?
 
     private var profile: Profile? { profiles.first { $0.id == selectedID } }
     private var filteredProfiles: [Profile] {
@@ -353,10 +356,17 @@ private struct LauncherView: View {
     }
 
     private var navigation: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: .constant(.all)) {
             sidebar
+                .toolbar(removing: .sidebarToggle)
         } detail: {
             detailView
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    updateBannerView
+                }
+                .overlay(alignment: .bottom) {
+                    appToastView
+                }
         }
         .toolbar(removing: .sidebarToggle)
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
@@ -481,7 +491,18 @@ private struct LauncherView: View {
             get: { profileToRemove != nil },
             set: { if !$0 { profileToRemove = nil } }
         ), presenting: profileToRemove) { entry in
-            Button(tr("Видалити"), role: .destructive) { mutate("remove_profile", ["id": entry.id]) }
+            Button(tr("Видалити"), role: .destructive) {
+                Task {
+                    await perform {
+                        _ = try await core.call("remove_profile", ["id": entry.id], as: EmptyReply.self)
+                        loadedTab = nil
+                        returnToLibrary()
+                        selectedID = nil
+                        try await refresh()
+                        showAppToast(tr("Профіль «{0}» видалено.", entry.name))
+                    }
+                }
+            }
             Button(tr("Скасувати"), role: .cancel) {}
         } message: { entry in
             Text(tr("«{0}» і його локальні файли буде видалено.", String(describing: entry.name)))
@@ -509,12 +530,6 @@ private struct LauncherView: View {
             }
             Button(tr("Скасувати"), role: .cancel) {}
         } message: { Text($0.lastPathComponent) }
-        .alert(tr("Доступно оновлення Gradient"), isPresented: $showUpdateAlert, presenting: availableUpdate) { update in
-            Button(tr("Оновити")) { triggerAppUpdate(update) }
-            Button(tr("Пізніше"), role: .cancel) {}
-        } message: { update in
-            Text(tr("Доступна версія {0}. Оновити лаунчер зараз?", update.version))
-        }
     }
 
     private var accountPresentation: some View {
@@ -541,13 +556,7 @@ private struct LauncherView: View {
     private var launcherSheets: some View {
         accountPresentation
         .sheet(item: $librarySheet) { sheet in
-            if sheet == .launch, let editedProfile {
-                ProfileLaunchSettingsView(core: core, profileID: editedProfile.id) {
-                    status = tr("Налаштування профілю збережено.")
-                    loadedTab = nil
-                    Task { await perform { try await refresh() } }
-                }
-            } else if sheet == .groups, let editedProfile {
+            if sheet == .groups, let editedProfile {
                 ProfileGroupsView(core: core, profileID: editedProfile.id)
             } else {
                 libraryEditor(sheet)
@@ -714,11 +723,13 @@ private struct LauncherView: View {
                               action: returnToLibrary)
                 sidebarAction(tr("Каталог"), icon: "safari", selected: showDiscover) {
                     skinSettings = false
+                    profileSettings = false
                     showDiscover = true
                 }
                 if nativePreferences?.show_skin_selector_in_sidebar != false {
                     sidebarAction(tr("Скін Minecraft"), icon: "person.crop.square", selected: skinSettings) {
                         showDiscover = false
+                        profileSettings = false
                         skinSettings = true
                     }
                 }
@@ -783,7 +794,6 @@ private struct LauncherView: View {
                     .buttonStyle(.plain)
                     .help(tr("Оновити до {0}", update.version))
                 }
-                Divider()
                 accountMenu
             }
         }
@@ -813,32 +823,162 @@ private struct LauncherView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    @ViewBuilder private var detailView: some View {
-        if showDiscover {
-            DiscoverView(
-                core: core,
-                profileID: selectedID,
-                profiles: profiles.map {
-                    DiscoverProfile(id: $0.id, name: $0.name, running: $0.running, quarantined: $0.quarantined)
-                },
-                incomingLink: $catalogLink,
-                back: returnToLibrary,
-                installed: { loadedTab = nil }
-            )
-        } else if skinSettings {
-            SkinSettingsView(
-                core: core,
-                playerName: accounts.first(where: \.selected)?.name ?? "",
-                back: returnToLibrary,
-                onSkinChanged: {
-                    if let updated = try? await core.call("accounts", as: [Account].self) { accounts = updated }
-                }
-            )
-        } else if showLibraryHome {
-            libraryHome
-        } else {
-            profileDetails
+    @MainActor private func showAppToast(_ message: String) {
+        appToastDismissTask?.cancel()
+        appToastDismissTask = nil
+        withAnimation(.easeInOut(duration: 0.2)) {
+            appToast = message
         }
+        guard !message.isEmpty else { return }
+        appToastDismissTask = Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                appToast = ""
+            }
+        }
+    }
+
+    @ViewBuilder private var appToastView: some View {
+        if !appToast.isEmpty {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                Text(appToast)
+                    .font(.callout.weight(.medium))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(Color.primary.opacity(0.12))
+            )
+            .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
+            .padding(.bottom, 16)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    @ViewBuilder private var updateBannerView: some View {
+        if showUpdateBanner, let update = availableUpdate {
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tr("Доступно оновлення Gradient"))
+                        .font(.callout.weight(.semibold))
+                    Text(tr("Доступна версія {0}.", update.version))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Button(tr("Оновити")) {
+                    triggerAppUpdate(update)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                Button {
+                    showUpdateBanner = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(tr("Пізніше"))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(.separator.opacity(0.5))
+            )
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 4)
+        }
+    }
+
+    private var detailRouteKey: String {
+        if showDiscover { return "discover" }
+        if skinSettings { return "skins" }
+        if profileSettings { return "profileSettings-\(selectedID ?? "")" }
+        if showLibraryHome { return "library" }
+        return "profile-\(selectedID ?? "")"
+    }
+
+    @ViewBuilder private var detailView: some View {
+        ZStack {
+            if showDiscover {
+                DiscoverView(
+                    core: core,
+                    profileID: selectedID,
+                    profiles: profiles.map {
+                        DiscoverProfile(id: $0.id, name: $0.name, running: $0.running, quarantined: $0.quarantined)
+                    },
+                    incomingLink: $catalogLink,
+                    back: returnToLibrary,
+                    installed: { loadedTab = nil }
+                )
+                .transition(.opacity.combined(with: .offset(y: 8)))
+            } else if skinSettings {
+                SkinSettingsView(
+                    core: core,
+                    playerName: accounts.first(where: \.selected)?.name ?? "",
+                    back: returnToLibrary,
+                    onSkinChanged: {
+                        if let updated = try? await core.call("accounts", as: [Account].self) { accounts = updated }
+                    }
+                )
+                .transition(.opacity.combined(with: .offset(y: 8)))
+            } else if profileSettings, let profile {
+                ProfileLaunchSettingsView(
+                    core: core,
+                    profileID: profile.id,
+                    profileName: profile.name,
+                    profileIconPath: profile.icon,
+                    isModpack: profile.is_modpack == true,
+                    showPackContent: $showPackContent,
+                    back: { profileSettings = false },
+                    onChangeIcon: { changeProfileIcon(profile) },
+                    onOpenGroups: {
+                        editedProfile = profile
+                        librarySheet = .groups
+                    },
+                    onUpdateModpack: { openModpackUpdater(profile) },
+                    onDuplicate: {
+                        mutate("duplicate_profile", ["id": profile.id], message: tr("Дублювання додано до черги."))
+                    },
+                    onExport: { transfer = .export(profile.id) },
+                    onCreateShortcut: { createProfileShortcut(profile) },
+                    onDelete: { profileToRemove = profile },
+                    saved: {
+                        profileSettings = false
+                        loadedTab = nil
+                        Task {
+                            await perform {
+                                try await refresh()
+                                showAppToast(tr("Налаштування профілю збережено."))
+                            }
+                        }
+                    }
+                )
+                .transition(.opacity.combined(with: .offset(y: 8)))
+            } else if showLibraryHome {
+                libraryHome
+                    .transition(.opacity.combined(with: .offset(y: 8)))
+            } else {
+                profileDetails
+                    .id(detailRouteKey)
+                    .transition(.opacity.combined(with: .offset(y: 8)))
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: detailRouteKey)
     }
 
     @ViewBuilder private var statusDetails: some View {
@@ -890,15 +1030,22 @@ private struct LauncherView: View {
                 hero
                 VStack(alignment: .leading, spacing: 14) {
                     Divider()
-                    Text(profile.map { entry in
-                        let base = tr("Minecraft {0}   ·   {1}   ·   Останній запуск  {2}", String(describing: entry.version), String(describing: entry.loader), String(describing: entry.last_played ?? "—"))
-                        if entry.running, let used = processMemory?.used_mib, let max = processMemory?.max_mib {
-                            return "\(base)   ·   RAM: \(used) / \(max) МіБ"
+                    if let entry = profile {
+                        HStack(alignment: .top, spacing: 20) {
+                            profileStatColumn(label: "MINECRAFT", value: entry.version)
+                            profileStatColumn(label: tr("ЗАВАНТАЖУВАЧ"), value: formattedLoader(entry.loader))
+                            profileStatColumn(label: tr("ЧАС ГРИ"), value: formattedPlaytime(entry.play_seconds))
+                            profileStatColumn(label: tr("ОСТАННІЙ ЗАПУСК"), value: entry.last_played ?? "—")
+                            if entry.running, let used = processMemory?.used_mib, let max = processMemory?.max_mib {
+                                profileStatColumn(label: tr("ОЗП"), value: "\(used) / \(max) МіБ")
+                            }
+                            Spacer(minLength: 0)
                         }
-                        return base
-                    } ?? tr("Виберіть профіль або імпортуйте модпак."))
-                    .font(.callout)
-                    Divider()
+                        .padding(.vertical, 2)
+                    } else {
+                        Text(tr("Виберіть профіль або імпортуйте модпак."))
+                            .font(.callout)
+                    }
                     statusDetails
                     Picker(tr("Деталі"), selection: $tab) {
                         ForEach(visibleProfileTabs, id: \.self) { item in
@@ -908,6 +1055,7 @@ private struct LauncherView: View {
                     .labelsHidden()
                     .pickerStyle(.segmented)
                     tabContent
+                        .animation(.easeOut(duration: 0.15), value: tab)
                 }
                 .padding(.horizontal, 30)
                 .padding(.bottom, 30)
@@ -956,6 +1104,7 @@ private struct LauncherView: View {
     private func returnToLibrary() {
         showDiscover = false
         skinSettings = false
+        profileSettings = false
         showLibraryHome = true
     }
 
@@ -964,6 +1113,7 @@ private struct LauncherView: View {
         selectedID = entry.id
         showDiscover = false
         skinSettings = false
+        profileSettings = false
         showLibraryHome = false
     }
 
@@ -971,26 +1121,51 @@ private struct LauncherView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if nativePreferences?.show_jump_in != false && !quickEntries.isEmpty {
-                    DisclosureGroup(tr("Швидкий перехід"), isExpanded: $quickExpanded) {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 185))], spacing: 10) {
-                            ForEach(quickEntries, id: \.self) { entry in
-                                Button {
-                                    let key = entry.server ? "server" : "world"
-                                    mutate(entry.server ? "join_server" : "open_world", ["id": entry.profile, key: entry.id])
-                                } label: {
-                                    VStack(alignment: .leading) {
-                                        Label(entry.name, systemImage: entry.server ? "network" : "globe").lineLimit(1)
-                                        Text(profiles.first { $0.id == entry.profile }?.name ?? "").font(.caption)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(tr("Швидкий перехід")).font(.title3.bold())
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(quickEntries, id: \.self) { entry in
+                                    let profileName = profiles.first { $0.id == entry.profile }?.name ?? ""
+                                    let kindLabel = entry.server ? tr("Сервер") : tr("Світ")
+                                    let subtitle = profileName.isEmpty ? kindLabel : "\(profileName) · \(kindLabel)"
+                                    Button {
+                                        let key = entry.server ? "server" : "world"
+                                        mutate(entry.server ? "join_server" : "open_world", ["id": entry.profile, key: entry.id])
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            Image(systemName: entry.server ? "network" : "globe.americas.fill")
+                                                .font(.system(size: 16))
+                                                .frame(width: 36, height: 36)
+                                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(entry.name)
+                                                    .fontWeight(.semibold)
+                                                    .lineLimit(1)
+                                                Text(subtitle)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                            }
+                                            Spacer(minLength: 4)
+                                            Image(systemName: "play.fill")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .frame(width: 248, alignment: .leading)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 10)
+                                        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10)
+                                                .stroke(.separator.opacity(0.5))
+                                        )
                                     }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(12)
-                                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                                    .buttonStyle(.plain)
+                                    .disabled(busy)
                                 }
-                                .buttonStyle(.plain)
-                                .disabled(busy)
                             }
                         }
-                        .padding(.top, 8)
                     }
                 }
                 HStack {
@@ -1010,6 +1185,30 @@ private struct LauncherView: View {
                             libraryCard(entry)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(entry.running ? tr("Зупинити") : tr("Грати"),
+                                   systemImage: entry.running ? "stop.fill" : "play.fill") {
+                                mutate(entry.running ? "stop" : "play", ["id": entry.id])
+                            }
+                            .disabled(busy || entry.quarantined)
+                            Button(tr("Відкрити папку профілю"), systemImage: "folder") {
+                                Task {
+                                    await perform {
+                                        let folder = try await core.call("profile_folder", ["id": entry.id], as: String.self)
+                                        NSWorkspace.shared.open(URL(fileURLWithPath: folder))
+                                    }
+                                }
+                            }
+                            Button(tr("Дублювати"), systemImage: "doc.on.doc") {
+                                mutate("duplicate_profile", ["id": entry.id], message: tr("Дублювання додано до черги."))
+                            }
+                            .disabled(busy || entry.running)
+                            Divider()
+                            Button(tr("Видалити профіль"), systemImage: "trash", role: .destructive) {
+                                profileToRemove = entry
+                            }
+                            .disabled(busy || entry.running)
+                        }
                     }
                 }
             }
@@ -1019,7 +1218,14 @@ private struct LauncherView: View {
             ToolbarItem(placement: .automatic) { EmptyView() }
         }
         .task {
-            do { quickEntries = try await core.call("quick_play", as: [QuickEntry].self) }
+            do {
+                let loaded = try await core.call("quick_play", as: [QuickEntry].self)
+                var seen = Set<String>()
+                quickEntries = loaded.filter { entry in
+                    let key = "\(entry.profile)|\(entry.server)|\(entry.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+                    return seen.insert(key).inserted
+                }
+            }
             catch { status = error.localizedDescription }
         }
     }
@@ -1223,10 +1429,6 @@ private struct LauncherView: View {
                         }
                         .fixedSize()
                         .disabled(busy || profile.running || profile.quarantined)
-                    }
-                    if profile.is_modpack == true {
-                        Toggle(tr("Показувати стандартний контент"), isOn: $showPackContent)
-                            .toggleStyle(.checkbox)
                     }
                 }
                 if loadedTab != tabKey(profile, tab) {
@@ -1506,24 +1708,60 @@ private struct LauncherView: View {
                     .init(color: tint.opacity(0.70), location: 0.76),
                     .init(color: tint, location: 1)
                 ], startPoint: .top, endPoint: .bottom)
-                VStack(alignment: .leading, spacing: 11) {
+                VStack(alignment: .leading, spacing: 10) {
                     Text(profile?.name ?? tr("Бібліотека"))
                         .font(.system(size: 42, weight: .bold))
                         .lineLimit(2)
-                    HStack(spacing: 8) {
+                    if let profile {
+                        Text("Minecraft \(profile.version)  ·  \(formattedLoader(profile.loader))")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 10) {
                         Button {
                             guard let profile else { return }
                             mutate(profile.running ? "stop" : "play", ["id": profile.id])
                         } label: {
                             Label(profile?.running == true ? tr("Зупинити") : tr("Грати"),
                                   systemImage: profile?.running == true ? "stop.fill" : "play.fill")
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 5)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 6)
                         }
                         .buttonStyle(.borderedProminent)
                         .buttonBorderShape(.capsule)
                         .disabled(busy || profile == nil || (profile?.quarantined == true && profile?.running != true))
-                        if let profile { profileMenu(profile) }
+                        if let profile {
+                            Button {
+                                Task {
+                                    await perform {
+                                        let path = try await core.call("profile_folder", ["id": profile.id], as: String.self)
+                                        if !NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true)) {
+                                            status = tr("Не вдалося відкрити папку профілю.")
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "folder")
+                                    .frame(width: 36, height: 36)
+                                    .background(.quaternary.opacity(0.7), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(tr("Відкрити папку профілю"))
+                            .disabled(busy)
+
+                            Button {
+                                profileSettings = true
+                            } label: {
+                                Image(systemName: "gearshape")
+                                    .frame(width: 36, height: 36)
+                                    .background(.quaternary.opacity(0.7), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(tr("Налаштування профілю"))
+                            .disabled(busy || profile.running)
+
+                            profileMenu(profile)
+                        }
                     }
                 }
                 .padding(30)
@@ -1538,55 +1776,64 @@ private struct LauncherView: View {
         return url.flatMap(NSImage.init(contentsOf:))
     }
 
+    private func changeProfileIcon(_ profile: Profile) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg, .webP]
+        if panel.runModal() == .OK, let url = panel.url {
+            mutate("profile_icon", ["id": profile.id, "path": url.path])
+        }
+    }
+
+    private func profileStatColumn(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.system(size: 10, weight: .semibold))
+                .tracking(0.6)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 15, weight: .semibold))
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func formattedLoader(_ loader: String) -> String {
+        if loader.caseInsensitiveCompare("neoforge") == .orderedSame { return "NeoForge" }
+        guard let first = loader.first else { return "—" }
+        return first.uppercased() + loader.dropFirst()
+    }
+
+    private func formattedPlaytime(_ seconds: UInt64?) -> String {
+        let totalMinutes = (seconds ?? 0) / 60
+        if totalMinutes < 60 { return tr("{0} хв", String(totalMinutes)) }
+        return tr("{0} год {1} хв", String(totalMinutes / 60), String(totalMinutes % 60))
+    }
+
     private func profileMenu(_ profile: Profile) -> some View {
-        Menu(tr("Дії профілю")) {
-            Button(tr("Перейменувати")) {
-                editedProfile = profile
-                profileName = profile.name
-                librarySheet = .rename
-            }
-            Button(tr("Змінити іконку")) {
-                let panel = NSOpenPanel()
-                panel.allowedContentTypes = [.png, .jpeg, .webP]
-                if panel.runModal() == .OK, let url = panel.url {
-                    mutate("profile_icon", ["id": profile.id, "path": url.path])
-                }
-            }
-            Button(tr("Налаштування профілю")) {
-                editedProfile = profile
-                librarySheet = .launch
-            }
-            .disabled(profile.running)
-            Button(tr("Групи профілю")) {
-                editedProfile = profile
-                librarySheet = .groups
+        Menu {
+            Button(tr("Оновити")) {
+                coverKey = nil
+                loadedTab = nil
+                logProfile = nil
+                fileRefresh += 1
+                Task { await perform { try await refresh() } }
             }
             if profile.is_modpack == true {
                 Button(tr("Оновити модпак")) { openModpackUpdater(profile) }
                     .disabled(profile.running || profile.quarantined)
             }
-            Button(tr("Дублювати")) {
-                mutate("duplicate_profile", ["id": profile.id], message: tr("Дублювання додано до черги."))
-            }
-            .disabled(profile.running)
-            Button(tr("Експортувати .mrpack")) { transfer = .export(profile.id) }
-                .disabled(profile.running)
-            Button(tr("Відкрити папку профілю")) {
-                Task {
-                    await perform {
-                        let path = try await core.call("profile_folder", ["id": profile.id], as: String.self)
-                        if !NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true)) {
-                            status = tr("Не вдалося відкрити папку профілю.")
-                        }
-                    }
-                }
-            }
-            Button(tr("Створити ярлик")) { createProfileShortcut(profile) }
             Divider()
             Button(tr("Видалити профіль"), role: .destructive) { profileToRemove = profile }
                 .disabled(profile.running)
+        } label: {
+            Image(systemName: "ellipsis")
+                .frame(width: 36, height: 36)
+                .background(.quaternary.opacity(0.7), in: Circle())
         }
-        .fixedSize()
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .help(tr("Дії профілю"))
         .disabled(busy)
     }
 
@@ -1693,6 +1940,7 @@ private struct LauncherView: View {
             Button(tr("Керувати акаунтами"), systemImage: "person.2", action: showAccounts)
             Button(tr("Скін Minecraft"), systemImage: "person.crop.square") {
                 showDiscover = false
+                profileSettings = false
                 skinSettings = true
             }
                 .disabled(active == nil)
@@ -1703,28 +1951,30 @@ private struct LauncherView: View {
             HStack(spacing: 10) {
                 Group {
                     if let png = active?.avatar_png, let head = NSImage(data: png) {
-                        Image(nsImage: head).resizable().interpolation(.none).scaledToFit()
+                        Image(nsImage: head).resizable().interpolation(.none).scaledToFill()
                     } else {
                         AsyncImage(url: active?.avatar_url) { image in
-                            image.resizable().interpolation(.none).scaledToFit()
+                            image.resizable().interpolation(.none).scaledToFill()
                         } placeholder: {
                             defaultAccountHead
                         }
                     }
                 }
-                .frame(width: 34, height: 34)
+                .frame(width: 32, height: 32)
+                .background(.quaternary.opacity(0.6))
                 .clipShape(Circle())
                 Text(accountName)
-                    .font(.callout.weight(.medium))
+                    .font(.body.weight(.semibold))
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .help(accountName)
         .accessibilityLabel(Text(accountName))
@@ -1947,7 +2197,7 @@ private struct LauncherView: View {
         availableUpdate = update
         if promptedUpdateVersion != update.version {
             promptedUpdateVersion = update.version
-            showUpdateAlert = true
+            showUpdateBanner = true
         }
     }
 

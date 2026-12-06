@@ -54,12 +54,51 @@ public sealed partial class MainWindow
         storyboard.Begin();
     }
 
+    private static void AnimatePageEntrance(UIElement target)
+    {
+        if (!new Windows.UI.ViewManagement.UISettings().AnimationsEnabled) return;
+        if (target.RenderTransform is not Microsoft.UI.Xaml.Media.TranslateTransform transform)
+        {
+            transform = new Microsoft.UI.Xaml.Media.TranslateTransform();
+            target.RenderTransform = transform;
+        }
+        var ease = new Microsoft.UI.Xaml.Media.Animation.CubicEase
+        {
+            EasingMode = Microsoft.UI.Xaml.Media.Animation.EasingMode.EaseOut
+        };
+        var opacity = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation
+        {
+            From = 0,
+            To = 1,
+            Duration = new Duration(TimeSpan.FromMilliseconds(180)),
+            EasingFunction = ease
+        };
+        Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(opacity, target);
+        Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(opacity, "Opacity");
+
+        var slide = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation
+        {
+            From = 14,
+            To = 0,
+            Duration = new Duration(TimeSpan.FromMilliseconds(220)),
+            EasingFunction = ease
+        };
+        Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(slide, transform);
+        Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(slide, "Y");
+
+        var storyboard = new Microsoft.UI.Xaml.Media.Animation.Storyboard();
+        storyboard.Children.Add(opacity);
+        storyboard.Children.Add(slide);
+        storyboard.Begin();
+    }
+
     private void ShowDiscoverPage()
     {
         var returningFromProject = ProjectPage.Visibility == Visibility.Visible;
         ProjectPage.Visibility = Visibility.Collapsed;
         SettingsPage.Visibility = Visibility.Collapsed;
         SkinsPage.Visibility = Visibility.Collapsed;
+        ProfileSettingsPage.Visibility = Visibility.Collapsed;
         LibraryPage.Visibility = Visibility.Collapsed;
         LibraryHome.Visibility = Visibility.Collapsed;
         BackButton.Visibility = Visibility.Visible;
@@ -70,7 +109,11 @@ public sealed partial class MainWindow
         {
             DiscoverResults.UpdateLayout();
             FindScrollViewer(DiscoverResults)?.ChangeView(null, discoverScrollOffset, null, true);
-            FadeIn(DiscoverPage);
+            AnimatePageEntrance(DiscoverPage);
+        }
+        else
+        {
+            AnimatePageEntrance(DiscoverPage);
         }
     }
 
@@ -104,11 +147,11 @@ public sealed partial class MainWindow
     {
         if (!ready) return;
         if (IsCurseForge && discoverKind is not ("mod" or "modpack")) discoverKind = "modpack";
-        foreach (var button in DiscoverCategories.Children.OfType<ToggleButton>())
+        foreach (var item in DiscoverCategories.Items.OfType<PivotItem>())
         {
-            var kind = (string)button.Tag;
-            button.IsChecked = kind == discoverKind;
-            button.Visibility = !IsCurseForge || kind is "mod" or "modpack" ? Visibility.Visible : Visibility.Collapsed;
+            var kind = (string)item.Tag;
+            item.Visibility = !IsCurseForge || kind is "mod" or "modpack" ? Visibility.Visible : Visibility.Collapsed;
+            if (kind == discoverKind) DiscoverCategories.SelectedItem = item;
         }
         UpdateDiscoverFilters();
         await SubmitDiscoverSearch();
@@ -122,13 +165,9 @@ public sealed partial class MainWindow
         DiscoverQuery.PlaceholderText = IsCurseForge ? Tr("Знайти на CurseForge") : Tr("Знайти на Modrinth");
     }
 
-    private async void DiscoverCategoryClick(object sender, RoutedEventArgs e)
+    private async void DiscoverCategoryChanged(object sender, SelectionChangedEventArgs e)
     {
-        var selected = (ToggleButton)sender;
-        foreach (var category in DiscoverCategories.Children.OfType<ToggleButton>())
-            category.IsChecked = category == selected;
-        var kind = (string)selected.Tag;
-        if (discoverKind == kind) return;
+        if (!ready || DiscoverCategories.SelectedItem is not PivotItem { Tag: string kind } || discoverKind == kind) return;
         discoverKind = kind;
         UpdateDiscoverFilters();
         await SubmitDiscoverSearch();

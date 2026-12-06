@@ -12,7 +12,8 @@ public sealed partial class MainWindow
         Navigation.IsPaneOpen = !Navigation.IsPaneOpen;
 
     private bool showAllProfiles;
-    public sealed record QuickEntry(string id, string profile, string name, bool server, string ProfileLabel = "");
+    public sealed record QuickEntry(string id, string profile, string name, bool server,
+        string ProfileLabel = "", string KindGlyph = "\uE774", string Subtitle = "");
 
     private void ShowMoreProfiles()
     {
@@ -33,11 +34,23 @@ public sealed partial class MainWindow
             return;
         }
         var entries = await core.Call<QuickEntry[]>(new { method = "quick_play" });
-        QuickPlayCards.ItemsSource = entries.Select(entry => entry with
-        {
-            ProfileLabel = library.FirstOrDefault(profile => profile.id == entry.profile)?.name ?? ""
-        }).ToArray();
-        QuickSection.Visibility = entries.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        var seen = new HashSet<(string, bool, string)>();
+        var items = entries
+            .Where(entry => seen.Add((entry.profile, entry.server, entry.name.Trim().ToLowerInvariant())))
+            .Select(entry =>
+            {
+                var profileName = library.FirstOrDefault(profile => profile.id == entry.profile)?.name ?? "";
+                var kindLabel = entry.server ? Tr("Сервер") : Tr("Світ");
+                return entry with
+                {
+                    ProfileLabel = profileName,
+                    KindGlyph = entry.server ? "\uE774" : "\uE7FC",
+                    Subtitle = string.IsNullOrEmpty(profileName) ? kindLabel : $"{profileName} · {kindLabel}"
+                };
+            })
+            .ToArray();
+        QuickPlayCards.ItemsSource = items;
+        QuickSection.Visibility = items.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private async void OpenQuickPlay(object sender, ItemClickEventArgs args)
@@ -123,7 +136,7 @@ public sealed partial class MainWindow
     {
         var changed = selectedProfileId != id;
         selectedProfileId = id;
-        SettingsPage.Visibility = DiscoverPage.Visibility = SkinsPage.Visibility = LibraryHome.Visibility = ProjectPage.Visibility = Visibility.Collapsed;
+        SettingsPage.Visibility = DiscoverPage.Visibility = SkinsPage.Visibility = ProfileSettingsPage.Visibility = LibraryHome.Visibility = ProjectPage.Visibility = Visibility.Collapsed;
         LibraryPage.Visibility = Visibility.Visible;
         BackButton.Visibility = Visibility.Visible;
         if (changed)
@@ -131,12 +144,21 @@ public sealed partial class MainWindow
             Details.SelectedItem = ContentTab;
             ContentSearch.Text = "";
             ContentKindFilter.SelectedIndex = 0;
+            LibraryPage.ChangeView(null, 0, null, true);
         }
+        AnimatePageEntrance(LibraryPage);
         FilterProfiles();
     }
 
     private async void BackToLibrary(object sender, RoutedEventArgs args)
     {
+        if (ProfileSettingsPage.Visibility == Visibility.Visible)
+        {
+            ProfileSettingsPage.Visibility = Visibility.Collapsed;
+            LibraryPage.Visibility = Visibility.Visible;
+            AnimatePageEntrance(LibraryPage);
+            return;
+        }
         if (ProjectPage.Visibility == Visibility.Visible)
         {
             ShowDiscoverPage();
@@ -156,9 +178,11 @@ public sealed partial class MainWindow
         SettingsPage.Visibility = Visibility.Collapsed;
         DiscoverPage.Visibility = Visibility.Collapsed;
         SkinsPage.Visibility = Visibility.Collapsed;
+        ProfileSettingsPage.Visibility = Visibility.Collapsed;
         ProjectPage.Visibility = Visibility.Collapsed;
         LibraryPage.Visibility = Visibility.Collapsed;
         LibraryHome.Visibility = Visibility.Visible;
+        AnimatePageEntrance(LibraryHome);
         BackButton.Visibility = Visibility.Collapsed;
         Navigation.SelectedItem = LibraryNavigation;
     }

@@ -27,7 +27,6 @@ public sealed partial class MainWindow : Window
     private readonly CoreClient core = new();
     private TrayIcon? trayIcon;
     private DispatcherTimer? ramTimer;
-    private string baseMetadataText = "";
     private sealed record ProcessMemory(ulong? used_mib, uint max_mib);
     private CancellationTokenSource? libraryDebounceCts;
     private CancellationTokenSource? logDebounceCts;
@@ -400,11 +399,19 @@ public sealed partial class MainWindow : Window
     {
         var selected = SelectedProfile;
         Heading.Text = selected?.name ?? Tr("Бібліотека");
-        baseMetadataText = selected is null ? Tr("Виберіть профіль або імпортуйте модпак.")
-            : Tr("Minecraft {0}   ·   {1}   ·   Останній запуск  {2}", selected.version, selected.loader, selected.last_played ?? "—");
-        Metadata.Text = baseMetadataText;
+        HeroSubtitle.Text = selected is null
+            ? ""
+            : $"Minecraft {selected.version}  ·  {FormatLoaderName(selected.loader)}";
+        StatVersion.Text = selected?.version ?? "—";
+        StatLoader.Text = selected is null ? "—" : FormatLoaderName(selected.loader);
+        StatPlaytime.Text = selected is null ? "—" : FormatPlaytime(selected.play_seconds);
+        StatLastPlayed.Text = selected?.last_played ?? "—";
+        if (selected is not { running: true })
+            StatRamColumn.Visibility = Visibility.Collapsed;
         UpdateRamTimer(selected);
         PlayButton.IsEnabled = selected is { quarantined: false } || selected?.running == true;
+        ProfileFolderButton.IsEnabled = selected is not null;
+        ProfileSettingsButton.IsEnabled = selected is { running: false };
         ProfileActions.IsEnabled = selected is not null;
         UpdateModpackItem.Visibility = selected is { is_modpack: true } ? Visibility.Visible : Visibility.Collapsed;
         UpdateModpackItem.IsEnabled = selected is { is_modpack: true, running: false, quarantined: false };
@@ -727,6 +734,20 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private static string FormatLoaderName(string loader) =>
+        loader.Equals("neoforge", StringComparison.OrdinalIgnoreCase) ? "NeoForge"
+        : string.IsNullOrEmpty(loader) ? "—"
+        : char.ToUpperInvariant(loader[0]) + loader[1..];
+
+    private static string FormatPlaytime(ulong seconds)
+    {
+        var totalMinutes = seconds / 60;
+        if (totalMinutes < 60) return Tr("{0} хв", totalMinutes);
+        var hours = totalMinutes / 60;
+        var mins = totalMinutes % 60;
+        return Tr("{0} год {1} хв", hours, mins);
+    }
+
     private void UpdateRamTimer(Profile? selected)
     {
         if (selected is { running: true })
@@ -742,6 +763,7 @@ public sealed partial class MainWindow : Window
         else
         {
             ramTimer?.Stop();
+            StatRamColumn.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -753,7 +775,10 @@ public sealed partial class MainWindow : Window
             var mem = await core.Call<ProcessMemory>(new { method = "process_memory", id = profile.id });
             if (closed || SelectedProfile?.id != profile.id || !profile.running) return;
             if (mem.used_mib is ulong used)
-                Metadata.Text = $"{baseMetadataText}   ·   RAM: {used} / {mem.max_mib} МіБ";
+            {
+                StatRam.Text = $"{used} / {mem.max_mib} МіБ";
+                StatRamColumn.Visibility = Visibility.Visible;
+            }
         }
         catch { }
     }

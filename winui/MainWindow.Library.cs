@@ -264,14 +264,20 @@ public sealed partial class MainWindow
     private static async Task SetPngSource(Image image, string png)
     {
         using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
-        using var writer = new Windows.Storage.Streams.DataWriter(stream);
-        writer.WriteBytes(Convert.FromBase64String(png));
-        await writer.StoreAsync();
-        writer.DetachStream();
+        using (var writer = new Windows.Storage.Streams.DataWriter(stream))
+        {
+            writer.WriteBytes(Convert.FromBase64String(png));
+            await writer.StoreAsync();
+            writer.DetachStream();
+        }
         stream.Seek(0);
-        var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
-        await bitmap.SetSourceAsync(stream);
-        image.Source = bitmap;
+        var decoder = await Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(stream);
+        using var softwareBitmap = await decoder.GetSoftwareBitmapAsync(
+            Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8,
+            Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied);
+        var source = new Microsoft.UI.Xaml.Media.Imaging.SoftwareBitmapSource();
+        await source.SetBitmapAsync(softwareBitmap);
+        image.Source = source;
     }
 
     private async void OpenProfileFolder(object sender, RoutedEventArgs e) => await Run(async () =>
@@ -420,14 +426,115 @@ public sealed partial class MainWindow
                 Tr("Дублювання додано до черги."));
     }
 
+    private CancellationTokenSource? appToastCts;
+
+    private void ShowAppToast(string message, InfoBarSeverity severity = InfoBarSeverity.Success)
+    {
+        appToastCts?.Cancel();
+        appToastCts?.Dispose();
+        appToastCts = null;
+
+        if (string.IsNullOrEmpty(message))
+        {
+            AppToast.IsOpen = false;
+            return;
+        }
+
+        AppToast.Severity = severity;
+        AppToast.Message = message;
+        AppToast.IsOpen = true;
+
+        var cts = new CancellationTokenSource();
+        appToastCts = cts;
+        _ = DismissAppToastAsync(cts.Token);
+    }
+
+    private async Task DismissAppToastAsync(CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(3000, token);
+            if (!closed && !token.IsCancellationRequested)
+                AppToast.IsOpen = false;
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void LibraryProfileRightTapped(object sender, Microsoft.UI.Xaml.Input.RightTappedRoutedEventArgs args)
+    {
+        if (sender is not FrameworkElement { DataContext: Profile profile } anchor) return;
+        args.Handled = true;
+
+        var flyout = new MenuFlyout();
+        var playStop = new MenuFlyoutItem
+        {
+            Text = profile.running ? Tr("Зупинити") : Tr("Грати"),
+            Icon = new SymbolIcon(profile.running ? Symbol.Stop : Symbol.Play),
+            IsEnabled = !profile.quarantined
+        };
+        playStop.Click += async (_, _) => await Run(() =>
+            ApplyProfileChange(new { method = profile.running ? "stop" : "play", id = profile.id }), waitForCore: true);
+
+        var openFolder = new MenuFlyoutItem
+        {
+            Text = Tr("Відкрити папку профілю"),
+            Icon = new SymbolIcon(Symbol.Folder)
+        };
+        openFolder.Click += async (_, _) => await Run(async () =>
+        {
+            var path = await core.Call<string>(new { method = "profile_folder", id = profile.id });
+            var folder = await Windows.Storage.StorageFolder.GetFolderFromPathAsync(path);
+            if (!await Windows.System.Launcher.LaunchFolderAsync(folder))
+                ShowAppToast(Tr("Не вдалося відкрити папку профілю."), InfoBarSeverity.Error);
+        });
+
+        var duplicate = new MenuFlyoutItem
+        {
+            Text = Tr("Дублювати"),
+            Icon = new SymbolIcon(Symbol.Copy),
+            IsEnabled = !profile.running
+        };
+        duplicate.Click += async (_, _) => await Run(() =>
+            ApplyProfileChange(new { method = "duplicate_profile", id = profile.id },
+                Tr("Дублювання додано до черги.")), waitForCore: true);
+
+        var remove = new MenuFlyoutItem
+        {
+            Text = Tr("Видалити профіль"),
+            Icon = new SymbolIcon(Symbol.Delete),
+            IsEnabled = !profile.running
+        };
+        remove.Click += async (_, _) => await Run(() => ConfirmAndRemoveProfileAsync(profile), waitForCore: true);
+
+        flyout.Items.Add(playStop);
+        flyout.Items.Add(openFolder);
+        flyout.Items.Add(duplicate);
+        flyout.Items.Add(new MenuFlyoutSeparator());
+        flyout.Items.Add(remove);
+        flyout.ShowAt(anchor, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions
+        {
+            Position = args.GetPosition(anchor)
+        });
+    }
+
     private async void RemoveProfile(object sender, RoutedEventArgs e) => await Run(async () =>
     {
-        if (SelectedProfile is not { } profile) return;
+        if (SelectedProfile is { } profile)
+            await ConfirmAndRemoveProfileAsync(profile);
+    });
+
+    private async Task ConfirmAndRemoveProfileAsync(Profile profile)
+    {
         var dialog = Editor(Tr("Видалити профіль?"), Tr("«{0}» і його локальні файли буде видалено.", profile.name), Tr("Видалити"));
         dialog.DefaultButton = ContentDialogButton.Close;
         if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
             await ApplyProfileChange(new { method = "remove_profile", id = profile.id });
-    });
+            ShowLibrary();
+            await Run(LoadQuickPlay, waitForCore: true);
+            ShowAppToast(Tr("Профіль «{0}» видалено.", profile.name));
+        }
+    }
 
     private async Task RefreshAccountAvatar()
     {

@@ -174,6 +174,14 @@ struct StoragePreferencesView: View {
             if let locations {
                 Section(tr("Папка даних")) {
                     Text(locations.data).textSelection(.enabled)
+                    if let free = try? URL(fileURLWithPath: locations.data)
+                        .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+                        .volumeAvailableCapacityForImportantUsage {
+                        let gb = String(format: "%.1f", Double(free) / 1_073_741_824)
+                        Text(tr("({0}) Вільно {1} ГБ", URL(fileURLWithPath: locations.data).lastPathComponent, gb))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     Button(tr("Відкрити папку даних")) { NSWorkspace.shared.open(URL(fileURLWithPath: locations.data)) }
                     Button(tr("Змінити папку даних…"), action: moveDirectory)
                     Button(tr("Резервні копії бази")) { NSWorkspace.shared.open(URL(fileURLWithPath: locations.backups)) }

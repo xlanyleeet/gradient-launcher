@@ -12,6 +12,8 @@ struct SkinSettingsView: View {
     @State private var confirmReset = false
     @State private var busy = false
     @State private var status = ""
+    @State private var statusIsError = false
+    @State private var statusDismissTask: Task<Void, Never>?
     @State private var activePlayerName = ""
     @State private var activeTextureData: Data?
     @State private var activeCapeTextureData: Data?
@@ -93,6 +95,9 @@ struct SkinSettingsView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .overlay(alignment: .bottom) {
+            statusToast
+        }
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button(tr("Назад"), systemImage: "chevron.left", action: back)
@@ -175,13 +180,39 @@ struct SkinSettingsView: View {
                 .disabled(busy)
 
             if busy { ProgressView().controlSize(.small) }
-            if !status.isEmpty {
-                Text(status)
-                    .font(.callout)
-                    .multilineTextAlignment(.center)
-            }
         }
         .frame(width: 280)
+    }
+
+    @ViewBuilder private var statusToast: some View {
+        if !status.isEmpty {
+            HStack(spacing: 8) {
+                Image(systemName: statusIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(statusIsError ? .red : .green)
+                Text(status)
+                    .font(.callout.weight(.medium))
+                if statusIsError {
+                    Button {
+                        showStatus("")
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(statusIsError ? Color.red.opacity(0.4) : Color.primary.opacity(0.12))
+            )
+            .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
+            .padding(.bottom, 16)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
     }
 
     private var rightLibrary: some View {
@@ -421,27 +452,61 @@ struct SkinSettingsView: View {
         Task { await loadDraft() }
     }
 
+    @MainActor private func showStatus(_ message: String, isError: Bool = false) {
+        statusDismissTask?.cancel()
+        statusDismissTask = nil
+        withAnimation(.easeInOut(duration: 0.2)) {
+            status = message
+            statusIsError = isError
+        }
+        if !isError && !message.isEmpty {
+            statusDismissTask = Task {
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    status = ""
+                }
+            }
+        }
+    }
+
     @MainActor private func loadCurrent() async {
         busy = true
         defer { busy = false }
         do { try await refreshCurrent() }
-        catch { status = error.localizedDescription }
+        catch { showStatus(error.localizedDescription, isError: true) }
     }
 
-    @MainActor private func refreshCurrent() async throws {
+    @MainActor private func refreshCurrent(preferredTexture: Data? = nil, preferredVariant: String? = nil) async throws {
         let active = try await core.call("current_skin_preview", as: Preview?.self)
-        if let active {
+        let library = try await core.call("skin_library", as: SkinLibrary.self)
+        isOnline = library.online
+        skins = library.skins
+        capes = library.capes
+
+        let equippedSkin = library.skins.first(where: \.is_equipped)
+        if let preferredVariant {
+            variant = preferredVariant
+        } else if let equippedSkin {
+            variant = equippedSkin.variant
+        } else if let active {
             variant = active.variant
+        }
+
+        if let preferredTexture {
+            activeTextureData = preferredTexture
+        } else if let tex = equippedSkin?.texture {
+            activeTextureData = tex
+        } else if let active {
             activeTextureData = active.texture ?? active.preview
+        }
+
+        if let active {
             activeCapeTextureData = active.cape_texture
             if let name = active.player_name, !name.isEmpty {
                 activePlayerName = name
             }
         }
-        let library = try await core.call("skin_library", as: SkinLibrary.self)
-        isOnline = library.online
-        skins = library.skins
-        capes = library.capes
     }
 
     @MainActor private func loadDraft() async {
@@ -452,10 +517,10 @@ struct SkinSettingsView: View {
             let preview = try await core.call("preview_skin", ["path": draftURL.path, "variant": variant], as: Preview.self)
             activeTextureData = preview.texture ?? preview.preview
             draftReady = true
-            status = ""
+            showStatus("")
         } catch {
             draftReady = false
-            status = error.localizedDescription
+            showStatus(error.localizedDescription, isError: true)
         }
     }
 
@@ -469,8 +534,8 @@ struct SkinSettingsView: View {
             draftReady = false
             try await refreshCurrent()
             await onSkinChanged()
-            status = success
-        } catch { status = error.localizedDescription }
+            showStatus(success)
+        } catch { showStatus(error.localizedDescription, isError: true) }
     }
 
     @MainActor private func equipSkin(_ skin: SkinEntry) async {
@@ -481,10 +546,14 @@ struct SkinSettingsView: View {
             _ = try await core.send(EquipSkinRequest(texture_key: skin.texture_key, cape_id: skin.cape_id), as: EmptyReply.self)
             draftURL = nil
             draftReady = false
-            try await refreshCurrent()
+            variant = skin.variant
+            if let tex = skin.texture {
+                activeTextureData = tex
+            }
+            try await refreshCurrent(preferredTexture: skin.texture, preferredVariant: skin.variant)
             await onSkinChanged()
-            status = tr("Скін Minecraft застосовано.")
-        } catch { status = error.localizedDescription }
+            showStatus(tr("Скін Minecraft застосовано."))
+        } catch { showStatus(error.localizedDescription, isError: true) }
     }
 
     @MainActor private func removeSkin(_ skin: SkinEntry) async {
@@ -494,8 +563,8 @@ struct SkinSettingsView: View {
         do {
             _ = try await core.call("remove_skin", ["texture_key": skin.texture_key], as: EmptyReply.self)
             try await refreshCurrent()
-            status = tr("Скін видалено.")
-        } catch { status = error.localizedDescription }
+            showStatus(tr("Скін видалено."))
+        } catch { showStatus(error.localizedDescription, isError: true) }
     }
 
     @MainActor private func equipCape(_ capeID: String?) async {
@@ -506,7 +575,7 @@ struct SkinSettingsView: View {
             _ = try await core.send(EquipCapeRequest(cape_id: capeID), as: EmptyReply.self)
             try await refreshCurrent()
             await onSkinChanged()
-            status = tr("Плащ оновлено.")
-        } catch { status = error.localizedDescription }
+            showStatus(tr("Плащ оновлено."))
+        } catch { showStatus(error.localizedDescription, isError: true) }
     }
 }
