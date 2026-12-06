@@ -443,7 +443,7 @@ public sealed partial class MainWindow
         AboutVersionText.Text = Tr("Версія {0}", versionStr);
         try
         {
-            var loc = await PreferenceCall<PreferenceLocations>(new { action = "locations" });
+            var loc = await PreferenceCall<DataLocations>(new { action = "locations" });
             currentDataDirectory = loc.data;
             UpdateStorageDisplay(loc.data);
         }
@@ -480,11 +480,11 @@ public sealed partial class MainWindow
         StorageDriveInfo.Text = "";
     }
 
-    private void OpenDataFolderFromSettings(object sender, RoutedEventArgs e)
+    private async void OpenDataFolderFromSettings(object sender, RoutedEventArgs e) => await Run(async () =>
     {
         if (!string.IsNullOrEmpty(currentDataDirectory))
-            OpenLocation(currentDataDirectory);
-    }
+            await OpenLocation(currentDataDirectory);
+    });
 
     private async void ChangeDataFolderFromSettings(object sender, RoutedEventArgs e) => await Run(async () =>
     {

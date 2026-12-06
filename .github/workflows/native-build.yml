@@ -73,7 +73,7 @@ jobs:
           workspaces: core -> target
           key: windows-${{ matrix.arch }}
       - name: Cache NuGet packages
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.nuget/packages
           key: nuget-${{ matrix.arch }}-${{ hashFiles('winui/Gradient.WinUI.csproj') }}
@@ -241,7 +241,7 @@ jobs:
           workspaces: core -> target
           key: macos-${{ matrix.arch }}
       - name: Cache SwiftPM dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: swiftui/.build
           key: swiftpm-${{ matrix.arch }}-${{ hashFiles('swiftui/Package.swift') }}
