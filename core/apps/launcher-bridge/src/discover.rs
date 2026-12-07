@@ -340,6 +340,8 @@ pub(super) async fn handle(request: Request) -> super::Result<Value> {
                 .map(|hit| json!({
                 "id": hit.project_id, "name": hit.title, "description": hit.description, "author": hit.author,
                 "icon": hit.icon_url,
+                "downloads": hit.downloads,
+                "categories": hit.categories.into_iter().take(4).collect::<Vec<_>>(),
             })).collect();
             json!({
                 "hits": hits,
@@ -626,6 +628,15 @@ async fn search_curseforge(
         authors: Vec<Author>,
         logo: Option<Logo>,
         links: Links,
+        #[serde(rename = "downloadCount", default)]
+        download_count: u64,
+        #[serde(default)]
+        categories: Vec<Category>,
+    }
+
+    #[derive(Deserialize)]
+    struct Category {
+        name: String,
     }
 
     #[derive(Deserialize)]
@@ -717,6 +728,8 @@ async fn search_curseforge(
             "author": project.authors.into_iter().map(|author| author.name).collect::<Vec<_>>().join(", "),
             "icon": project.logo.map(|logo| logo.thumbnail_url),
             "url": project.links.website_url,
+            "downloads": project.download_count,
+            "categories": project.categories.into_iter().map(|c| c.name).take(4).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
         "next_offset": (next > offset && next < page.pagination.total_count && next <= LIMIT - PAGE_SIZE).then_some(next),
     }))

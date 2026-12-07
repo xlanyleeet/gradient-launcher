@@ -40,6 +40,7 @@ public sealed partial class MainWindow
         RefreshCopyDetails();
         CompactLibrary.Visibility = preferences.compact_instance_cards ? Visibility.Visible : Visibility.Collapsed;
         LibraryCards.Visibility = preferences.compact_instance_cards ? Visibility.Collapsed : Visibility.Visible;
+        UpdateLibraryViewButtons(preferences.compact_instance_cards);
         int position = Details.Items.IndexOf(DownloadsTab) + 1;
         foreach (var (tab, visible) in new[]
         {
@@ -107,7 +108,6 @@ public sealed partial class MainWindow
         void Heading(string label) => form.Children.Add(new TextBlock { Text = Tr(label), FontSize = 18, Margin = new Thickness(0, 8, 0, 0) });
 
         Heading("Вигляд бібліотеки");
-        var option0 = Toggle("Компактна бібліотека", values.compact_instance_cards);
         var option1 = Toggle("Показувати час гри", values.show_play_time);
         var option2 = Toggle("Показувати швидкий перехід", values.show_jump_in);
         var option3 = Toggle("Приховувати встановлені збірки в каталозі", values.hide_installed_modpacks);
@@ -121,7 +121,88 @@ public sealed partial class MainWindow
         var option9 = Toggle("Повертати вікно після виходу з Minecraft", values.refocus_on_game_close);
         var option10 = Toggle("Підтверджувати імпорт локальних модпаків", values.warn_on_unknown_modpacks);
         var option11 = Toggle("Показувати відомості для копіювання", values.always_show_copy_details);
-        Heading("Розширений запуск");
+        var save = new Button { Content = Tr("Зберегти"), HorizontalAlignment = HorizontalAlignment.Right };
+        var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+        save.Click += async (_, _) => await Run(async () =>
+        {
+            save.IsEnabled = false;
+            try
+            {
+                var current = extraPreferences ?? values;
+                var next = current with
+                {
+                    show_play_time = option1.IsOn,
+                    show_jump_in = option2.IsOn,
+                    hide_installed_modpacks = option3.IsOn,
+                    show_worlds_tab_in_instances = option4.IsOn,
+                    show_files_tab_in_instances = option5.IsOn,
+                    show_screenshots_tab_in_instances = option6.IsOn,
+                    show_skin_selector_in_sidebar = option7.IsOn,
+                    hide_on_process_start = option8.IsOn,
+                    refocus_on_game_close = option9.IsOn,
+                    warn_on_unknown_modpacks = option10.IsOn,
+                    always_show_copy_details = option11.IsOn,
+                };
+                await PreferenceCall<JsonElement>(new { action = "save", values = next });
+                ApplyPreferences(next);
+                SetSettingsStatus(status, Tr("Налаштування збережено."));
+            }
+            catch (Exception error) { SetSettingsStatus(status, error.Message); }
+            finally { save.IsEnabled = true; }
+        }, waitForCore: true);
+        form.Children.Add(save);
+        form.Children.Add(status);
+        BehaviorSection.Content = form;
+    }, waitForCore: true);
+
+    private void UpdateLibraryViewButtons(bool compact)
+    {
+        var accent = Application.Current.Resources.TryGetValue("AccentButtonStyle", out var res) && res is Style s ? s : null;
+        LibraryCardsViewButton.Style = !compact ? accent : null;
+        LibraryListViewButton.Style = compact ? accent : null;
+    }
+
+    private async void SetLibraryCardsView(object sender, RoutedEventArgs e)
+        => await SetCompactLibraryAsync(false);
+
+    private async void SetLibraryListView(object sender, RoutedEventArgs e)
+        => await SetCompactLibraryAsync(true);
+
+    private Task SetCompactLibraryAsync(bool compact) => Run(async () =>
+    {
+        var current = extraPreferences ?? await PreferenceCall<NativePreferences>(new { action = "read" });
+        if (current.compact_instance_cards == compact)
+        {
+            UpdateLibraryViewButtons(compact);
+            return;
+        }
+        var next = current with { compact_instance_cards = compact };
+        ApplyPreferences(next);
+        await PreferenceCall<JsonElement>(new { action = "save", values = next });
+    }, waitForCore: true);
+
+    private Task LoadAdvancedLaunchSettings() => Run(async () =>
+    {
+        if (AdvancedLaunchSection.Content is not null) return;
+        var values = await PreferenceCall<NativePreferences>(new { action = "read" });
+        var form = new StackPanel { Spacing = 8 };
+        TextBox Input(string label, string? value, bool multiline = false)
+        {
+            var field = new TextBox { Text = value ?? "", AcceptsReturn = multiline, TextWrapping = TextWrapping.Wrap };
+            if (multiline)
+            {
+                field.Header = Tr(label);
+                form.Children.Add(field);
+            }
+            else
+            {
+                field.Width = 144;
+                form.Children.Add(PreferenceRow(label, field));
+            }
+            return field;
+        }
+        void Heading(string label) => form.Children.Add(new TextBlock { Text = Tr(label), FontSize = 18, Margin = new Thickness(0, 8, 0, 0) });
+
         var env = Input("Змінні середовища · NAME=VALUE", string.Join(Environment.NewLine, values.custom_env_vars.Select(pair => string.Join("=", pair))), true);
         var pre = Input("Перед запуском", values.hooks.pre_launch);
         var wrapper = Input("Команда-обгортка", values.hooks.wrapper);
@@ -143,21 +224,14 @@ public sealed partial class MainWindow
                     !int.TryParse(downloads.Text, out var downloadValue) || !int.TryParse(writes.Text, out var writeValue))
                     throw new FormatException(Tr("Змінні середовища · NAME=VALUE"));
                 static string? Command(string text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
-                var next = new NativePreferences(
-                    option0.IsOn,
-                    option1.IsOn,
-                    option2.IsOn,
-                    option3.IsOn,
-                    option4.IsOn,
-                    option5.IsOn,
-                    option6.IsOn,
-                    option7.IsOn,
-                    option8.IsOn,
-                    option9.IsOn,
-                    option10.IsOn,
-                    option11.IsOn,
-                    downloadValue, writeValue, variables,
-                    new LaunchHooks(Command(pre.Text), Command(wrapper.Text), Command(post.Text)));
+                var current = extraPreferences ?? values;
+                var next = current with
+                {
+                    max_concurrent_downloads = downloadValue,
+                    max_concurrent_writes = writeValue,
+                    custom_env_vars = variables,
+                    hooks = new LaunchHooks(Command(pre.Text), Command(wrapper.Text), Command(post.Text)),
+                };
                 await PreferenceCall<JsonElement>(new { action = "save", values = next });
                 ApplyPreferences(next);
                 SetSettingsStatus(status, Tr("Налаштування збережено."));
@@ -167,7 +241,7 @@ public sealed partial class MainWindow
         }, waitForCore: true);
         form.Children.Add(save);
         form.Children.Add(status);
-        BehaviorSection.Content = form;
+        AdvancedLaunchSection.Content = form;
     }, waitForCore: true);
 
     private Task LoadStorageSettings() => Run(async () =>

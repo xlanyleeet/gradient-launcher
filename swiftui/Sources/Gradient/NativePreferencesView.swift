@@ -81,7 +81,6 @@ struct NativePreferencesView: View {
     private func library(_ draft: Binding<NativePreferences>) -> some View {
         Group {
             Section(tr("Вигляд бібліотеки")) {
-                Toggle(tr("Компактна бібліотека"), isOn: draft.compact_instance_cards)
                 Toggle(tr("Показувати час гри"), isOn: draft.show_play_time)
                 Toggle(tr("Показувати швидкий перехід"), isOn: draft.show_jump_in)
                 Toggle(tr("Приховувати встановлені збірки в каталозі"), isOn: draft.hide_installed_modpacks)

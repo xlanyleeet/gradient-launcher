@@ -97,6 +97,7 @@ struct LauncherView: View {
     @State var quickIconTask: Task<Void, Never>?
     @State var quickExpanded = true
     @State var showPackContent = false
+    @State var allowPackEdit = false
     @State var contentSearch = ""
     @State var contentFilter = "all"
     @State var includeSnapshots = false
@@ -121,12 +122,15 @@ struct LauncherView: View {
     @State var logWasRunning = false
     @State var status = ""
     @State var busy = false
+    @State var preparingProfileID: String?
+    @State var stoppingProfileID: String?
     @State var pendingRefresh = false
     @State var actionRevision = 0
     @State var tab = ProfileTab.content
     @State var loadedTab: String?
     @State var loadingTab: String?
     @State var content: [ContentEntry] = []
+    @State var busyContentIDs: Set<String> = []
     @State var worlds: [WorldEntry] = []
     @State var screenshots: [Screenshot] = []
     @State var selectedScreenshot = ""
@@ -154,7 +158,6 @@ struct LauncherView: View {
     @State var accountToRemove: Account?
     @State var crashDiagnosis: CrashDiagnosis?
     @State var uploadedLogURL: URL?
-    @State var processMemory: ProcessMemory?
     @State var profileSizeBytes: UInt64?
     @State var droppedZipURL: URL?
     @State var droppedSkinURL: URL?
@@ -254,16 +257,6 @@ struct LauncherView: View {
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             handleFileDrop(providers)
         }
-        .task(id: profile?.running == true ? profile?.id : nil) {
-            processMemory = nil
-            guard let runningProfile = profile, runningProfile.running else { return }
-            while !Task.isCancelled {
-                if let mem = try? await core.call("process_memory", ["id": runningProfile.id], as: ProcessMemory.self) {
-                    processMemory = mem
-                }
-                try? await Task.sleep(for: .seconds(3))
-            }
-        }
     }
 
     var launcherConfirmations: some View {
@@ -333,7 +326,7 @@ struct LauncherView: View {
             set: { if !$0 { pendingRemoval = nil } }
         ), presenting: pendingRemoval) { removal in
             Button(tr("Видалити"), role: .destructive) {
-                mutate("remove_content", ["id": removal.profileID, "path": removal.entry.path])
+                removeContentEntry(profileID: removal.profileID, entry: removal.entry)
             }
             Button(tr("Скасувати"), role: .cancel) {}
         } message: { removal in
@@ -605,7 +598,8 @@ struct LauncherView: View {
                     core: core,
                     profileID: selectedID,
                     profiles: profiles.map {
-                        DiscoverProfile(id: $0.id, name: $0.name, running: $0.running, quarantined: $0.quarantined)
+                        DiscoverProfile(id: $0.id, name: $0.name, version: $0.version, loader: $0.loader,
+                                        icon: $0.icon, running: $0.running, quarantined: $0.quarantined)
                     },
                     incomingLink: $catalogLink,
                     back: returnToLibrary,
@@ -630,6 +624,7 @@ struct LauncherView: View {
                     profileIconPath: profile.icon,
                     isModpack: profile.is_modpack == true,
                     showPackContent: $showPackContent,
+                    allowPackEdit: $allowPackEdit,
                     back: { profileSettings = false },
                     onChangeIcon: { changeProfileIcon(profile) },
                     onOpenGroups: {

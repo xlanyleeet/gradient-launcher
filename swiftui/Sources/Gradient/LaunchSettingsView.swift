@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 private struct LaunchSettings: Codable {
@@ -248,6 +249,55 @@ struct LaunchSettingsView: View {
                     .padding(.vertical, 4)
                 }
             }
+            Section(tr("Інші проєкти")) {
+                HStack(spacing: 12) {
+                    if let url = Bundle.module.url(forResource: "GradientMC", withExtension: "png"),
+                       let img = NSImage(contentsOf: url) {
+                        Image(nsImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 28, height: 28)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("gradient-mc").fontWeight(.semibold)
+                        Text(tr("Сервер мініігор · gg.gradient-mc.com"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(tr("Копіювати IP")) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString("gg.gradient-mc.com", forType: .string)
+                    }
+                    if let site = URL(string: "https://gradient-mc.com/") {
+                        Link(tr("Сайт"), destination: site)
+                    }
+                }
+                .padding(.vertical, 2)
+
+                HStack(spacing: 12) {
+                    if let url = Bundle.module.url(forResource: "GradientMonitoring", withExtension: "png"),
+                       let img = NSImage(contentsOf: url) {
+                        Image(nsImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 28, height: 28)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Gradient Monitoring").fontWeight(.semibold)
+                        Text(tr("Моніторинг майнкрафт проєктів"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if let site = URL(string: "https://monitoring.gradient-mc.com/") {
+                        Link(tr("Відкрити"), destination: site)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
             Section(tr("Що нового")) {
                 if let whatsNew {
                     HStack {
@@ -260,9 +310,7 @@ struct LaunchSettingsView: View {
                             Link(tr("Релізи на GitHub"), destination: releaseURL)
                         }
                     }
-                    Text(whatsNew.body)
-                        .font(.callout)
-                        .textSelection(.enabled)
+                    ProjectDescription(whatsNew.body)
                 } else {
                     ProgressView().controlSize(.small)
                 }

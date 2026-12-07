@@ -1,8 +1,12 @@
+import AppKit
 import SwiftUI
 
 struct DiscoverProfile: Identifiable, Hashable {
     let id: String
     let name: String
+    let version: String
+    let loader: String
+    let icon: String?
     let running: Bool
     let quarantined: Bool
 }
@@ -28,6 +32,8 @@ struct DiscoverView: View {
         let icon: URL?
         let address: String?
         let url: URL?
+        let downloads: UInt64?
+        let categories: [String]?
     }
 
     private struct LinkedProject: Decodable {
@@ -107,6 +113,9 @@ struct DiscoverView: View {
     @State private var status = ""
     @State private var busy = false
     @State private var serverProfileID = ""
+    @State private var installModalProject: ProjectSelection?
+    @State private var modalStates: [String: String] = [:]
+    @State private var modalError = ""
 
     private var showingProject: Bool { selected != nil || selectedServer != nil }
     private var activeServerProfile: DiscoverProfile? {
@@ -131,6 +140,9 @@ struct DiscoverView: View {
         .animation(reduceMotion ? nil : .default, value: showingProject)
         .sheet(item: $screenshotGallery) { gallery in
             ScreenshotViewer(urls: gallery.urls, position: gallery.position)
+        }
+        .sheet(item: $installModalProject) { project in
+            installProfileSheet(project)
         }
         .toolbar {
             ToolbarItem(placement: .navigation) {
@@ -279,9 +291,20 @@ struct DiscoverView: View {
                             Text(details.description)
                             projectMetadata(details)
                         }
-                        if versions.isEmpty {
-                            Text(hit.kind != "modpack" && hit.profile == nil ?
-                                 tr("Виберіть профіль для встановлення контенту.") : tr("Сумісних версій немає."))
+                        if hit.kind != "modpack" {
+                            if profiles.isEmpty {
+                                Text(tr("Профілів ще немає."))
+                            } else {
+                                Button(tr("Встановити")) {
+                                    modalStates = [:]
+                                    modalError = ""
+                                    installModalProject = hit
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .padding(.top, 12)
+                            }
+                        } else if versions.isEmpty {
+                            Text(tr("Сумісних версій немає."))
                         } else {
                             projectReleaseControls(hit)
                         }
@@ -429,7 +452,15 @@ struct DiscoverView: View {
                 if !status.isEmpty { Text(status).font(.caption).lineLimit(1) }
             }
             Spacer()
-            if installing {
+            if hit.kind != "modpack" {
+                Button(tr("Встановити")) {
+                    modalStates = [:]
+                    modalError = ""
+                    installModalProject = hit
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(profiles.isEmpty)
+            } else if installing {
                 ProgressView().controlSize(.small)
             } else if !versions.isEmpty {
                 Button(tr("Встановити")) {
@@ -609,18 +640,59 @@ struct DiscoverView: View {
                     } else if submittedKind == "server" { selectedServer = hit }
                     else { showVersions(hit) }
                 } label: {
-                    HStack(alignment: .top, spacing: 12) {
+                    HStack(alignment: .center, spacing: 14) {
                         AsyncImage(url: hit.icon?.scheme == "https" ? hit.icon : nil) { image in
-                            image.resizable().scaledToFit()
+                            image.resizable().scaledToFill()
                         } placeholder: {
-                            Image(systemName: "shippingbox").foregroundStyle(.secondary)
+                            Image(systemName: "shippingbox")
+                                .font(.title2)
+                                .foregroundStyle(.secondary)
                         }
-                        .frame(width: 44, height: 44)
+                        .frame(width: 60, height: 60)
+                        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
                         .accessibilityHidden(true)
+
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(hit.name).font(.headline)
-                            Text(hit.author).foregroundStyle(.secondary)
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(hit.name).font(.headline).lineLimit(1)
+                                if !hit.author.isEmpty {
+                                    Text(tr("від {0}", hit.author))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
                             Text(hit.description)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                            if let categories = hit.categories, !categories.isEmpty {
+                                HStack(spacing: 6) {
+                                    ForEach(Array(categories.prefix(4)), id: \.self) { category in
+                                        Text(category)
+                                            .font(.caption2)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(.quaternary, in: Capsule())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(.top, 2)
+                            }
+                        }
+
+                        Spacer(minLength: 8)
+
+                        VStack(alignment: .trailing, spacing: 6) {
+                            if let downloads = hit.downloads {
+                                Label(formatCompactCount(downloads), systemImage: "arrow.down.circle")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -637,6 +709,15 @@ struct DiscoverView: View {
                     .disabled(busy || targetProfile.running || targetProfile.quarantined)
                 }
             }
+            .padding(12)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(.quaternary.opacity(0.32))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(.separator.opacity(0.45))
+            )
         }
     }
 
@@ -784,7 +865,7 @@ struct DiscoverView: View {
         projectDetails = try await core.call("discover", values, as: ProjectDetails.self)
         values["action"] = "versions"
         values["profile"] = project.profile
-        if project.kind != "modpack" && project.profile == nil {
+        if project.kind != "modpack" {
             versions = []
         } else {
             versions = try await core.call("discover", values, as: [Version].self)
@@ -838,5 +919,97 @@ struct DiscoverView: View {
         status = message
         defer { busy = false }
         do { try await action() } catch { status = error.localizedDescription }
+    }
+
+    private func installProfileSheet(_ project: ProjectSelection) -> some View {
+        let sortedProfiles = profiles.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text(tr("Встановити {0}", project.name)).font(.headline)
+                Spacer()
+                Button(tr("Закрити")) { installModalProject = nil }
+                    .keyboardShortcut(.cancelAction)
+            }
+            if !modalError.isEmpty {
+                Text(modalError).font(.callout).foregroundStyle(.red)
+            }
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(sortedProfiles) { targetProfile in
+                        HStack(spacing: 12) {
+                            Group {
+                                if let iconPath = targetProfile.icon, let img = NSImage(contentsOfFile: iconPath) {
+                                    Image(nsImage: img).resizable().scaledToFill()
+                                } else {
+                                    Image(systemName: "shippingbox").foregroundStyle(.secondary)
+                                }
+                            }
+                            .frame(width: 36, height: 36)
+                            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(targetProfile.name).font(.headline).lineLimit(1)
+                                Text("\(targetProfile.version) · \(targetProfile.loader)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Spacer(minLength: 8)
+
+                            let state = modalStates[targetProfile.id]
+                            if targetProfile.running {
+                                Text(tr("Запущено")).font(.caption).foregroundStyle(.secondary)
+                            } else if targetProfile.quarantined || state == "incompatible" {
+                                Text(tr("Несумісно")).font(.caption).foregroundStyle(.secondary)
+                            } else if state == "installed" {
+                                Text(tr("Встановлено")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            } else if state == "installing" {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Button(tr("Встановити")) {
+                                    Task { await installIntoProfile(project, profile: targetProfile) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.32)))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator.opacity(0.45)))
+                    }
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 480, minHeight: 280, maxHeight: 460)
+    }
+
+    @MainActor private func installIntoProfile(_ project: ProjectSelection, profile: DiscoverProfile) async {
+        modalStates[profile.id] = "installing"
+        modalError = ""
+        do {
+            let compat = try await core.call("discover", [
+                "action": "versions", "project": project.id, "kind": project.kind, "profile": profile.id
+            ], as: [Version].self)
+            let chosen = project.preferredVersion.flatMap { pref in compat.first(where: { $0.id == pref }) } ?? compat.first
+            guard let chosen else {
+                modalStates[profile.id] = "incompatible"
+                return
+            }
+            _ = try await core.call("discover", [
+                "action": "install", "project": project.id, "version": chosen.id, "kind": project.kind, "profile": profile.id
+            ], as: EmptyReply.self)
+            modalStates[profile.id] = "installed"
+            installed()
+        } catch {
+            modalStates[profile.id] = nil
+            modalError = error.localizedDescription
+        }
+    }
+
+    private func formatCompactCount(_ count: UInt64) -> String {
+        if count >= 1_000_000 { return String(format: "%.1fM", Double(count) / 1_000_000.0) }
+        if count >= 1_000 { return String(format: "%.1fK", Double(count) / 1_000.0) }
+        return "\(count)"
     }
 }

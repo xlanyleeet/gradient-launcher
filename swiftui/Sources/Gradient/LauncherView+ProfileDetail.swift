@@ -26,11 +26,8 @@ extension LauncherView {
                             profileStatColumn(label: "MINECRAFT", value: entry.version)
                             profileStatColumn(label: tr("ЗАВАНТАЖУВАЧ"), value: formattedLoader(entry.loader))
                             profileStatColumn(label: tr("ЧАС ГРИ"), value: formattedPlaytime(entry.play_seconds))
-                            profileStatColumn(label: tr("ОСТАННІЙ ЗАПУСК"), value: entry.last_played ?? "—")
+                            profileStatColumn(label: tr("ОСТАННІЙ ЗАПУСК"), value: formattedRelativeDate(entry.last_played))
                             profileStatColumn(label: tr("РОЗМІР"), value: formattedBytes(profileSizeBytes))
-                            if entry.running, let used = processMemory?.used_mib, let max = processMemory?.max_mib {
-                                profileStatColumn(label: tr("ОЗП"), value: "\(used) / \(max) МіБ")
-                            }
                             Spacer(minLength: 0)
                         }
                         .padding(.vertical, 2)
@@ -328,7 +325,48 @@ extension LauncherView {
                     }
                     ForEach(visible) { entry in contentRow(profile, entry) }
                 } else {
-                    if worlds.isEmpty { Text(tr("Світів ще немає.")) }
+                    if worlds.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "globe")
+                                .font(.system(size: 28))
+                                .foregroundStyle(.secondary)
+                            Text(tr("Світів ще немає."))
+                                .font(.headline)
+                            Text(tr("Запустіть Minecraft і створіть одиночний світ, щоб він з’явився тут."))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 420)
+                            HStack(spacing: 8) {
+                                Button(tr("Грати")) {
+                                    mutate("play", ["id": profile.id])
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(busy || profile.running || profile.quarantined)
+                                Button(tr("Відкрити папку профілю")) {
+                                    Task {
+                                        await perform {
+                                            let path = try await core.call("profile_folder", ["id": profile.id], as: String.self)
+                                            if !NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true)) {
+                                                status = tr("Не вдалося відкрити папку профілю.")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.vertical, 28)
+                        .padding(.horizontal, 20)
+                        .frame(maxWidth: .infinity)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(.quaternary.opacity(0.35))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(.separator.opacity(0.5))
+                        )
+                    }
                     ForEach(worlds) { world in worldRow(profile, world) }
                 }
             } else {
@@ -478,17 +516,18 @@ extension LauncherView {
             }
             Spacer(minLength: 8)
             let isManaged = entry.locked || entry.synced || (entry.pack_default ?? false)
-            let canEdit = !profile.running && !profile.quarantined && !entry.path.isEmpty && (!isManaged || showPackContent)
+            let canEdit = !profile.running && !profile.quarantined && !entry.path.isEmpty && (!isManaged || allowPackEdit)
             let canUpdate = canEdit && entry.has_update
+            let itemBusy = busyContentIDs.contains(entry.id)
             HStack(spacing: 8) {
                 Button {
-                    mutate("update_content", ["id": profile.id, "path": entry.path])
+                    updateContentEntry(profile, entry: entry)
                 } label: {
                     Image(systemName: "arrow.triangle.2.circlepath")
                 }
                 .buttonStyle(.borderless)
                 .foregroundStyle(canUpdate ? Color.accentColor : .secondary)
-                .disabled(!canUpdate || busy)
+                .disabled(!canUpdate || busy || itemBusy)
                 .help(canUpdate ? tr("Оновити до сумісної версії") : tr("Немає сумісного оновлення"))
 
                 if entry.can_choose_version {
@@ -496,20 +535,17 @@ extension LauncherView {
                         modVersion = .init(profileID: profile.id, path: entry.path,
                                            name: entry.name, version: entry.version)
                     }
-                    .disabled(!canEdit || busy)
+                    .disabled(!canEdit || busy || itemBusy)
                 }
                 Toggle("", isOn: Binding(
                     get: { entry.enabled },
                     set: { enabled in
-                        mutate("set_content_enabled", [
-                            "id": profile.id, "path": entry.path,
-                            "action": enabled ? "enable" : "disable"
-                        ])
+                        toggleContentEnabled(profile, entry: entry, enabled: enabled)
                     }
                 ))
                 .labelsHidden()
                 .toggleStyle(.switch)
-                .disabled(!canEdit || busy)
+                .disabled(!canEdit || busy || itemBusy)
 
                 Button {
                     pendingRemoval = (profile.id, entry)
@@ -517,7 +553,7 @@ extension LauncherView {
                     Image(systemName: "trash")
                 }
                 .buttonStyle(.borderless)
-                .disabled(!canEdit || busy)
+                .disabled(!canEdit || busy || itemBusy)
                 .help(tr("Видалити"))
             }
         }
@@ -525,10 +561,74 @@ extension LauncherView {
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }
 
+    func toggleContentEnabled(_ profile: Profile, entry: ContentEntry, enabled: Bool) {
+        let entryID = entry.id
+        guard !busyContentIDs.contains(entryID), entry.enabled != enabled else { return }
+        busyContentIDs.insert(entryID)
+        Task {
+            defer { busyContentIDs.remove(entryID) }
+            do {
+                _ = try await core.call("set_content_enabled", [
+                    "id": profile.id,
+                    "path": entry.path,
+                    "action": enabled ? "enable" : "disable"
+                ], as: EmptyReply.self)
+                if let idx = content.firstIndex(where: { $0.id == entryID }) {
+                    var updated = content[idx]
+                    updated.enabled = enabled
+                    if !enabled {
+                        if !updated.path.lowercased().hasSuffix(".disabled") {
+                            updated.path += ".disabled"
+                        }
+                    } else if updated.path.lowercased().hasSuffix(".disabled") {
+                        updated.path = String(updated.path.dropLast(".disabled".count))
+                    }
+                    content[idx] = updated
+                }
+            } catch {
+                status = error.localizedDescription
+            }
+        }
+    }
+
+    func updateContentEntry(_ profile: Profile, entry: ContentEntry) {
+        let entryID = entry.id
+        guard !busyContentIDs.contains(entryID) else { return }
+        busyContentIDs.insert(entryID)
+        Task {
+            defer { busyContentIDs.remove(entryID) }
+            do {
+                _ = try await core.call("update_content", ["id": profile.id, "path": entry.path], as: EmptyReply.self)
+                if let idx = content.firstIndex(where: { $0.id == entryID }) {
+                    var updated = content[idx]
+                    updated.has_update = false
+                    content[idx] = updated
+                }
+            } catch {
+                status = error.localizedDescription
+            }
+        }
+    }
+
+    func removeContentEntry(profileID: String, entry: ContentEntry) {
+        let entryID = entry.id
+        guard !busyContentIDs.contains(entryID) else { return }
+        busyContentIDs.insert(entryID)
+        Task {
+            defer { busyContentIDs.remove(entryID) }
+            do {
+                _ = try await core.call("remove_content", ["id": profileID, "path": entry.path], as: EmptyReply.self)
+                content.removeAll { $0.id == entryID }
+            } catch {
+                status = error.localizedDescription
+            }
+        }
+    }
+
     func worldRow(_ profile: Profile, _ world: WorldEntry) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(world.name).font(.headline)
-            Text(tr("Остання гра · {0}", String(describing: world.last_played ?? "—"))).font(.callout)
+            Text(tr("Остання гра · {0}", formattedRelativeDate(world.last_played))).font(.callout)
             if !profile.running && !profile.quarantined {
                 HStack {
                     Button(tr("Відкрити світ")) {
@@ -605,18 +705,28 @@ extension LauncherView {
                             .foregroundStyle(.secondary)
                     }
                     HStack(spacing: 10) {
+                        let isPreparing = profile != nil && preparingProfileID == profile?.id
+                        let isStopping = profile != nil && stoppingProfileID == profile?.id
                         Button {
                             guard let profile else { return }
                             mutate(profile.running ? "stop" : "play", ["id": profile.id])
                         } label: {
-                            Label(profile?.running == true ? tr("Зупинити") : tr("Грати"),
-                                  systemImage: profile?.running == true ? "stop.fill" : "play.fill")
+                            Group {
+                                if isStopping {
+                                    Text(tr("Зупиняємо…"))
+                                } else if isPreparing {
+                                    Text(tr("Підготовка…"))
+                                } else {
+                                    Label(profile?.running == true ? tr("Зупинити") : tr("Грати"),
+                                          systemImage: profile?.running == true ? "stop.fill" : "play.fill")
+                                }
+                            }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 6)
                         }
                         .buttonStyle(.borderedProminent)
                         .buttonBorderShape(.capsule)
-                        .disabled(busy || profile == nil || (profile?.quarantined == true && profile?.running != true))
+                        .disabled(busy || isPreparing || isStopping || profile == nil || (profile?.quarantined == true && profile?.running != true))
                         if let profile {
                             Button {
                                 Task {
@@ -758,6 +868,40 @@ extension LauncherView {
         } catch { status = error.localizedDescription }
     }
 
+
+    func formattedRelativeDate(_ raw: String?) -> String {
+        guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "—" }
+        let prefix = String(raw.prefix(10))
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        guard let date = formatter.date(from: prefix) else { return raw }
+        let cal = Calendar.current
+        let start = cal.startOfDay(for: date)
+        let today = cal.startOfDay(for: Date())
+        let days = cal.dateComponents([.day], from: start, to: today).day ?? 0
+        if days <= 0 { return tr("Сьогодні") }
+        if days == 1 { return tr("Вчора") }
+        if days == 2 { return tr("Позавчора") }
+        if days < 7 { return days <= 4 ? tr("{0} дні тому", String(days)) : tr("{0} днів тому", String(days)) }
+        if days < 30 {
+            let weeks = days / 7
+            return weeks == 1 ? tr("Тиждень тому") : tr("{0} тижні тому", String(weeks))
+        }
+        if days < 365 {
+            let months = days / 30
+            if months == 1 { return tr("Місяць тому") }
+            return (2...4).contains(months) ? tr("{0} місяці тому", String(months)) : tr("{0} місяців тому", String(months))
+        }
+        let years = days / 365
+        if years == 1 { return tr("Рік тому") }
+        let mod10 = years % 10
+        let mod100 = years % 100
+        return (2...4).contains(mod10) && !(12...14).contains(mod100)
+            ? tr("{0} роки тому", String(years))
+            : tr("{0} років тому", String(years))
+    }
 
     func jobRow(_ job: Job) -> some View {
         let targetName = job.instance_id.map { id in

@@ -8,110 +8,112 @@ struct AddProfileSheet: View {
     let onImportLauncher: () -> Void
     @Environment(\.dismiss) private var dismiss
 
-    enum Tab: String, CaseIterable {
-        case create = "Новий профіль"
-        case mrpack = "Імпорт .mrpack"
-        case launcher = "З лаунчера"
-    }
-
-    @State private var tab: Tab = .create
     @State private var isDropTargeted = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text(tr("Додати профіль")).font(.title2.bold())
                 Spacer()
                 Button(tr("Закрити")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
             }
 
-            Picker("", selection: $tab) {
-                ForEach(Tab.allCases, id: \.self) { item in
-                    Text(tr(item.rawValue)).tag(item)
+            VStack(spacing: 10) {
+                actionCard(
+                    icon: "plus.square.on.square",
+                    title: tr("Новий профіль"),
+                    subtitle: tr("Створіть чистий профіль Minecraft з вибором версії та завантажувача."),
+                    highlighted: false
+                ) {
+                    dismiss()
+                    onCreateNew()
                 }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
 
-            switch tab {
-            case .create:
-                VStack(spacing: 14) {
-                    Image(systemName: "plus.square.on.square")
-                        .font(.system(size: 36))
-                        .foregroundStyle(Color.accentColor)
-                    Text(tr("Створіть чистий профіль Minecraft з вибором версії та завантажувача."))
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(.secondary)
-                    Button(tr("Створити профіль")) {
+                actionCard(
+                    icon: "arrow.down.doc",
+                    title: tr("Імпорт .mrpack"),
+                    subtitle: tr("Виберіть файл або перетягніть .mrpack сюди"),
+                    highlighted: isDropTargeted
+                ) {
+                    let panel = NSOpenPanel()
+                    panel.allowedContentTypes = [UTType(filenameExtension: "mrpack") ?? .data]
+                    panel.allowsMultipleSelection = false
+                    if panel.runModal() == .OK, let url = panel.url {
                         dismiss()
-                        onCreateNew()
+                        onImportFile(url)
                     }
-                    .buttonStyle(.borderedProminent)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .mrpack:
-                VStack(spacing: 14) {
-                    Image(systemName: "arrow.down.doc")
-                        .font(.system(size: 36))
-                        .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
-                    Text(tr("Перетягніть файл .mrpack сюди"))
-                        .font(.headline)
-                    Text(tr("або виберіть архів модпаку з диска"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Button(tr("Вибрати файл .mrpack")) {
-                        let panel = NSOpenPanel()
-                        panel.allowedContentTypes = [UTType(filenameExtension: "mrpack") ?? .data]
-                        panel.allowsMultipleSelection = false
-                        if panel.runModal() == .OK, let url = panel.url {
-                            dismiss()
-                            onImportFile(url)
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
+
+                actionCard(
+                    icon: "folder.badge.plus",
+                    title: tr("З іншого лаунчера"),
+                    subtitle: tr("Перенесіть існуючі профілі з Prism Launcher, MultiMC, ATLauncher, GDLauncher або CurseForge."),
+                    highlighted: false
+                ) {
+                    dismiss()
+                    onImportLauncher()
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(24)
-                .background(
-                    RoundedRectangle(cornerRadius: 12)
-                        .strokeBorder(
-                            isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.35),
-                            style: StrokeStyle(lineWidth: 2, dash: [6])
-                        )
-                        .background(
-                            RoundedRectangle(cornerRadius: 12)
-                                .fill(isDropTargeted ? Color.accentColor.opacity(0.08) : Color.clear)
-                        )
-                )
-                .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-                    guard let provider = providers.first else { return false }
-                    _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                        guard let url, url.pathExtension.lowercased() == "mrpack" else { return }
-                        DispatchQueue.main.async {
-                            dismiss()
-                            onImportFile(url)
-                        }
-                    }
-                    return true
-                }
-            case .launcher:
-                VStack(spacing: 14) {
-                    Image(systemName: "folder.badge.plus")
-                        .font(.system(size: 36))
-                        .foregroundStyle(Color.accentColor)
-                    Text(tr("Перенесіть існуючі профілі з Prism Launcher, MultiMC, ATLauncher, GDLauncher або CurseForge."))
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(.secondary)
-                    Button(tr("Вибрати лаунчер")) {
-                        dismiss()
-                        onImportLauncher()
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(24)
-        .frame(width: 480, height: 340)
+        .padding(22)
+        .frame(width: 470)
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            guard let provider = providers.first else { return false }
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                guard let url, url.pathExtension.lowercased() == "mrpack" else { return }
+                DispatchQueue.main.async {
+                    dismiss()
+                    onImportFile(url)
+                }
+            }
+            return true
+        }
+    }
+
+    private func actionCard(
+        icon: String,
+        title: String,
+        subtitle: String,
+        highlighted: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                Image(systemName: icon)
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 38, height: 38)
+                    .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.headline)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+
+                Spacer(minLength: 8)
+
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(highlighted ? Color.accentColor.opacity(0.1) : Color.secondary.opacity(0.08))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(highlighted ? Color.accentColor : Color.secondary.opacity(0.25), lineWidth: highlighted ? 1.5 : 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

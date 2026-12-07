@@ -18,6 +18,8 @@ pub struct LibraryView {
     quick_section: gtk4::Box,
     quick_box: gtk4::Box,
     flow_box: gtk4::FlowBox,
+    list_box: gtk4::ListBox,
+    compact_mode: Rc<std::cell::Cell<bool>>,
     empty_state: adw::StatusPage,
     scroll: gtk4::ScrolledWindow,
     filter: Rc<RefCell<String>>,
@@ -57,11 +59,20 @@ impl LibraryView {
         profiles_title.set_hexpand(true);
         profiles_header.append(&profiles_title);
 
-        let new_btn = gtk4::Button::with_label("Новий профіль");
-        new_btn.add_css_class("suggested-action");
-        let ctx_create = ctx.clone();
-        new_btn.connect_clicked(move |_| open_create_profile_dialog(&ctx_create));
-        profiles_header.append(&new_btn);
+        let cards_btn = gtk4::ToggleButton::new();
+        cards_btn.set_icon_name("view-grid-symbolic");
+        cards_btn.set_tooltip_text(Some("Картками"));
+        cards_btn.set_active(true);
+        let list_btn = gtk4::ToggleButton::new();
+        list_btn.set_icon_name("view-list-symbolic");
+        list_btn.set_tooltip_text(Some("Списком"));
+        list_btn.set_group(Some(&cards_btn));
+
+        let view_toggle_box = gtk4::Box::new(Orientation::Horizontal, 0);
+        view_toggle_box.add_css_class("linked");
+        view_toggle_box.append(&cards_btn);
+        view_toggle_box.append(&list_btn);
+        profiles_header.append(&view_toggle_box);
         content_box.append(&profiles_header);
 
         // Profiles grid
@@ -74,6 +85,13 @@ impl LibraryView {
         flow_box.set_homogeneous(true);
         flow_box.set_selection_mode(gtk4::SelectionMode::None);
         content_box.append(&flow_box);
+
+        // Profiles compact list
+        let list_box = gtk4::ListBox::new();
+        list_box.add_css_class("boxed-list");
+        list_box.set_selection_mode(gtk4::SelectionMode::None);
+        list_box.set_visible(false);
+        content_box.append(&list_box);
 
         let scroll = gtk4::ScrolledWindow::new();
         scroll.set_vexpand(true);
@@ -114,17 +132,43 @@ impl LibraryView {
         root.append(&scroll);
         root.append(&empty_state);
 
-        Self {
+        let compact_mode = Rc::new(std::cell::Cell::new(false));
+        let view = Self {
             root,
             ctx,
             quick_section,
             quick_box,
             flow_box,
+            list_box,
+            compact_mode,
             empty_state,
             scroll,
             filter: Rc::new(RefCell::new(String::new())),
             all_profiles: Rc::new(RefCell::new(Vec::new())),
+        };
+        {
+            let v = view.clone();
+            cards_btn.connect_toggled(move |btn| {
+                if btn.is_active() {
+                    v.compact_mode.set(false);
+                    v.flow_box.set_visible(true);
+                    v.list_box.set_visible(false);
+                    v.render_profiles();
+                }
+            });
         }
+        {
+            let v = view.clone();
+            list_btn.connect_toggled(move |btn| {
+                if btn.is_active() {
+                    v.compact_mode.set(true);
+                    v.flow_box.set_visible(false);
+                    v.list_box.set_visible(true);
+                    v.render_profiles();
+                }
+            });
+        }
+        view
     }
 
     pub fn set_filter(&self, query: &str) {
@@ -223,6 +267,9 @@ impl LibraryView {
         while let Some(child) = self.flow_box.first_child() {
             self.flow_box.remove(&child);
         }
+        while let Some(child) = self.list_box.first_child() {
+            self.list_box.remove(&child);
+        }
 
         let query = self.filter.borrow().clone();
         let profiles = self.all_profiles.borrow();
@@ -241,10 +288,58 @@ impl LibraryView {
         self.scroll.set_visible(!is_completely_empty);
         self.empty_state.set_visible(is_completely_empty);
 
-        for profile in filtered {
-            let card = self.build_profile_card(profile);
-            self.flow_box.insert(&card, -1);
+        if self.compact_mode.get() {
+            for profile in filtered {
+                let row = self.build_profile_list_row(profile);
+                self.list_box.append(&row);
+            }
+        } else {
+            for profile in filtered {
+                let card = self.build_profile_card(profile);
+                self.flow_box.insert(&card, -1);
+            }
         }
+    }
+
+    fn build_profile_list_row(&self, profile: Profile) -> adw::ActionRow {
+        let subtitle = format!("Minecraft {} · {}", profile.version, loader_display_name(&profile.loader));
+        let row = adw::ActionRow::builder()
+            .title(&profile.name)
+            .subtitle(&subtitle)
+            .activatable(true)
+            .build();
+        if let Some(tex) = profile.icon.as_deref().and_then(texture_from_path) {
+            let pic = gtk4::Picture::for_paintable(&tex);
+            pic.set_size_request(32, 32);
+            pic.set_content_fit(gtk4::ContentFit::Cover);
+            pic.add_css_class("avatar-image");
+            row.add_prefix(&pic);
+        } else {
+            row.add_prefix(&gtk4::Image::from_icon_name("applications-games-symbolic"));
+        }
+
+        if profile.running {
+            let running_pill = gtk4::Label::new(Some("Запущено"));
+            running_pill.add_css_class("pill-badge");
+            running_pill.add_css_class("badge-running");
+            running_pill.set_valign(Align::Center);
+            row.add_suffix(&running_pill);
+        } else if let Some(last) = &profile.last_played {
+            let formatted = crate::views::format_relative_date(last);
+            let last_lbl = gtk4::Label::new(Some(&formatted));
+            last_lbl.set_tooltip_text(Some(last));
+            last_lbl.add_css_class("caption");
+            last_lbl.add_css_class("muted-label");
+            last_lbl.set_valign(Align::Center);
+            row.add_suffix(&last_lbl);
+        }
+
+        let ctx_open = self.ctx.clone();
+        let prof_open = profile.clone();
+        row.connect_activated(move |_| {
+            ctx_open.open_profile(prof_open.clone());
+        });
+        row
     }
 
     fn build_profile_card(&self, profile: Profile) -> gtk4::Box {
@@ -322,7 +417,9 @@ impl LibraryView {
             q_pill.add_css_class("badge-offline");
             badges.append(&q_pill);
         } else if let Some(last) = &profile.last_played {
-            let last_lbl = gtk4::Label::new(Some(last));
+            let formatted = crate::views::format_relative_date(last);
+            let last_lbl = gtk4::Label::new(Some(&formatted));
+            last_lbl.set_tooltip_text(Some(last));
             last_lbl.add_css_class("caption");
             last_lbl.add_css_class("muted-label");
             badges.append(&last_lbl);
@@ -635,87 +732,82 @@ pub fn open_add_profile_window(ctx: &AppContext) {
         .title("Додати профіль")
         .modal(true)
         .transient_for(&ctx.window)
-        .default_width(500)
-        .default_height(380)
+        .default_width(470)
         .build();
 
     let toolbar = adw::ToolbarView::new();
-    let header = adw::HeaderBar::new();
-    let stack = adw::ViewStack::new();
-    let switcher = adw::ViewSwitcher::builder()
-        .stack(&stack)
-        .policy(adw::ViewSwitcherPolicy::Wide)
-        .build();
-    header.set_title_widget(Some(&switcher));
-    toolbar.add_top_bar(&header);
+    toolbar.add_top_bar(&adw::HeaderBar::new());
 
-    // Tab 1: New profile
-    let tab_new = gtk4::Box::new(Orientation::Vertical, 14);
-    tab_new.set_valign(Align::Center);
-    tab_new.set_halign(Align::Center);
-    tab_new.set_margin_start(24);
-    tab_new.set_margin_end(24);
-    let new_icon = gtk4::Image::from_icon_name("list-add-symbolic");
-    new_icon.set_pixel_size(40);
-    let new_desc = gtk4::Label::new(Some(
+    let body = gtk4::Box::new(Orientation::Vertical, 12);
+    body.set_margin_top(16);
+    body.set_margin_bottom(18);
+    body.set_margin_start(18);
+    body.set_margin_end(18);
+
+    let list = gtk4::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk4::SelectionMode::None);
+
+    let make_row = |title: &str, subtitle: &str, icon_name: &str| {
+        let row = adw::ActionRow::builder()
+            .title(title)
+            .subtitle(subtitle)
+            .subtitle_lines(2)
+            .activatable(true)
+            .build();
+        row.add_prefix(&gtk4::Image::from_icon_name(icon_name));
+        let chevron = gtk4::Image::from_icon_name("go-next-symbolic");
+        chevron.add_css_class("dim-label");
+        row.add_suffix(&chevron);
+        row
+    };
+
+    let row_new = make_row(
+        "Новий профіль",
         "Створіть чистий профіль Minecraft з вибором версії та завантажувача.",
-    ));
-    new_desc.set_wrap(true);
-    new_desc.set_justify(gtk4::Justification::Center);
-    new_desc.add_css_class("muted-label");
-    let new_btn = gtk4::Button::with_label("Створити профіль");
-    new_btn.add_css_class("suggested-action");
-    new_btn.add_css_class("pill");
+        "list-add-symbolic",
+    );
     let ctx_n = ctx.clone();
     let win_w1 = win.downgrade();
-    new_btn.connect_clicked(move |_| {
+    row_new.connect_activated(move |_| {
         if let Some(w) = win_w1.upgrade() {
             w.close();
         }
         open_create_profile_dialog(&ctx_n);
     });
-    tab_new.append(&new_icon);
-    tab_new.append(&new_desc);
-    tab_new.append(&new_btn);
-    stack.add_titled(&tab_new, Some("new"), "Новий профіль");
+    list.append(&row_new);
 
-    // Tab 2: Import .mrpack with Drag & Drop
-    let tab_mrpack = gtk4::Box::new(Orientation::Vertical, 14);
-    tab_mrpack.set_margin_top(20);
-    tab_mrpack.set_margin_bottom(20);
-    tab_mrpack.set_margin_start(24);
-    tab_mrpack.set_margin_end(24);
-    let drop_box = gtk4::Box::new(Orientation::Vertical, 12);
-    drop_box.add_css_class("drop-zone");
-    drop_box.set_vexpand(true);
-    drop_box.set_valign(Align::Fill);
-    let drop_inner = gtk4::Box::new(Orientation::Vertical, 10);
-    drop_inner.set_valign(Align::Center);
-    drop_inner.set_vexpand(true);
-    let d_icon = gtk4::Image::from_icon_name("folder-download-symbolic");
-    d_icon.set_pixel_size(40);
-    let d_title = gtk4::Label::new(Some("Перетягніть файл .mrpack сюди"));
-    d_title.add_css_class("title-4");
-    let d_sub = gtk4::Label::new(Some("або виберіть архів модпаку з диска"));
-    d_sub.add_css_class("caption");
-    d_sub.add_css_class("muted-label");
-    let d_btn = gtk4::Button::with_label("Вибрати файл .mrpack");
-    d_btn.add_css_class("suggested-action");
-    d_btn.add_css_class("pill");
-    d_btn.set_halign(Align::Center);
+    let row_mrpack = make_row(
+        "Імпорт .mrpack",
+        "Виберіть файл або перетягніть .mrpack сюди",
+        "folder-download-symbolic",
+    );
     let ctx_m = ctx.clone();
     let win_w2 = win.downgrade();
-    d_btn.connect_clicked(move |_| {
+    row_mrpack.connect_activated(move |_| {
         if let Some(w) = win_w2.upgrade() {
             w.close();
         }
         open_import_mrpack_dialog(&ctx_m);
     });
-    drop_inner.append(&d_icon);
-    drop_inner.append(&d_title);
-    drop_inner.append(&d_sub);
-    drop_inner.append(&d_btn);
-    drop_box.append(&drop_inner);
+    list.append(&row_mrpack);
+
+    let row_launcher = make_row(
+        "З іншого лаунчера",
+        "Перенесіть існуючі профілі з Prism Launcher, MultiMC, ATLauncher, GDLauncher або CurseForge.",
+        "folder-open-symbolic",
+    );
+    let ctx_l = ctx.clone();
+    let win_w3 = win.downgrade();
+    row_launcher.connect_activated(move |_| {
+        if let Some(w) = win_w3.upgrade() {
+            w.close();
+        }
+        open_import_launcher_dialog(&ctx_l);
+    });
+    list.append(&row_launcher);
+
+    body.append(&list);
 
     let drop_target = gtk4::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
     let ctx_drop = ctx.clone();
@@ -750,41 +842,9 @@ pub fn open_add_profile_window(ctx: &AppContext) {
         }
         false
     });
-    drop_box.add_controller(drop_target);
-    tab_mrpack.append(&drop_box);
-    stack.add_titled(&tab_mrpack, Some("mrpack"), "Імпорт .mrpack");
+    body.add_controller(drop_target);
 
-    // Tab 3: From launcher
-    let tab_lnch = gtk4::Box::new(Orientation::Vertical, 14);
-    tab_lnch.set_valign(Align::Center);
-    tab_lnch.set_halign(Align::Center);
-    tab_lnch.set_margin_start(24);
-    tab_lnch.set_margin_end(24);
-    let l_icon = gtk4::Image::from_icon_name("folder-open-symbolic");
-    l_icon.set_pixel_size(40);
-    let l_desc = gtk4::Label::new(Some(
-        "Перенесіть профілі з Prism Launcher, MultiMC, ATLauncher, GDLauncher або CurseForge.",
-    ));
-    l_desc.set_wrap(true);
-    l_desc.set_justify(gtk4::Justification::Center);
-    l_desc.add_css_class("muted-label");
-    let l_btn = gtk4::Button::with_label("Вибрати лаунчер");
-    l_btn.add_css_class("suggested-action");
-    l_btn.add_css_class("pill");
-    let ctx_l = ctx.clone();
-    let win_w3 = win.downgrade();
-    l_btn.connect_clicked(move |_| {
-        if let Some(w) = win_w3.upgrade() {
-            w.close();
-        }
-        open_import_launcher_dialog(&ctx_l);
-    });
-    tab_lnch.append(&l_icon);
-    tab_lnch.append(&l_desc);
-    tab_lnch.append(&l_btn);
-    stack.add_titled(&tab_lnch, Some("launcher"), "З лаунчера");
-
-    toolbar.set_content(Some(&stack));
+    toolbar.set_content(Some(&body));
     win.set_content(Some(&toolbar));
     win.present();
 }

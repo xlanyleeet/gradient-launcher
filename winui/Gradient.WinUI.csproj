@@ -24,6 +24,8 @@
              Link="Assets/PlayerHead.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets/Launcher.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets/Launcher.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets/GradientMC.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets/GradientMonitoring.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../core/apps/app/icons/apple.icon/Assets/Modrinth logo.svg"
              Link="Assets/Modrinth.svg" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../swiftui/Sources/Gradient/Resources/InterfaceStrings.json"

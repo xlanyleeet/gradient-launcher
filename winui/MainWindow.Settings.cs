@@ -292,7 +292,9 @@ public sealed partial class MainWindow
             ProfileSettingsUpdateModpackButton.Visibility = profile.is_modpack ? Visibility.Visible : Visibility.Collapsed;
             ProfileSettingsUpdateModpackButton.IsEnabled = profile is { is_modpack: true, running: false, quarantined: false };
             ProfileSettingsShowPackContent.Visibility = profile.is_modpack ? Visibility.Visible : Visibility.Collapsed;
-            ProfileSettingsShowPackContent.IsChecked = IsPackEditingUnlocked(profile.id);
+            ProfileSettingsShowPackContent.IsChecked = showPackContent;
+            ProfileSettingsAllowPackEdit.Visibility = profile.is_modpack ? Visibility.Visible : Visibility.Collapsed;
+            ProfileSettingsAllowPackEdit.IsChecked = IsPackEditingUnlocked(profile.id);
 
             ProfileSettingsGameVersion.ItemsSource = versionItems;
             ProfileSettingsGameVersion.SelectedItem = values.game_version ?? versionItems.FirstOrDefault();
@@ -374,10 +376,21 @@ public sealed partial class MainWindow
         if (loadingProfileSettings || ProfileSettingsPage.Visibility != Visibility.Visible) return;
         if (SelectedProfile is { } profile)
         {
-            var unlocked = ProfileSettingsShowPackContent.IsChecked == true;
+            var nextShowPack = ProfileSettingsShowPackContent.IsChecked == true;
+            var unlocked = ProfileSettingsAllowPackEdit.IsChecked == true;
+            var showChanged = showPackContent != nextShowPack;
+            showPackContent = nextShowPack;
             unlockedPackProfiles[profile.id] = unlocked;
-            showPackContent = unlocked;
-            RenderContentRows(profile);
+            if (showChanged)
+            {
+                loadedTab = null;
+                if (Equals(Details.SelectedItem, ContentTab))
+                    _ = Run(() => LoadProfileTab(profile));
+            }
+            else
+            {
+                RenderContentRows(profile);
+            }
         }
     }
 
@@ -423,7 +436,10 @@ public sealed partial class MainWindow
                 await core.Call<JsonElement>(new { method = "rename_profile", id = profile.id, name = newName });
 
             if (profile.is_modpack)
+            {
                 showPackContent = ProfileSettingsShowPackContent.IsChecked == true;
+                unlockedPackProfiles[profile.id] = ProfileSettingsAllowPackEdit.IsChecked == true;
+            }
 
             var chosenLoaderVersion = ProfileSettingsLoaderVersion.SelectedIndex <= 0
                 ? ""
@@ -610,5 +626,14 @@ public sealed partial class MainWindow
             catch (Exception error) { SetSettingsStatus(SettingsStatus, error.Message); }
             finally { SaveSettingsButton.IsEnabled = true; }
         });
+    }
+
+    private void CopyGradientMcIp(object sender, RoutedEventArgs e)
+    {
+        const string address = "gg.gradient-mc.com";
+        var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        data.SetText(address);
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
+        ShowAppToast(Tr("Адресу сервера скопійовано: {0}", address));
     }
 }

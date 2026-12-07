@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::models::{
     ContentItem, CrashAnalysis, InstalledModVersionsResponse, LogHistoryEntry,
-    ModpackVersionsResponse, ProcessMemoryInfo, Profile, ProfileFileEntry, ProfileLaunchSettings,
+    ModpackVersionsResponse, Profile, ProfileFileEntry, ProfileLaunchSettings,
     ProfileSizeInfo, ScreenshotEntry, ServerEntry, ServerPing, UpdateAllResult, UploadLogResponse,
     WorldEntry,
 };
@@ -22,9 +22,10 @@ pub struct ProfileView {
     pub root: gtk4::Box,
     ctx: AppContext,
     current_profile: Rc<RefCell<Option<Profile>>>,
+    preparing_profile_id: Rc<RefCell<Option<String>>>,
+    stopping_profile_id: Rc<RefCell<Option<String>>>,
     title_label: gtk4::Label,
     subtitle_label: gtk4::Label,
-    ram_badge: gtk4::Label,
     play_btn: gtk4::Button,
     content_list: gtk4::ListBox,
     zip_kind_drop: gtk4::DropDown,
@@ -32,9 +33,11 @@ pub struct ProfileView {
     servers_list: gtk4::ListBox,
     screenshots_flow: gtk4::FlowBox,
     files_list: gtk4::ListBox,
-    files_path_label: gtk4::Label,
+    files_breadcrumbs: gtk4::Box,
+    files_search_entry: gtk4::SearchEntry,
     files_up_btn: gtk4::Button,
     current_files_dir: Rc<RefCell<String>>,
+    loaded_files: Rc<RefCell<Vec<ProfileFileEntry>>>,
     log_buffer: gtk4::TextBuffer,
     log_text_view: gtk4::TextView,
     raw_log_text: Rc<RefCell<String>>,
@@ -53,7 +56,9 @@ pub struct ProfileView {
     cfg_game_ver: adw::EntryRow,
     cfg_loader: adw::ComboRow,
     cfg_loader_ver: adw::EntryRow,
+    cfg_show_pack_content: adw::SwitchRow,
     cfg_allow_pack_edit: adw::SwitchRow,
+    show_pack_content: std::rc::Rc<std::cell::Cell<bool>>,
     allow_pack_edit: std::rc::Rc<std::cell::Cell<bool>>,
     loading_cfg: std::rc::Rc<std::cell::Cell<bool>>,
 }
@@ -87,13 +92,6 @@ impl ProfileView {
         title_box.append(&title_label);
         title_box.append(&subtitle_label);
         top_bar.append(&title_box);
-
-        let ram_badge = gtk4::Label::new(None);
-        ram_badge.add_css_class("pill-badge");
-        ram_badge.add_css_class("ram-badge");
-        ram_badge.set_visible(false);
-        ram_badge.set_valign(Align::Center);
-        top_bar.append(&ram_badge);
 
         let folder_btn = gtk4::Button::from_icon_name("folder-open-symbolic");
         folder_btn.set_tooltip_text(Some("Відкрити папку профілю"));
@@ -234,13 +232,23 @@ impl ProfileView {
         let files_toolbar = gtk4::Box::new(Orientation::Horizontal, 8);
         let files_up_btn = gtk4::Button::from_icon_name("go-up-symbolic");
         files_up_btn.set_tooltip_text(Some("На рівень вище"));
-        let files_path_label = gtk4::Label::new(Some("/"));
-        files_path_label.set_halign(Align::Start);
-        files_path_label.set_hexpand(true);
-        files_path_label.add_css_class("muted-label");
+        let files_breadcrumbs = gtk4::Box::new(Orientation::Horizontal, 2);
+        files_breadcrumbs.set_valign(Align::Center);
+        let files_bc_scroll = gtk4::ScrolledWindow::new();
+        files_bc_scroll.set_hexpand(true);
+        files_bc_scroll.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Never);
+        files_bc_scroll.set_child(Some(&files_breadcrumbs));
+        let files_search_entry = gtk4::SearchEntry::new();
+        files_search_entry.set_placeholder_text(Some("Пошук файлів"));
+        files_search_entry.set_width_chars(22);
+        let files_folder_btn = gtk4::Button::from_icon_name("folder-open-symbolic");
+        files_folder_btn.set_tooltip_text(Some("Відкрити папку профілю"));
         let refresh_files_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
+        refresh_files_btn.set_tooltip_text(Some("Оновити"));
         files_toolbar.append(&files_up_btn);
-        files_toolbar.append(&files_path_label);
+        files_toolbar.append(&files_bc_scroll);
+        files_toolbar.append(&files_search_entry);
+        files_toolbar.append(&files_folder_btn);
         files_toolbar.append(&refresh_files_btn);
         files_tab.append(&files_toolbar);
 
@@ -323,6 +331,10 @@ impl ProfileView {
             .model(&ldr_model)
             .build();
         let cfg_loader_ver = adw::EntryRow::builder().title("Версія завантажувача").build();
+        let cfg_show_pack_content = adw::SwitchRow::builder()
+            .title("Показати вбудований контент")
+            .visible(false)
+            .build();
         let cfg_allow_pack_edit = adw::SwitchRow::builder()
             .title("Дозволити зміну стандартного контенту")
             .visible(false)
@@ -338,6 +350,7 @@ impl ProfileView {
             cfg_game_ver.upcast_ref(),
             cfg_loader.upcast_ref(),
             cfg_loader_ver.upcast_ref(),
+            cfg_show_pack_content.upcast_ref(),
             cfg_allow_pack_edit.upcast_ref(),
         ] {
             cfg_group.add(w);
@@ -359,9 +372,10 @@ impl ProfileView {
             root,
             ctx,
             current_profile: Rc::new(RefCell::new(None)),
+            preparing_profile_id: Rc::new(RefCell::new(None)),
+            stopping_profile_id: Rc::new(RefCell::new(None)),
             title_label,
             subtitle_label,
-            ram_badge,
             play_btn,
             content_list,
             zip_kind_drop,
@@ -369,9 +383,11 @@ impl ProfileView {
             servers_list,
             screenshots_flow,
             files_list,
-            files_path_label,
+            files_breadcrumbs,
+            files_search_entry,
             files_up_btn,
             current_files_dir: Rc::new(RefCell::new(String::new())),
+            loaded_files: Rc::new(RefCell::new(Vec::new())),
             log_buffer,
             log_text_view,
             raw_log_text: Rc::new(RefCell::new(String::new())),
@@ -389,7 +405,9 @@ impl ProfileView {
             cfg_game_ver,
             cfg_loader,
             cfg_loader_ver,
+            cfg_show_pack_content,
             cfg_allow_pack_edit,
+            show_pack_content: std::rc::Rc::new(std::cell::Cell::new(false)),
             allow_pack_edit: std::rc::Rc::new(std::cell::Cell::new(false)),
             loading_cfg: std::rc::Rc::new(std::cell::Cell::new(false)),
         };
@@ -426,6 +444,14 @@ impl ProfileView {
         {
             let v = view.clone();
             export_shots_btn.connect_clicked(move |_| v.export_screenshots());
+        }
+        {
+            let v = view.clone();
+            files_folder_btn.connect_clicked(move |_| v.open_folder());
+        }
+        {
+            let v = view.clone();
+            view.files_search_entry.connect_search_changed(move |_| v.render_files());
         }
         {
             let v = view.clone();
@@ -472,6 +498,13 @@ impl ProfileView {
         {
             let v = view.clone();
             clear_logs_btn.connect_clicked(move |_| v.clear_logs());
+        }
+        {
+            let v = view.clone();
+            view.cfg_show_pack_content.connect_active_notify(move |row| {
+                v.show_pack_content.set(row.is_active());
+                v.refresh_content();
+            });
         }
         {
             let v = view.clone();
@@ -583,14 +616,17 @@ impl ProfileView {
             profile.version,
             loader_display_name(&profile.loader)
         ));
-        self.update_play_button(profile.running, profile.quarantined);
+        self.update_play_button(&profile.id, profile.running, profile.quarantined);
+        self.show_pack_content.set(false);
+        self.cfg_show_pack_content.set_active(false);
+        self.cfg_show_pack_content
+            .set_visible(profile.is_modpack == Some(true));
         self.allow_pack_edit.set(false);
         self.cfg_allow_pack_edit.set_active(false);
         self.cfg_allow_pack_edit
             .set_visible(profile.is_modpack == Some(true));
         *self.current_profile.borrow_mut() = Some(profile.clone());
 
-        self.refresh_ram_badge();
         self.refresh_profile_size(&profile);
         self.refresh_content();
         self.refresh_worlds();
@@ -608,9 +644,8 @@ impl ProfileView {
         };
         if let Some(updated) = profiles.iter().find(|p| p.id == current_id) {
             self.title_label.set_text(&updated.name);
-            self.update_play_button(updated.running, updated.quarantined);
+            self.update_play_button(&updated.id, updated.running, updated.quarantined);
             *self.current_profile.borrow_mut() = Some(updated.clone());
-            self.refresh_ram_badge();
         }
     }
 
@@ -624,7 +659,6 @@ impl ProfileView {
             if self.log_history_drop.selected() == 0 {
                 self.refresh_logs();
             }
-            self.refresh_ram_badge();
         }
     }
 
@@ -691,48 +725,39 @@ impl ProfileView {
         });
     }
 
-    fn refresh_ram_badge(&self) {
-        let Some(profile) = self.current_profile.borrow().clone() else {
-            self.ram_badge.set_visible(false);
-            return;
-        };
-        if !profile.running {
-            self.ram_badge.set_visible(false);
-            return;
-        }
-        let this = self.clone();
-        glib::spawn_future_local(async move {
-            if let Ok(info) = this
-                .ctx
-                .core
-                .call::<ProcessMemoryInfo>(json!({
-                    "method": "process_memory",
-                    "id": profile.id
-                }))
-                .await
-            {
-                if let Some(used) = info.used_mib {
-                    this.ram_badge
-                        .set_text(&format!("RAM: {used} / {} МіБ", info.max_mib));
-                    this.ram_badge.set_visible(true);
-                } else {
-                    this.ram_badge.set_visible(false);
-                }
-            }
-        });
-    }
+    fn update_play_button(&self, profile_id: &str, running: bool, quarantined: bool) {
+        let is_preparing = self
+            .preparing_profile_id
+            .borrow()
+            .as_deref()
+            == Some(profile_id);
+        let is_stopping = self
+            .stopping_profile_id
+            .borrow()
+            .as_deref()
+            == Some(profile_id);
 
-    fn update_play_button(&self, running: bool, quarantined: bool) {
-        if running {
+        if is_stopping {
+            self.play_btn.set_label("Зупиняємо…");
+            self.play_btn.remove_css_class("suggested-action");
+            self.play_btn.add_css_class("destructive-action");
+            self.play_btn.set_sensitive(false);
+        } else if is_preparing {
+            self.play_btn.set_label("Підготовка…");
+            self.play_btn.remove_css_class("destructive-action");
+            self.play_btn.add_css_class("suggested-action");
+            self.play_btn.set_sensitive(false);
+        } else if running {
             self.play_btn.set_label("Зупинити");
             self.play_btn.remove_css_class("suggested-action");
             self.play_btn.add_css_class("destructive-action");
+            self.play_btn.set_sensitive(!quarantined);
         } else {
             self.play_btn.set_label("Грати");
             self.play_btn.remove_css_class("destructive-action");
             self.play_btn.add_css_class("suggested-action");
+            self.play_btn.set_sensitive(!quarantined);
         }
-        self.play_btn.set_sensitive(!quarantined);
     }
 
     fn profile_id(&self) -> Option<String> {
@@ -744,16 +769,28 @@ impl ProfileView {
             return;
         };
         let this = self.clone();
-        this.play_btn.set_sensitive(false);
+        if profile.running {
+            *this.stopping_profile_id.borrow_mut() = Some(profile.id.clone());
+        } else {
+            *this.preparing_profile_id.borrow_mut() = Some(profile.id.clone());
+        }
+        this.update_play_button(&profile.id, profile.running, profile.quarantined);
         glib::spawn_future_local(async move {
             let method = if profile.running { "stop" } else { "play" };
-            if let Err(err) = this
+            let result = this
                 .ctx
                 .core
                 .call::<serde_json::Value>(json!({ "method": method, "id": profile.id }))
-                .await
-            {
+                .await;
+            if this.preparing_profile_id.borrow().as_deref() == Some(profile.id.as_str()) {
+                *this.preparing_profile_id.borrow_mut() = None;
+            }
+            if this.stopping_profile_id.borrow().as_deref() == Some(profile.id.as_str()) {
+                *this.stopping_profile_id.borrow_mut() = None;
+            }
+            if let Err(err) = result {
                 this.ctx.show_toast(&err);
+                this.update_play_button(&profile.id, profile.running, profile.quarantined);
             }
             this.ctx.refresh_library();
         });
@@ -787,12 +824,18 @@ impl ProfileView {
         let Some(id) = self.profile_id() else {
             return;
         };
+        let include_pack = self
+            .current_profile
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| p.is_modpack == Some(true))
+            && self.show_pack_content.get();
         let this = self.clone();
         glib::spawn_future_local(async move {
             match this
                 .ctx
                 .core
-                .call::<Vec<ContentItem>>(json!({ "method": "content", "id": id, "include_pack": true }))
+                .call::<Vec<ContentItem>>(json!({ "method": "content", "id": id, "include_pack": include_pack }))
                 .await
             {
                 Ok(items) => this.render_content(&items),
@@ -851,6 +894,8 @@ impl ProfileView {
                 row.add_suffix(&managed);
             }
 
+            let current_path = Rc::new(RefCell::new(item.path.clone()));
+
             let upd_btn = gtk4::Button::from_icon_name("software-update-available-symbolic");
             upd_btn.add_css_class("flat");
             upd_btn.set_valign(Align::Center);
@@ -862,17 +907,17 @@ impl ProfileView {
             }));
             if can_update {
                 upd_btn.add_css_class("suggested-action");
-                let this = self.clone();
+                let ctx = self.ctx.clone();
                 let pid = id.clone();
-                let path = item.path.clone();
+                let path_ref = current_path.clone();
                 upd_btn.connect_clicked(move |btn| {
                     btn.set_sensitive(false);
-                    let this = this.clone();
+                    let ctx = ctx.clone();
                     let pid = pid.clone();
-                    let path = path.clone();
+                    let path = path_ref.borrow().clone();
+                    let btn_c = btn.clone();
                     glib::spawn_future_local(async move {
-                        match this
-                            .ctx
+                        match ctx
                             .core
                             .call::<serde_json::Value>(json!({
                                 "method": "update_content",
@@ -882,10 +927,14 @@ impl ProfileView {
                             .await
                         {
                             Ok(_) => {
-                                this.ctx.show_toast("Контент оновлено.");
-                                this.refresh_content();
+                                btn_c.remove_css_class("suggested-action");
+                                btn_c.set_tooltip_text(Some("Немає сумісного оновлення"));
+                                ctx.show_toast("Контент оновлено.");
                             }
-                            Err(err) => this.ctx.show_toast(&err),
+                            Err(err) => {
+                                btn_c.set_sensitive(true);
+                                ctx.show_toast(&err);
+                            }
                         }
                     });
                 });
@@ -898,9 +947,10 @@ impl ProfileView {
                 ver_btn.set_sensitive(can_edit);
                 let this = self.clone();
                 let pid = id.clone();
-                let path = item.path.clone();
+                let path_ref = current_path.clone();
                 let name = item.name.clone();
                 ver_btn.connect_clicked(move |_| {
+                    let path = path_ref.borrow().clone();
                     this.open_mod_version_dialog(&pid, &path, &name);
                 });
                 row.add_suffix(&ver_btn);
@@ -913,11 +963,12 @@ impl ProfileView {
             if can_edit {
                 let ctx = self.ctx.clone();
                 let pid = id.clone();
-                let path = item.path.clone();
+                let path_ref = current_path.clone();
                 toggle.connect_state_set(move |_, active| {
                     let ctx = ctx.clone();
                     let pid = pid.clone();
-                    let path = path.clone();
+                    let path_ref = path_ref.clone();
+                    let path = path_ref.borrow().clone();
                     glib::spawn_future_local(async move {
                         let action = if active { "enable" } else { "disable" };
                         if let Err(err) = ctx
@@ -931,6 +982,16 @@ impl ProfileView {
                             .await
                         {
                             ctx.show_toast(&err);
+                        } else {
+                            let mut p = path_ref.borrow_mut();
+                            if !active {
+                                if !p.to_ascii_lowercase().ends_with(".disabled") {
+                                    p.push_str(".disabled");
+                                }
+                            } else if p.to_ascii_lowercase().ends_with(".disabled") {
+                                let new_len = p.len() - ".disabled".len();
+                                p.truncate(new_len);
+                            }
                         }
                     });
                     glib::Propagation::Proceed
@@ -945,11 +1006,15 @@ impl ProfileView {
             if can_edit {
                 let this = self.clone();
                 let pid = id.clone();
-                let path = item.path.clone();
-                del_btn.connect_clicked(move |_| {
+                let path_ref = current_path.clone();
+                let row_ref = row.clone();
+                del_btn.connect_clicked(move |btn| {
+                    btn.set_sensitive(false);
                     let this = this.clone();
                     let pid = pid.clone();
-                    let path = path.clone();
+                    let path = path_ref.borrow().clone();
+                    let row_c = row_ref.clone();
+                    let btn_c = btn.clone();
                     glib::spawn_future_local(async move {
                         if let Err(err) = this
                             .ctx
@@ -961,9 +1026,10 @@ impl ProfileView {
                             }))
                             .await
                         {
+                            btn_c.set_sensitive(true);
                             this.ctx.show_toast(&err);
                         } else {
-                            this.refresh_content();
+                            this.content_list.remove(&row_c);
                         }
                     });
                 });
@@ -1162,9 +1228,14 @@ impl ProfileView {
                     return;
                 }
                 for world in worlds {
+                    let last_text = world
+                        .last_played
+                        .as_deref()
+                        .map(crate::views::format_relative_date)
+                        .unwrap_or_default();
                     let row = adw::ActionRow::builder()
                         .title(&world.name)
-                        .subtitle(world.last_played.as_deref().unwrap_or(""))
+                        .subtitle(&last_text)
                         .build();
                     let open_btn = gtk4::Button::with_label("Грати");
                     open_btn.set_valign(Align::Center);
@@ -1495,16 +1566,16 @@ impl ProfileView {
             return;
         };
         let dir_owned = dir.to_owned();
+        let navigated = *self.current_files_dir.borrow() != dir_owned;
         *self.current_files_dir.borrow_mut() = dir_owned.clone();
-        self.files_path_label
-            .set_text(&format!("/{}", dir_owned));
+        if navigated && !self.files_search_entry.text().is_empty() {
+            self.files_search_entry.set_text("");
+        }
         self.files_up_btn.set_sensitive(!dir_owned.is_empty());
+        self.render_file_breadcrumbs(&dir_owned);
 
         let this = self.clone();
         glib::spawn_future_local(async move {
-            while let Some(child) = this.files_list.first_child() {
-                this.files_list.remove(&child);
-            }
             match this
                 .ctx
                 .core
@@ -1515,40 +1586,155 @@ impl ProfileView {
                 }))
                 .await
             {
-                Ok(entries) if !entries.is_empty() => {
-                    for entry in entries {
-                        let is_dir = entry.kind == "directory";
-                        let row = adw::ActionRow::builder()
-                            .title(&entry.name)
-                            .subtitle(if is_dir { "Папка" } else { "Файл" })
-                            .activatable(entry.kind != "symlink")
-                            .build();
-                        let icon = gtk4::Image::from_icon_name(if is_dir {
-                            "folder-symbolic"
-                        } else {
-                            "text-x-generic-symbolic"
-                        });
-                        row.add_prefix(&icon);
-
-                        let this_c = this.clone();
-                        let entry_c = entry.clone();
-                        row.connect_activated(move |_| {
-                            if entry_c.kind == "directory" {
-                                this_c.load_files(&entry_c.path);
-                            } else {
-                                this_c.open_file_editor(&entry_c);
-                            }
-                        });
-                        this.files_list.append(&row);
-                    }
-                }
-                Ok(_) => {
-                    let empty = adw::ActionRow::builder().title("Порожня папка").build();
-                    this.files_list.append(&empty);
+                Ok(mut entries) => {
+                    entries.sort_by(|a, b| {
+                        (b.kind == "directory")
+                            .cmp(&(a.kind == "directory"))
+                            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                    });
+                    *this.loaded_files.borrow_mut() = entries;
+                    this.render_files();
                 }
                 Err(err) => this.ctx.show_toast(&err),
             }
         });
+    }
+
+    fn render_file_breadcrumbs(&self, dir: &str) {
+        while let Some(child) = self.files_breadcrumbs.first_child() {
+            self.files_breadcrumbs.remove(&child);
+        }
+        let add_crumb = |label: &str, target: String, is_current: bool| {
+            let btn = gtk4::Button::with_label(label);
+            btn.add_css_class("flat");
+            if is_current {
+                btn.set_sensitive(false);
+            } else {
+                let this = self.clone();
+                btn.connect_clicked(move |_| this.load_files(&target));
+            }
+            self.files_breadcrumbs.append(&btn);
+        };
+
+        add_crumb("Корінь", String::new(), dir.is_empty());
+        if dir.is_empty() {
+            return;
+        }
+        let parts: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
+        let mut current = String::new();
+        for (i, part) in parts.iter().enumerate() {
+            if !current.is_empty() {
+                current.push('/');
+            }
+            current.push_str(part);
+            let sep = gtk4::Image::from_icon_name("go-next-symbolic");
+            sep.set_pixel_size(12);
+            sep.add_css_class("dim-label");
+            self.files_breadcrumbs.append(&sep);
+            add_crumb(part, current.clone(), i + 1 == parts.len());
+        }
+    }
+
+    fn render_files(&self) {
+        while let Some(child) = self.files_list.first_child() {
+            self.files_list.remove(&child);
+        }
+        let all_entries = self.loaded_files.borrow();
+        let query = self.files_search_entry.text().trim().to_lowercase();
+        let filtered: Vec<ProfileFileEntry> = all_entries
+            .iter()
+            .filter(|e| query.is_empty() || e.name.to_lowercase().contains(&query))
+            .cloned()
+            .collect();
+
+        if filtered.is_empty() {
+            let has_any = !all_entries.is_empty();
+            let box_empty = gtk4::Box::new(Orientation::Vertical, 8);
+            box_empty.set_halign(Align::Center);
+            box_empty.set_margin_top(24);
+            box_empty.set_margin_bottom(24);
+            let icon = gtk4::Image::from_icon_name(if has_any {
+                "edit-find-symbolic"
+            } else {
+                "folder-symbolic"
+            });
+            icon.set_pixel_size(28);
+            icon.add_css_class("dim-label");
+            let title = gtk4::Label::new(Some(if has_any {
+                "Нічого не знайдено."
+            } else {
+                "Порожня папка."
+            }));
+            title.add_css_class("heading");
+            box_empty.append(&icon);
+            box_empty.append(&title);
+            if has_any {
+                let reset = gtk4::Button::with_label("Скинути фільтри");
+                reset.set_halign(Align::Center);
+                let this = self.clone();
+                reset.connect_clicked(move |_| this.files_search_entry.set_text(""));
+                box_empty.append(&reset);
+            } else {
+                let sub = gtk4::Label::new(Some("У цій папці немає файлів або підпапок."));
+                sub.add_css_class("dim-label");
+                box_empty.append(&sub);
+                if !self.current_files_dir.borrow().is_empty() {
+                    let up = gtk4::Button::with_label("На рівень вище");
+                    up.set_halign(Align::Center);
+                    let this = self.clone();
+                    up.connect_clicked(move |_| {
+                        let current = this.current_files_dir.borrow().clone();
+                        let parent = current
+                            .rsplit_once('/')
+                            .map(|(p, _)| p.to_owned())
+                            .unwrap_or_default();
+                        this.load_files(&parent);
+                    });
+                    box_empty.append(&up);
+                }
+            }
+            self.files_list.append(&box_empty);
+            return;
+        }
+
+        for entry in filtered {
+            let row = adw::ActionRow::builder()
+                .title(&entry.name)
+                .activatable(entry.kind != "symlink")
+                .build();
+            let icon = gtk4::Image::from_icon_name(file_icon_name(&entry));
+            row.add_prefix(&icon);
+
+            if entry.kind == "directory" {
+                let chevron = gtk4::Image::from_icon_name("go-next-symbolic");
+                chevron.add_css_class("dim-label");
+                row.add_suffix(&chevron);
+            } else {
+                if entry.read_only {
+                    let ro = gtk4::Label::new(Some("Тільки читання"));
+                    ro.add_css_class("pill-badge");
+                    ro.set_valign(Align::Center);
+                    row.add_suffix(&ro);
+                }
+                if let Some(bytes) = entry.size {
+                    let size_lbl = gtk4::Label::new(Some(&format_file_bytes(bytes)));
+                    size_lbl.add_css_class("dim-label");
+                    size_lbl.set_valign(Align::Center);
+                    row.add_suffix(&size_lbl);
+                }
+            }
+
+            let this_c = self.clone();
+            let entry_c = entry.clone();
+            row.connect_activated(move |_| {
+                if entry_c.kind == "directory" {
+                    this_c.load_files(&entry_c.path);
+                } else {
+                    this_c.open_file_editor(&entry_c);
+                }
+            });
+            self.files_list.append(&row);
+        }
     }
 
     fn open_file_editor(&self, entry: &ProfileFileEntry) {
@@ -2400,4 +2586,35 @@ fn open_screenshot_lightbox(ctx: &AppContext, shots: Vec<ScreenshotEntry>, initi
 
     show_idx(*idx.borrow());
     dlg.present();
+}
+
+fn file_icon_name(entry: &ProfileFileEntry) -> &'static str {
+    if entry.kind == "directory" {
+        return "folder-symbolic";
+    }
+    let ext = std::path::Path::new(&entry.name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("json" | "json5" | "toml" | "cfg" | "conf" | "properties" | "yml" | "yaml" | "ini") => {
+            "text-x-script-symbolic"
+        }
+        Some("log" | "txt" | "md") => "text-x-generic-symbolic",
+        Some("jar" | "zip" | "gz" | "tar" | "mrpack") => "package-x-generic-symbolic",
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif") => "image-x-generic-symbolic",
+        _ => "application-x-generic-symbolic",
+    }
+}
+
+fn format_file_bytes(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} Б")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} КБ", bytes as f64 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.1} МБ", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.2} ГБ", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
 }

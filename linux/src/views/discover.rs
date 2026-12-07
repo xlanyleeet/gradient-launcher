@@ -208,16 +208,32 @@ impl DiscoverView {
         }
 
         for hit in hits {
-            let subtitle = if hit.author.is_empty() {
+            let mut meta_parts: Vec<String> = Vec::new();
+            if !hit.author.is_empty() {
+                meta_parts.push(format!("від {}", hit.author));
+            }
+            if !hit.categories.is_empty() {
+                meta_parts.push(hit.categories.iter().take(3).cloned().collect::<Vec<_>>().join(" · "));
+            }
+            let subtitle = if meta_parts.is_empty() {
                 hit.description.clone()
+            } else if hit.description.is_empty() {
+                meta_parts.join(" · ")
             } else {
-                format!("від {} · {}", hit.author, hit.description)
+                format!("{} — {}", meta_parts.join(" · "), hit.description)
             };
             let row = adw::ActionRow::builder()
                 .title(&hit.name)
                 .subtitle(&subtitle)
                 .subtitle_lines(2)
                 .build();
+
+            if let Some(downloads) = hit.downloads {
+                let dl = gtk4::Label::new(Some(&format!("↓ {}", format_compact_count(downloads))));
+                dl.add_css_class("pill-badge");
+                dl.set_valign(Align::Center);
+                row.add_suffix(&dl);
+            }
 
             if kind == "server" {
                 let join_btn = gtk4::Button::with_label("Приєднатися");
@@ -483,10 +499,136 @@ impl DiscoverView {
 
     fn prompt_install(&self, project_id: &str, project_name: &str, kind: &str) {
         let is_modpack = kind == "modpack";
-        let profiles = self.ctx.profiles.borrow().clone();
+        let mut profiles = self.ctx.profiles.borrow().clone();
         if !is_modpack && profiles.is_empty() {
             self.ctx
                 .show_toast("Спочатку створіть профіль у бібліотеці для встановлення контенту.");
+            return;
+        }
+
+        if !is_modpack {
+            profiles.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            let dlg = adw::Window::builder()
+                .title(&format!("Встановити {project_name}"))
+                .modal(true)
+                .transient_for(&self.ctx.window)
+                .default_width(480)
+                .default_height(420)
+                .build();
+            let toolbar = adw::ToolbarView::new();
+            toolbar.add_top_bar(&adw::HeaderBar::new());
+
+            let list = gtk4::ListBox::new();
+            list.add_css_class("boxed-list");
+            list.set_selection_mode(gtk4::SelectionMode::None);
+
+            for profile in profiles {
+                let row = adw::ActionRow::builder()
+                    .title(&profile.name)
+                    .subtitle(&format!("{} · {}", profile.version, crate::views::loader_display_name(&profile.loader)))
+                    .build();
+                if let Some(icon_path) = profile.icon.as_deref() {
+                    if let Some(tex) = crate::views::texture_from_path(icon_path) {
+                        let img = gtk4::Image::from_paintable(Some(&tex));
+                        img.set_pixel_size(32);
+                        row.add_prefix(&img);
+                    } else {
+                        row.add_prefix(&gtk4::Image::from_icon_name("application-x-executable-symbolic"));
+                    }
+                } else {
+                    row.add_prefix(&gtk4::Image::from_icon_name("application-x-executable-symbolic"));
+                }
+
+                if profile.running {
+                    let lbl = gtk4::Label::new(Some("Запущено"));
+                    lbl.add_css_class("dim-label");
+                    lbl.set_valign(Align::Center);
+                    row.add_suffix(&lbl);
+                } else if profile.quarantined {
+                    let lbl = gtk4::Label::new(Some("Несумісно"));
+                    lbl.add_css_class("dim-label");
+                    lbl.set_valign(Align::Center);
+                    row.add_suffix(&lbl);
+                } else {
+                    let btn = gtk4::Button::with_label("Встановити");
+                    btn.add_css_class("suggested-action");
+                    btn.set_valign(Align::Center);
+                    let ctx_i = self.ctx.clone();
+                    let pid_i = project_id.to_owned();
+                    let kind_i = kind.to_owned();
+                    let prof_id = profile.id.clone();
+                    let btn_c = btn.clone();
+                    btn.connect_clicked(move |_| {
+                        btn_c.set_sensitive(false);
+                        btn_c.set_label("Встановлюємо…");
+                        let ctx = ctx_i.clone();
+                        let pid = pid_i.clone();
+                        let kind = kind_i.clone();
+                        let prof = prof_id.clone();
+                        let btn_u = btn_c.clone();
+                        glib::spawn_future_local(async move {
+                            match ctx
+                                .core
+                                .call::<Vec<DiscoverVersion>>(json!({
+                                    "method": "discover",
+                                    "action": "versions",
+                                    "project": pid,
+                                    "kind": kind,
+                                    "profile": prof,
+                                }))
+                                .await
+                            {
+                                Ok(versions) => {
+                                    if let Some(first) = versions.into_iter().next() {
+                                        match ctx
+                                            .core
+                                            .call::<serde_json::Value>(json!({
+                                                "method": "discover",
+                                                "action": "install",
+                                                "project": pid,
+                                                "version": first.id,
+                                                "kind": kind,
+                                                "profile": prof,
+                                            }))
+                                            .await
+                                        {
+                                            Ok(_) => {
+                                                btn_u.set_label("Встановлено");
+                                                ctx.refresh_library();
+                                            }
+                                            Err(err) => {
+                                                ctx.show_toast(&err);
+                                                btn_u.set_sensitive(true);
+                                                btn_u.set_label("Встановити");
+                                            }
+                                        }
+                                    } else {
+                                        btn_u.set_label("Несумісно");
+                                    }
+                                }
+                                Err(err) => {
+                                    ctx.show_toast(&err);
+                                    btn_u.set_sensitive(true);
+                                    btn_u.set_label("Встановити");
+                                }
+                            }
+                        });
+                    });
+                    row.add_suffix(&btn);
+                }
+                list.append(&row);
+            }
+
+            let scroll = gtk4::ScrolledWindow::new();
+            scroll.set_vexpand(true);
+            scroll.set_margin_top(12);
+            scroll.set_margin_bottom(12);
+            scroll.set_margin_start(16);
+            scroll.set_margin_end(16);
+            scroll.set_child(Some(&list));
+            toolbar.set_content(Some(&scroll));
+            dlg.set_content(Some(&toolbar));
+            dlg.present();
             return;
         }
 
@@ -506,18 +648,7 @@ impl DiscoverView {
         body.set_margin_start(16);
         body.set_margin_end(16);
 
-        let profile_drop = if !is_modpack {
-            let names: Vec<&str> = profiles.iter().map(|p| p.name.as_str()).collect();
-            let drop = gtk4::DropDown::from_strings(&names);
-            let row = gtk4::Box::new(Orientation::Horizontal, 8);
-            row.append(&gtk4::Label::new(Some("Профіль:")));
-            drop.set_hexpand(true);
-            row.append(&drop);
-            body.append(&row);
-            Some(drop)
-        } else {
-            None
-        };
+        let profile_drop: Option<gtk4::DropDown> = None;
 
         let ver_list = gtk4::ListBox::new();
         ver_list.add_css_class("boxed-list");
@@ -644,5 +775,15 @@ impl DiscoverView {
             drop.connect_selected_notify(move |_| load_versions());
         }
         dlg.present();
+    }
+}
+
+fn format_compact_count(count: u64) -> String {
+    if count >= 1_000_000 {
+        format!("{:.1}M", count as f64 / 1_000_000.0)
+    } else if count >= 1_000 {
+        format!("{:.1}K", count as f64 / 1_000.0)
+    } else {
+        count.to_string()
     }
 }

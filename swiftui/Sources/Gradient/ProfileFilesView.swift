@@ -11,12 +11,14 @@ struct ProfileFilesView: View {
         let name: String
         let path: String
         let type: String
+        let size: UInt64?
         let readOnly: Bool
         var id: String { path }
     }
 
     @State private var entries: [Entry] = []
     @State private var directory = ""
+    @State private var search = ""
     @State private var selected: Entry?
     @State private var preview = ""
     @State private var original: String?
@@ -24,28 +26,84 @@ struct ProfileFilesView: View {
     @State private var status = ""
     @State private var busy = false
 
+    private var visibleEntries: [Entry] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sorted = entries.sorted { lhs, rhs in
+            if (lhs.type == "directory") != (rhs.type == "directory") {
+                return lhs.type == "directory"
+            }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+        guard !query.isEmpty else { return sorted }
+        return sorted.filter { $0.name.localizedCaseInsensitiveContains(query) }
+    }
+
+    private var breadcrumbParts: [(label: String, path: String)] {
+        let segments = directory.split(separator: "/").map(String.init)
+        var result: [(String, String)] = []
+        var current = ""
+        for segment in segments {
+            current = current.isEmpty ? segment : "\(current)/\(segment)"
+            result.append((segment, current))
+        }
+        return result
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Button(tr("На рівень вище"), systemImage: "arrow.up") {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Button {
                     let parent = directory.split(separator: "/").dropLast().joined(separator: "/")
                     Task { await load(parent) }
-                }
-                .disabled(directory.isEmpty || busy)
-                Text("/" + directory)
-                    .textSelection(.enabled)
-            }
-            if busy { ProgressView().controlSize(.small) }
-            if entries.isEmpty && !busy && status.isEmpty { Text(tr("Порожня папка.")) }
-            if !status.isEmpty { Text(status) }
-            ForEach(entries) { entry in
-                Button {
-                    Task { await open(entry) }
                 } label: {
-                    Label(entry.name, systemImage: entry.type == "directory" ? "folder" : "doc")
+                    Image(systemName: "arrow.up")
                 }
-                .buttonStyle(.borderless)
-                .disabled(busy || entry.type == "symlink")
+                .help(tr("На рівень вище"))
+                .disabled(directory.isEmpty || busy)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        breadcrumbButton(label: tr("Корінь"), targetPath: "", isCurrent: directory.isEmpty)
+                        ForEach(breadcrumbParts, id: \.path) { part in
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                            breadcrumbButton(label: part.label, targetPath: part.path, isCurrent: part.path == directory)
+                        }
+                    }
+                }
+
+                TextField(tr("Пошук файлів"), text: $search)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 190)
+
+                Button {
+                    Task { await openProfileFolder() }
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .help(tr("Відкрити папку профілю"))
+
+                Button {
+                    Task { await load(directory) }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .help(tr("Оновити"))
+                .disabled(busy)
+            }
+
+            if busy { ProgressView().controlSize(.small) }
+            if !status.isEmpty { Text(status).foregroundStyle(.secondary) }
+
+            if visibleEntries.isEmpty && !busy {
+                emptyStateCard
+            } else {
+                VStack(spacing: 6) {
+                    ForEach(visibleEntries) { entry in
+                        fileRow(entry)
+                    }
+                }
             }
         }
         .task(id: refresh) { await load(directory) }
@@ -81,12 +139,148 @@ struct ProfileFilesView: View {
         }
     }
 
+    @ViewBuilder
+    private func breadcrumbButton(label: String, targetPath: String, isCurrent: Bool) -> some View {
+        Button {
+            guard !isCurrent else { return }
+            Task { await load(targetPath) }
+        } label: {
+            Text(label)
+                .fontWeight(isCurrent ? .semibold : .regular)
+                .foregroundStyle(isCurrent ? .primary : .secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+        }
+        .buttonStyle(.plain)
+        .disabled(busy || isCurrent)
+    }
+
+    private func fileRow(_ entry: Entry) -> some View {
+        Button {
+            Task { await open(entry) }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: iconName(for: entry))
+                    .foregroundStyle(entry.type == "directory" ? .accent : .secondary)
+                    .frame(width: 18)
+                Text(entry.name)
+                    .fontWeight(entry.type == "directory" ? .semibold : .regular)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if entry.type == "directory" {
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                } else {
+                    if entry.readOnly {
+                        Text(tr("Тільки читання"))
+                            .font(.caption2)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(.quaternary, in: Capsule())
+                            .foregroundStyle(.secondary)
+                    }
+                    if let size = entry.size {
+                        Text(formatBytes(size))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(.quaternary.opacity(0.35))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(.separator.opacity(0.45))
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(busy || entry.type == "symlink")
+    }
+
+    private var emptyStateCard: some View {
+        let hasAny = !entries.isEmpty
+        return VStack(spacing: 10) {
+            Image(systemName: hasAny ? "magnifyingglass" : "folder")
+                .font(.system(size: 28))
+                .foregroundStyle(.secondary)
+            Text(hasAny ? tr("Нічого не знайдено.") : tr("Порожня папка."))
+                .font(.headline)
+            if hasAny {
+                Button(tr("Скинути фільтри")) { search = "" }
+            } else {
+                Text(tr("У цій папці немає файлів або підпапок."))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+                if !directory.isEmpty {
+                    Button(tr("На рівень вище")) {
+                        let parent = directory.split(separator: "/").dropLast().joined(separator: "/")
+                        Task { await load(parent) }
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 28)
+        .padding(.horizontal, 20)
+        .frame(maxWidth: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(.quaternary.opacity(0.35))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(.separator.opacity(0.5))
+        )
+    }
+
+    private func iconName(for entry: Entry) -> String {
+        if entry.type == "directory" { return "folder" }
+        switch URL(fileURLWithPath: entry.name).pathExtension.lowercased() {
+        case "json", "json5", "toml", "cfg", "conf", "properties", "yml", "yaml", "ini":
+            return "curlybraces"
+        case "log", "txt", "md":
+            return "doc.text"
+        case "jar", "zip", "gz", "tar", "mrpack":
+            return "doc.zipper"
+        case "png", "jpg", "jpeg", "webp", "gif":
+            return "photo"
+        default:
+            return "doc"
+        }
+    }
+
+    private func formatBytes(_ bytes: UInt64) -> String {
+        if bytes < 1024 { return "\(bytes) Б" }
+        if bytes < 1024 * 1024 { return String(format: "%.1f КБ", Double(bytes) / 1024.0) }
+        if bytes < 1024 * 1024 * 1024 { return String(format: "%.1f МБ", Double(bytes) / (1024.0 * 1024.0)) }
+        return String(format: "%.2f ГБ", Double(bytes) / (1024.0 * 1024.0 * 1024.0))
+    }
+
+    @MainActor private func openProfileFolder() async {
+        do {
+            let path = try await core.call("profile_folder", ["id": profileID], as: String.self)
+            if !NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true)) {
+                status = tr("Не вдалося відкрити папку профілю.")
+            }
+        } catch {
+            status = error.localizedDescription
+        }
+    }
+
     @MainActor private func load(_ path: String) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
         do {
             entries = try await core.call("files", ["id": profileID, "path": path], as: [Entry].self)
+            if directory != path { search = "" }
             directory = path
             status = ""
         } catch { status = error.localizedDescription }

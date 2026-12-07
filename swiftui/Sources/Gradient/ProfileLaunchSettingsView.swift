@@ -8,6 +8,7 @@ struct ProfileLaunchSettingsView: View {
     let profileIconPath: String?
     let isModpack: Bool
     @Binding var showPackContent: Bool
+    @Binding var allowPackEdit: Bool
     let back: () -> Void
     let onChangeIcon: () -> Void
     let onOpenGroups: () -> Void
@@ -61,7 +62,6 @@ struct ProfileLaunchSettingsView: View {
     @State private var loader = "vanilla"
     @State private var loaderVersion = ""
     @State private var includeSnapshots = false
-    @State private var showPackContentDraft = false
     @State private var gameVersions: [String] = []
     @State private var loaderVersions: [String] = []
     @State private var status = ""
@@ -103,7 +103,8 @@ struct ProfileLaunchSettingsView: View {
                             }
                         }
                         if isModpack {
-                            Toggle(tr("Дозволити зміну стандартного контенту"), isOn: $showPackContent)
+                            Toggle(tr("Показати вбудований контент"), isOn: $showPackContent)
+                            Toggle(tr("Дозволити зміну стандартного контенту"), isOn: $allowPackEdit)
                         }
                     }
 
@@ -204,7 +205,6 @@ struct ProfileLaunchSettingsView: View {
                 loader = values.loader ?? "vanilla"
                 loaderVersion = values.loader_version ?? ""
                 nameDraft = profileName
-                showPackContentDraft = showPackContent
                 await reloadGameVersions(false)
                 await reloadLoaderVersions()
                 loaded = true
@@ -268,7 +268,6 @@ struct ProfileLaunchSettingsView: View {
                 loader_version: loaderVersion
             )
             _ = try await core.send(req, as: EmptyReply.self)
-            showPackContent = showPackContentDraft
             saved()
         } catch { status = error.localizedDescription }
     }

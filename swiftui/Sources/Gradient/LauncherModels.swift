@@ -107,15 +107,15 @@ enum ProfileTab: String, CaseIterable {
 
 struct ContentEntry: Decodable, Identifiable {
     let entry_id: String?
-    let path: String
+    var path: String
     let name: String
     let file: String
     let version: String?
     let kind: String
-    let enabled: Bool
+    var enabled: Bool
     let locked: Bool
     let synced: Bool
-    let has_update: Bool
+    var has_update: Bool
     let can_choose_version: Bool
     let pack_default: Bool?
     var id: String { path.isEmpty ? entry_id ?? file : path }

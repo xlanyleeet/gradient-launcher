@@ -158,6 +158,10 @@ pub struct DiscoverHit {
     pub author: String,
     #[serde(default)]
     pub icon: Option<String>,
+    #[serde(default)]
+    pub downloads: Option<u64>,
+    #[serde(default)]
+    pub categories: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -318,6 +322,8 @@ pub struct ProfileFileEntry {
     pub path: String,
     #[serde(rename = "type")]
     pub kind: String,
+    #[serde(default)]
+    pub size: Option<u64>,
     #[serde(rename = "readOnly", default)]
     pub read_only: bool,
 }

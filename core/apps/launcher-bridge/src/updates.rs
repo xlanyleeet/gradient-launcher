@@ -169,7 +169,7 @@ pub(super) async fn whats_new() -> super::Result<Value> {
                                 .strip_prefix(RELEASE_PREFIX)
                                 .and_then(version)
                                 .is_some()
-                            && r.body.as_deref().is_some_and(|b| !b.trim().is_empty())
+                            && r.body.as_deref().is_some_and(has_meaningful_release_notes)
                     }) {
                         let ver = entry
                             .tag_name
@@ -206,6 +206,17 @@ pub(super) async fn whats_new() -> super::Result<Value> {
         "url": format!("https://github.com/{REPOSITORY}/releases"),
         "source": "changelog",
     }))
+}
+
+fn has_meaningful_release_notes(body: &str) -> bool {
+    body.lines().any(|line| {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        !lower.starts_with("**full changelog**:") && !lower.starts_with("full changelog:")
+    })
 }
 
 fn parse_latest_changelog(changelog: &str) -> (String, Option<String>, String) {

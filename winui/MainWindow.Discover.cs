@@ -13,10 +13,22 @@ namespace Gradient;
 public sealed partial class MainWindow
 {
     public sealed record DiscoverHit(string id, string name, string description, string author, string? icon,
-        string? address, string? url)
+        string? address, string? url, ulong? downloads = null, string[]? categories = null)
     {
         public BitmapImage? IconSource => Uri.TryCreate(icon, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps
-            ? new BitmapImage(uri) { DecodePixelWidth = 96 } : null;
+            ? new BitmapImage(uri) { DecodePixelWidth = 128 } : null;
+        public string AuthorLabel => string.IsNullOrWhiteSpace(author) ? "" : Tr("від {0}", author);
+        public string DownloadsLabel => downloads is ulong count ? FormatCompactCount(count) : "";
+        public Visibility DownloadsVisibility => downloads is not null ? Visibility.Visible : Visibility.Collapsed;
+        public string[] CategoriesPreview => categories is { Length: > 0 } ? categories.Take(4).ToArray() : Array.Empty<string>();
+        public Visibility CategoriesVisibility => categories is { Length: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+
+        private static string FormatCompactCount(ulong count) => count switch
+        {
+            >= 1_000_000 => $"{count / 1_000_000.0:0.#}M",
+            >= 1_000 => $"{count / 1_000.0:0.#}K",
+            _ => count.ToString(),
+        };
     }
     public sealed record DiscoverVersion(string id, string name, string channel, string[]? game_versions = null)
     {
@@ -528,19 +540,39 @@ public sealed partial class MainWindow
     {
         DiscoverStatus.Text = Tr("Завантажуємо проєкт…");
         var details = await core.Call<ProjectDetails>(new { method = "discover", action = "project", project = id, kind });
-        var needsProfile = kind != "modpack" && profile is null;
-        var versions = needsProfile ? Array.Empty<DiscoverVersion>() : await core.Call<DiscoverVersion[]>(new
-        {
-            method = "discover", action = "versions", project = id, kind, profile
-        });
+        var isModpack = kind == "modpack";
+        var versions = isModpack
+            ? await core.Call<DiscoverVersion[]>(new { method = "discover", action = "versions", project = id, kind, profile })
+            : Array.Empty<DiscoverVersion>();
         if (DiscoverPage.Visibility != Visibility.Visible) return;
         var header = BeginProjectPage(name, author, details.description, details.icon,
             details.gallery ?? details.gallery_images?.FirstOrDefault(), details.url);
         var notice = projectNotice!;
         header.Children.Add(ProjectMetadata(details));
-        if (versions.Length == 0)
+        if (!isModpack)
         {
-            notice.Text = needsProfile ? Tr("Виберіть профіль для встановлення контенту.") : Tr("Сумісних версій немає.");
+            if (library.Length == 0)
+            {
+                notice.Text = Tr("Профілів ще немає.");
+            }
+            else
+            {
+                var install = new Button { Content = Tr("Встановити") };
+                if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accentStyle) && accentStyle is Style style)
+                    install.Style = style;
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(install, Tr("Встановити"));
+                var stickyInstall = new Button { Content = Tr("Встановити") };
+                if (accentStyle is Style stickyStyle)
+                    stickyInstall.Style = stickyStyle;
+                ProjectStickyAction.Content = stickyInstall;
+                install.Click += async (_, _) => await ShowInstallProfileModalAsync(id, name, kind, preferredVersion);
+                stickyInstall.Click += async (_, _) => await ShowInstallProfileModalAsync(id, name, kind, preferredVersion);
+                header.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 24, 0, 0), Children = { install } });
+            }
+        }
+        else if (versions.Length == 0)
+        {
+            notice.Text = Tr("Сумісних версій немає.");
         }
         else
         {
@@ -584,7 +616,7 @@ public sealed partial class MainWindow
                     await core.Call<JsonElement>(new { method = "discover", action = "install", project = id, version = version.id, kind, profile });
                     loadedTab = null;
                     notice.Text = "";
-                    ShowAppToast(kind == "modpack" ? Tr("Модпак додано до черги.") : Tr("Контент встановлено."));
+                    ShowAppToast(Tr("Модпак додано до черги."));
                 }
                 finally
                 {
@@ -640,6 +672,136 @@ public sealed partial class MainWindow
             ProjectContent.Children.Add(ProjectMarkdown.Render(details.body, projectUrl));
         }
         DiscoverStatus.Text = "";
+    }
+
+    private async Task ShowInstallProfileModalAsync(string projectId, string projectName, string kind, string? preferredVersion)
+    {
+        var errorText = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            Visibility = Visibility.Collapsed,
+            Foreground = new SolidColorBrush(Microsoft.UI.Colors.OrangeRed)
+        };
+        var rows = new StackPanel { Spacing = 8 };
+        foreach (var profile in library.OrderBy(p => p.name, StringComparer.CurrentCultureIgnoreCase))
+        {
+            var grid = new Grid { ColumnSpacing = 12 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var iconBox = new Border
+            {
+                Width = 36,
+                Height = 36,
+                CornerRadius = new CornerRadius(8),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            if (Application.Current.Resources.TryGetValue("SubtleFillColorSecondaryBrush", out var iconBg) && iconBg is Brush iconBgBrush)
+                iconBox.Background = iconBgBrush;
+            iconBox.Child = profile.IconSource is { } img
+                ? new Image { Source = img, Stretch = Stretch.UniformToFill }
+                : new FontIcon { Glyph = "\uE74C", FontSize = 16, Opacity = 0.75 };
+            grid.Children.Add(iconBox);
+
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
+            info.Children.Add(new TextBlock
+            {
+                Text = profile.name,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            info.Children.Add(new TextBlock
+            {
+                Text = $"{profile.version} · {FormatLoaderName(profile.loader)}",
+                FontSize = 12,
+                Opacity = 0.68
+            });
+            Grid.SetColumn(info, 1);
+            grid.Children.Add(info);
+
+            UIElement trailing;
+            if (profile.running)
+            {
+                trailing = new TextBlock { Text = Tr("Запущено"), Opacity = 0.65, VerticalAlignment = VerticalAlignment.Center };
+            }
+            else if (profile.quarantined)
+            {
+                trailing = new TextBlock { Text = Tr("Несумісно"), Opacity = 0.65, VerticalAlignment = VerticalAlignment.Center };
+            }
+            else
+            {
+                var btn = new Button { Content = Tr("Встановити"), VerticalAlignment = VerticalAlignment.Center };
+                if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accentStyle) && accentStyle is Style style)
+                    btn.Style = style;
+                btn.Click += async (_, _) =>
+                {
+                    btn.IsEnabled = false;
+                    btn.Content = Tr("Встановлюємо…");
+                    errorText.Text = "";
+                    errorText.Visibility = Visibility.Collapsed;
+                    try
+                    {
+                        var versions = await core.Call<DiscoverVersion[]>(new
+                        {
+                            method = "discover", action = "versions", project = projectId, kind, profile = profile.id
+                        });
+                        var chosen = preferredVersion is not null
+                            ? versions.FirstOrDefault(v => v.id == preferredVersion) ?? versions.FirstOrDefault()
+                            : versions.FirstOrDefault();
+                        if (chosen is null)
+                        {
+                            btn.Content = Tr("Несумісно");
+                            return;
+                        }
+                        await core.Call<JsonElement>(new
+                        {
+                            method = "discover", action = "install", project = projectId, version = chosen.id, kind, profile = profile.id
+                        });
+                        loadedTab = null;
+                        btn.Content = Tr("Встановлено");
+                        ShowAppToast(Tr("Контент встановлено."));
+                    }
+                    catch (Exception ex)
+                    {
+                        btn.IsEnabled = true;
+                        btn.Content = Tr("Встановити");
+                        errorText.Text = ex.Message;
+                        errorText.Visibility = Visibility.Visible;
+                    }
+                };
+                trailing = btn;
+            }
+            Grid.SetColumn(trailing, 2);
+            grid.Children.Add(trailing);
+
+            var card = new Border
+            {
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12, 10, 12, 10),
+                Child = grid
+            };
+            if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var cardBg) && cardBg is Brush bgBrush)
+                card.Background = bgBrush;
+            if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var cardStroke) && cardStroke is Brush strokeBrush)
+                card.BorderBrush = strokeBrush;
+            rows.Children.Add(card);
+        }
+
+        var container = new StackPanel { Spacing = 10, MinWidth = 420 };
+        container.Children.Add(errorText);
+        container.Children.Add(new ScrollViewer { MaxHeight = 400, Content = rows });
+
+        var dialog = new ContentDialog
+        {
+            RequestedTheme = Layout.ActualTheme,
+            XamlRoot = Layout.XamlRoot,
+            Title = Tr("Встановити {0}", projectName),
+            Content = container,
+            CloseButtonText = Tr("Закрити"),
+        };
+        await dialog.ShowAsync();
     }
 
     private async Task ViewProjectScreenshots(string[] screenshots, int position)

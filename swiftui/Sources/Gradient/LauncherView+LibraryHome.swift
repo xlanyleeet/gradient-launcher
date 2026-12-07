@@ -50,10 +50,27 @@ extension LauncherView {
                         }
                     }
                 }
-                HStack {
+                HStack(spacing: 8) {
                     Text(tr("Бібліотека")).font(.largeTitle.bold())
                     Spacer()
-                    Button(tr("Новий профіль"), systemImage: "plus", action: beginCreateProfile)
+                    let compact = nativePreferences?.compact_instance_cards == true
+                    Button {
+                        Task { await setCompactLibrary(false) }
+                    } label: {
+                        Image(systemName: "square.grid.2x2")
+                    }
+                    .buttonStyle(compact ? AnyButtonStyle(.bordered) : AnyButtonStyle(.borderedProminent))
+                    .help(tr("Картками"))
+                    .accessibilityLabel(Text(tr("Картками")))
+
+                    Button {
+                        Task { await setCompactLibrary(true) }
+                    } label: {
+                        Image(systemName: "list.bullet")
+                    }
+                    .buttonStyle(compact ? AnyButtonStyle(.borderedProminent) : AnyButtonStyle(.bordered))
+                    .help(tr("Списком"))
+                    .accessibilityLabel(Text(tr("Списком")))
                 }
                 statusDetails
                 if startingLibrary {
@@ -185,4 +202,32 @@ extension LauncherView {
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
     }
 
+    @MainActor func setCompactLibrary(_ compact: Bool) async {
+        do {
+            var next = if let existing = nativePreferences {
+                existing
+            } else {
+                try await PreferenceBridge.call(core, "read", as: NativePreferences.self)
+            }
+            guard next.compact_instance_cards != compact || nativePreferences == nil else { return }
+            next.compact_instance_cards = compact
+            nativePreferences = next
+            _ = try await PreferenceBridge.call(core, "save", values: next, as: EmptyReply.self)
+        } catch {
+            status = error.localizedDescription
+        }
+    }
+
+}
+
+private struct AnyButtonStyle: ButtonStyle {
+    private let makeBodyClosure: (Configuration) -> AnyView
+
+    init<S: ButtonStyle>(_ style: S) {
+        self.makeBodyClosure = { configuration in AnyView(style.makeBody(configuration: configuration)) }
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        makeBodyClosure(configuration)
+    }
 }

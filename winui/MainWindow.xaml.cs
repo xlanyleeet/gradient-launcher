@@ -26,15 +26,16 @@ public sealed partial class MainWindow : Window
 
     private readonly CoreClient core = new();
     private TrayIcon? trayIcon;
-    private DispatcherTimer? ramTimer;
-    private sealed record ProcessMemory(ulong? used_mib, uint max_mib);
     private CancellationTokenSource? libraryDebounceCts;
     private CancellationTokenSource? logDebounceCts;
     private Profile[] library = [];
     private Job[] jobs = [];
     private string? selectedProfileId;
+    private string? preparingProfileId;
+    private string? stoppingProfileId;
     private Profile? SelectedProfile => library.FirstOrDefault(profile => profile.id == selectedProfileId);
     private string? coverId;
+    private string? sizeProfileId;
     private bool busy;
     private readonly SemaphoreSlim coreOperation = new(1);
     private bool closed;
@@ -52,6 +53,7 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         BehaviorSection.Expanding += async (_, _) => await LoadBehaviorSettings();
+        AdvancedLaunchSection.Expanding += async (_, _) => await LoadAdvancedLaunchSettings();
         StorageSection.Expanding += async (_, _) => await LoadStorageSettings();
         Status.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
         {
@@ -112,8 +114,6 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             closed = true;
-            ramTimer?.Stop();
-            ramTimer = null;
             CancelServerPings();
             CancelQuickPlayIcons();
             core.EventReceived -= OnCoreEvent;
@@ -156,7 +156,10 @@ public sealed partial class MainWindow : Window
         {
             var info = await core.Call<ProfileSizeInfo>(new { method = "profile_size", id = profileId });
             if (!closed && SelectedProfile?.id == profileId)
+            {
+                sizeProfileId = profileId;
                 StatSize.Text = FormatBytes(info.bytes);
+            }
         }
         catch
         {
@@ -480,7 +483,6 @@ public sealed partial class MainWindow : Window
     private void SearchChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs e)
     {
         if (!ready) return;
-        if (HomeSearch.Text != sender.Text) HomeSearch.Text = sender.Text;
         FilterProfiles();
     }
 
@@ -494,24 +496,25 @@ public sealed partial class MainWindow : Window
         StatVersion.Text = selected?.version ?? "—";
         StatLoader.Text = selected is null ? "—" : FormatLoaderName(selected.loader);
         StatPlaytime.Text = selected is null ? "—" : FormatPlaytime(selected.play_seconds);
-        StatLastPlayed.Text = selected?.last_played ?? "—";
-        StatSize.Text = selected is null ? "—" : "…";
-        if (selected is not null)
+        StatLastPlayed.Text = FormatRelativeDate(selected?.last_played);
+        ToolTipService.SetToolTip(StatLastPlayed, selected?.last_played);
+        if (selected is null)
+        {
+            sizeProfileId = null;
+            StatSize.Text = "—";
+        }
+        else
+        {
+            if (sizeProfileId != selected.id)
+                StatSize.Text = "…";
             _ = LoadProfileSizeAsync(selected.id);
-        if (selected is not { running: true })
-            StatRamColumn.Visibility = Visibility.Collapsed;
-        UpdateRamTimer(selected);
-        var isInstalling = selected is not null && jobs.Any(j =>
-            j.instance_id == selected.id && j.status is "queued" or "running");
-        PlayButton.IsEnabled = (selected is { quarantined: false } && !isInstalling) || selected?.running == true;
+        }
+        UpdatePlayButton(selected);
         ProfileFolderButton.IsEnabled = selected is not null;
         ProfileSettingsButton.IsEnabled = selected is { running: false };
         ProfileActions.IsEnabled = selected is not null;
         UpdateModpackItem.Visibility = selected is { is_modpack: true } ? Visibility.Visible : Visibility.Collapsed;
         UpdateModpackItem.IsEnabled = selected is { is_modpack: true, running: false, quarantined: false };
-        PlayButton.Content = selected?.running == true
-            ? Tr("■  Зупинити")
-            : (isInstalling ? Tr("Встановлюємо…") : Tr("▶  Грати"));
         if (selected is null)
         {
             if (LibraryPage.Visibility == Visibility.Visible)
@@ -522,7 +525,10 @@ public sealed partial class MainWindow : Window
             LogPicker.IsEnabled = false;
             logProfileId = null;
             ClearScreenshots(Tr("Виберіть профіль."));
-            FileList.ItemsSource = null;
+            FileRows.Children.Clear();
+            FileBreadcrumbs.Children.Clear();
+            loadedFiles = [];
+            FileSearch.Text = "";
             ParentDirectoryButton.IsEnabled = false;
             fileProfile = null;
             ServerRows.Children.Clear();
@@ -657,15 +663,47 @@ public sealed partial class MainWindow : Window
         await Update();
     });
 
+    private void UpdatePlayButton(Profile? selected)
+    {
+        var isInstalling = selected is not null && jobs.Any(j =>
+            j.instance_id == selected.id && j.status is "queued" or "running");
+        var isPreparing = selected is not null && preparingProfileId == selected.id;
+        var isStopping = selected is not null && stoppingProfileId == selected.id;
+        PlayButton.IsEnabled = !isPreparing && !isStopping &&
+            ((selected is { quarantined: false } && !isInstalling) || selected?.running == true);
+        PlayButton.Content = isStopping
+            ? Tr("Зупиняємо…")
+            : isPreparing
+                ? Tr("Підготовка…")
+                : selected?.running == true
+                    ? Tr("■  Зупинити")
+                    : (isInstalling ? Tr("Встановлюємо…") : Tr("▶  Грати"));
+    }
+
     private async void Play(object sender, RoutedEventArgs e)
     {
         if (SelectedProfile is not { } profile) return;
         await Run(async () =>
         {
-            Status.Text = profile.running ? Tr("Зупиняємо Minecraft…") : Tr("Готуємо Minecraft…");
-            await core.Call<JsonElement>(new { method = profile.running ? "stop" : "play", id = profile.id });
             Status.Text = "";
-            await Update();
+            if (profile.running)
+                stoppingProfileId = profile.id;
+            else
+                preparingProfileId = profile.id;
+            UpdatePlayButton(SelectedProfile);
+            try
+            {
+                await core.Call<JsonElement>(new { method = profile.running ? "stop" : "play", id = profile.id });
+                if (preparingProfileId == profile.id) preparingProfileId = null;
+                if (stoppingProfileId == profile.id) stoppingProfileId = null;
+                await Update();
+            }
+            finally
+            {
+                if (preparingProfileId == profile.id) preparingProfileId = null;
+                if (stoppingProfileId == profile.id) stoppingProfileId = null;
+                UpdatePlayButton(SelectedProfile);
+            }
         });
     }
 
@@ -847,39 +885,38 @@ public sealed partial class MainWindow : Window
         return Tr("{0} год {1} хв", hours, mins);
     }
 
-    private void UpdateRamTimer(Profile? selected)
+    private static string FormatRelativeDate(string? raw)
     {
-        if (selected is { running: true })
-        {
-            if (ramTimer is null)
-            {
-                ramTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-                ramTimer.Tick += async (_, _) => await RefreshProcessMemoryAsync();
-            }
-            if (!ramTimer.IsEnabled) ramTimer.Start();
-            _ = RefreshProcessMemoryAsync();
-        }
-        else
-        {
-            ramTimer?.Stop();
-            StatRamColumn.Visibility = Visibility.Collapsed;
-        }
-    }
+        if (string.IsNullOrWhiteSpace(raw)) return "—";
+        var slice = raw.Length >= 10 ? raw[..10] : raw;
+        if (!DateOnly.TryParseExact(slice, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var date))
+            return raw;
 
-    private async Task RefreshProcessMemoryAsync()
-    {
-        if (closed || SelectedProfile is not { running: true } profile) return;
-        try
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var days = today.DayNumber - date.DayNumber;
+        if (days <= 0) return Tr("Сьогодні");
+        if (days == 1) return Tr("Вчора");
+        if (days == 2) return Tr("Позавчора");
+        if (days < 7) return days <= 4 ? Tr("{0} дні тому", days) : Tr("{0} днів тому", days);
+        if (days < 30)
         {
-            var mem = await core.Call<ProcessMemory>(new { method = "process_memory", id = profile.id });
-            if (closed || SelectedProfile?.id != profile.id || !profile.running) return;
-            if (mem.used_mib is ulong used)
-            {
-                StatRam.Text = $"{used} / {mem.max_mib} МіБ";
-                StatRamColumn.Visibility = Visibility.Visible;
-            }
+            var weeks = days / 7;
+            return weeks == 1 ? Tr("Тиждень тому") : Tr("{0} тижні тому", weeks);
         }
-        catch { }
+        if (days < 365)
+        {
+            var months = days / 30;
+            if (months == 1) return Tr("Місяць тому");
+            return months is >= 2 and <= 4 ? Tr("{0} місяці тому", months) : Tr("{0} місяців тому", months);
+        }
+        var years = days / 365;
+        if (years == 1) return Tr("Рік тому");
+        var mod10 = years % 10;
+        var mod100 = years % 100;
+        return mod10 is >= 2 and <= 4 && mod100 is < 12 or > 14
+            ? Tr("{0} роки тому", years)
+            : Tr("{0} років тому", years);
     }
 
     private void OnWindowDragOver(object sender, DragEventArgs e)

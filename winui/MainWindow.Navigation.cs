@@ -65,11 +65,6 @@ public sealed partial class MainWindow
         FilterProfiles();
     }
 
-    private void HomeSearchChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
-    {
-        if (ready && Search.Text != sender.Text) Search.Text = sender.Text;
-    }
-
     private async Task LoadQuickPlay()
     {
         CancelQuickPlayIcons();
@@ -223,58 +218,103 @@ public sealed partial class MainWindow
             CloseButtonText = Tr("Закрити"),
         };
 
-        var createStack = new StackPanel { Spacing = 12, Padding = new Thickness(0, 12, 0, 0) };
-        createStack.Children.Add(new TextBlock
+        Button ActionCard(string glyph, string title, string subtitle, Action onClick)
         {
-            Text = Tr("Створіть чистий профіль Minecraft з вибором версії та завантажувача."),
-            TextWrapping = TextWrapping.Wrap,
-            Opacity = 0.8
-        });
-        var createBtn = new Button { Content = Tr("Створити профіль") };
-        if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var acc) && acc is Style accStyle)
-            createBtn.Style = accStyle;
-        createBtn.Click += (_, _) =>
-        {
-            dialog.Hide();
-            CreateProfile(this, new RoutedEventArgs());
-        };
-        createStack.Children.Add(createBtn);
+            var grid = new Grid { ColumnSpacing = 14 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var dropStack = new StackPanel { Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center };
-        dropStack.Children.Add(new FontIcon { Glyph = "\uE896", FontSize = 28, HorizontalAlignment = HorizontalAlignment.Center });
-        dropStack.Children.Add(new TextBlock
-        {
-            Text = Tr("Перетягніть файл .mrpack сюди"),
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            TextAlignment = TextAlignment.Center
-        });
-        var browseBtn = new Button { Content = Tr("Вибрати файл .mrpack"), HorizontalAlignment = HorizontalAlignment.Center };
-        if (acc is Style accStyle2) browseBtn.Style = accStyle2;
-        browseBtn.Click += (_, _) =>
-        {
-            dialog.Hide();
-            Import(this, new RoutedEventArgs());
-        };
-        dropStack.Children.Add(browseBtn);
+            var iconBox = new Border
+            {
+                Width = 38,
+                Height = 38,
+                CornerRadius = new CornerRadius(8),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            if (Application.Current.Resources.TryGetValue("SubtleFillColorSecondaryBrush", out var iconBg) && iconBg is Microsoft.UI.Xaml.Media.Brush iconBgBrush)
+                iconBox.Background = iconBgBrush;
+            iconBox.Child = new FontIcon { Glyph = glyph, FontSize = 16 };
+            grid.Children.Add(iconBox);
 
-        var dropBorder = new Border
+            var textStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+            textStack.Children.Add(new TextBlock
+            {
+                Text = title,
+                FontSize = 15,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+            });
+            textStack.Children.Add(new TextBlock
+            {
+                Text = subtitle,
+                FontSize = 12,
+                Opacity = 0.72,
+                TextWrapping = TextWrapping.Wrap,
+                MaxLines = 2
+            });
+            Grid.SetColumn(textStack, 1);
+            grid.Children.Add(textStack);
+
+            var chevron = new FontIcon
+            {
+                Glyph = "\uE76C",
+                FontSize = 12,
+                Opacity = 0.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(chevron, 2);
+            grid.Children.Add(chevron);
+
+            var card = new Button
+            {
+                Content = grid,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(14, 12, 14, 12),
+                CornerRadius = new CornerRadius(10),
+                BorderThickness = new Thickness(1)
+            };
+            if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var bg) && bg is Microsoft.UI.Xaml.Media.Brush bgBrush)
+                card.Background = bgBrush;
+            if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var stroke) && stroke is Microsoft.UI.Xaml.Media.Brush strokeBrush)
+                card.BorderBrush = strokeBrush;
+            card.Click += (_, _) =>
+            {
+                dialog.Hide();
+                onClick();
+            };
+            return card;
+        }
+
+        var cards = new StackPanel
         {
-            AllowDrop = true,
-            BorderThickness = new Thickness(2),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(24),
-            Margin = new Thickness(0, 12, 0, 0),
-            Child = dropStack,
+            Spacing = 10,
+            MinWidth = 400,
+            Padding = new Thickness(0, 4, 0, 0),
+            AllowDrop = true
         };
-        if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var stroke) && stroke is Brush strokeBrush)
-            dropBorder.BorderBrush = strokeBrush;
-        if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var bg) && bg is Brush bgBrush)
-            dropBorder.Background = bgBrush;
-        dropBorder.DragOver += (_, e) =>
+        cards.Children.Add(ActionCard(
+            "\uE710",
+            Tr("Новий профіль"),
+            Tr("Створіть чистий профіль Minecraft з вибором версії та завантажувача."),
+            () => CreateProfile(this, new RoutedEventArgs())));
+        cards.Children.Add(ActionCard(
+            "\uE896",
+            Tr("Імпорт .mrpack"),
+            Tr("Виберіть файл або перетягніть .mrpack сюди"),
+            () => Import(this, new RoutedEventArgs())));
+        cards.Children.Add(ActionCard(
+            "\uE8AB",
+            Tr("З іншого лаунчера"),
+            Tr("Перенесіть існуючі профілі з Prism Launcher, MultiMC, ATLauncher, GDLauncher або CurseForge."),
+            () => ImportLauncher(this, new RoutedEventArgs())));
+
+        cards.DragOver += (_, e) =>
         {
-            e.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy;
+            if (e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems))
+                e.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy;
         };
-        dropBorder.Drop += async (_, e) =>
+        cards.Drop += async (_, e) =>
         {
             if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
             var items = await e.DataView.GetStorageItemsAsync();
@@ -290,28 +330,7 @@ public sealed partial class MainWindow
             });
         };
 
-        var launcherStack = new StackPanel { Spacing = 12, Padding = new Thickness(0, 12, 0, 0) };
-        launcherStack.Children.Add(new TextBlock
-        {
-            Text = Tr("Перенесіть існуючі профілі з Prism Launcher, MultiMC, ATLauncher, GDLauncher або CurseForge."),
-            TextWrapping = TextWrapping.Wrap,
-            Opacity = 0.8
-        });
-        var launcherBtn = new Button { Content = Tr("Вибрати лаунчер") };
-        if (acc is Style accStyle3) launcherBtn.Style = accStyle3;
-        launcherBtn.Click += (_, _) =>
-        {
-            dialog.Hide();
-            ImportLauncher(this, new RoutedEventArgs());
-        };
-        launcherStack.Children.Add(launcherBtn);
-
-        var pivot = new Pivot();
-        pivot.Items.Add(new PivotItem { Header = Tr("Новий профіль"), Content = createStack });
-        pivot.Items.Add(new PivotItem { Header = Tr("Імпорт .mrpack"), Content = dropBorder });
-        pivot.Items.Add(new PivotItem { Header = Tr("З лаунчера"), Content = launcherStack });
-        dialog.Content = pivot;
-
+        dialog.Content = cards;
         await dialog.ShowAsync();
     }
 
@@ -341,19 +360,20 @@ public sealed partial class MainWindow
             });
         }
 
-        var bodyText = !string.IsNullOrWhiteSpace(info?.body)
-            ? info.body
-            : loadError ?? Tr("Опис релізу недоступний.");
-        notes.Children.Add(new TextBlock
-        {
-            Text = bodyText,
-            TextWrapping = TextWrapping.Wrap,
-            IsTextSelectionEnabled = true,
-        });
-
         var releaseUri = Uri.TryCreate(info?.url, UriKind.Absolute, out var parsed)
             ? parsed
             : new Uri("https://github.com/xlanyleeet/gradient-launcher/releases");
+
+        var bodyText = !string.IsNullOrWhiteSpace(info?.body)
+            ? info.body
+            : loadError ?? Tr("Опис релізу недоступний.");
+        notes.Children.Add(new ScrollViewer
+        {
+            MaxHeight = 380,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = ProjectMarkdown.Render(bodyText, releaseUri)
+        });
+
         notes.Children.Add(new HyperlinkButton
         {
             Content = Tr("Релізи на GitHub"),

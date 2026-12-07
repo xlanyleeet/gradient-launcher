@@ -135,3 +135,77 @@ pub fn texture_from_path(path: &str) -> Option<gdk::Texture> {
     }
     gdk::Texture::from_filename(path).ok()
 }
+
+fn days_from_civil(y: i32, m: i32, d: i32) -> i32 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+pub fn format_relative_date(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "—".to_owned();
+    }
+    let slice = trimmed.get(..10).unwrap_or(trimmed);
+    let mut parts = slice.split('-');
+    let (Some(ys), Some(ms), Some(ds)) = (parts.next(), parts.next(), parts.next()) else {
+        return trimmed.to_owned();
+    };
+    let (Ok(y), Ok(m), Ok(d)) = (ys.parse::<i32>(), ms.parse::<i32>(), ds.parse::<i32>()) else {
+        return trimmed.to_owned();
+    };
+    let Ok(now) = glib::DateTime::now_local() else {
+        return trimmed.to_owned();
+    };
+    let days = days_from_civil(now.year(), now.month(), now.day_of_month()) - days_from_civil(y, m, d);
+    if days <= 0 {
+        return "Сьогодні".to_owned();
+    }
+    if days == 1 {
+        return "Вчора".to_owned();
+    }
+    if days == 2 {
+        return "Позавчора".to_owned();
+    }
+    if days < 7 {
+        return if days <= 4 {
+            format!("{days} дні тому")
+        } else {
+            format!("{days} днів тому")
+        };
+    }
+    if days < 30 {
+        let weeks = days / 7;
+        return if weeks == 1 {
+            "Тиждень тому".to_owned()
+        } else {
+            format!("{weeks} тижні тому")
+        };
+    }
+    if days < 365 {
+        let months = days / 30;
+        if months == 1 {
+            return "Місяць тому".to_owned();
+        }
+        return if (2..=4).contains(&months) {
+            format!("{months} місяці тому")
+        } else {
+            format!("{months} місяців тому")
+        };
+    }
+    let years = days / 365;
+    if years == 1 {
+        return "Рік тому".to_owned();
+    }
+    let mod10 = years % 10;
+    let mod100 = years % 100;
+    if (2..=4).contains(&mod10) && !(12..=14).contains(&mod100) {
+        format!("{years} роки тому")
+    } else {
+        format!("{years} років тому")
+    }
+}

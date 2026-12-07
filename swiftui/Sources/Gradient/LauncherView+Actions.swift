@@ -486,10 +486,25 @@ extension LauncherView {
     func mutate(_ method: String, _ values: [String: String], message: String = "") {
         Task {
             await perform {
-                if method == "play" || method == "open_world" { status = tr("Готуємо Minecraft…") }
+                let targetID = values["id"]
+                if method == "play" {
+                    preparingProfileID = targetID
+                    status = ""
+                } else if method == "stop" {
+                    stoppingProfileID = targetID
+                    status = ""
+                } else if method == "open_world" {
+                    status = tr("Готуємо Minecraft…")
+                }
+                defer {
+                    if preparingProfileID == targetID { preparingProfileID = nil }
+                    if stoppingProfileID == targetID { stoppingProfileID = nil }
+                }
                 _ = try await core.call(method, values, as: EmptyReply.self)
                 loadedTab = nil
                 status = message
+                if preparingProfileID == targetID { preparingProfileID = nil }
+                if stoppingProfileID == targetID { stoppingProfileID = nil }
                 try await refresh()
             }
         }

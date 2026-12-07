@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gtk4::{Align, Orientation, gio, glib};
+use gtk4::{Align, Orientation, gdk, gio, glib};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -180,6 +180,74 @@ pub fn open_settings_window(ctx: &AppContext) {
 
     updates_group.add(&about_expander);
     general_page.add(&updates_group);
+
+    let projects_group = adw::PreferencesGroup::builder()
+        .title("Інші проєкти")
+        .build();
+
+    let make_project_icon = |bytes: &'static [u8]| -> Option<gtk4::Image> {
+        let glib_bytes = glib::Bytes::from_static(bytes);
+        let tex = gdk::Texture::from_bytes(&glib_bytes).ok()?;
+        let img = gtk4::Image::from_paintable(Some(&tex));
+        img.set_pixel_size(28);
+        Some(img)
+    };
+
+    let mc_row = adw::ActionRow::builder()
+        .title("gradient-mc")
+        .subtitle("Сервер мініігор · gg.gradient-mc.com")
+        .build();
+    if let Some(icon) = make_project_icon(include_bytes!("../../resources/GradientMC.png")) {
+        mc_row.add_prefix(&icon);
+    }
+    let copy_ip_btn = gtk4::Button::with_label("Копіювати IP");
+    copy_ip_btn.set_valign(Align::Center);
+    let ctx_ip = ctx.clone();
+    copy_ip_btn.connect_clicked(move |_| {
+        if let Some(display) = gdk::Display::default() {
+            display.clipboard().set_text("gg.gradient-mc.com");
+            ctx_ip.show_toast("Адресу сервера скопійовано: gg.gradient-mc.com");
+        }
+    });
+    mc_row.add_suffix(&copy_ip_btn);
+    let mc_site_btn = gtk4::Button::with_label("Сайт");
+    mc_site_btn.set_valign(Align::Center);
+    let ctx_mc = ctx.clone();
+    mc_site_btn.connect_clicked(move |_| {
+        gtk4::UriLauncher::new("https://gradient-mc.com/").launch(
+            Some(&ctx_mc.window),
+            gio::Cancellable::NONE,
+            |_| {},
+        );
+    });
+    mc_row.add_suffix(&mc_site_btn);
+    projects_group.add(&mc_row);
+
+    let mon_row = adw::ActionRow::builder()
+        .title("Gradient Monitoring")
+        .subtitle("Моніторинг майнкрафт проєктів")
+        .activatable(true)
+        .build();
+    if let Some(icon) = make_project_icon(include_bytes!("../../resources/GradientMonitoring.png")) {
+        mon_row.add_prefix(&icon);
+    }
+    let mon_btn = gtk4::Button::with_label("Відкрити");
+    mon_btn.set_valign(Align::Center);
+    let ctx_mon = ctx.clone();
+    let open_mon = move || {
+        gtk4::UriLauncher::new("https://monitoring.gradient-mc.com/").launch(
+            Some(&ctx_mon.window),
+            gio::Cancellable::NONE,
+            |_| {},
+        );
+    };
+    let open_mon_btn = open_mon.clone();
+    mon_btn.connect_clicked(move |_| open_mon_btn());
+    mon_row.connect_activated(move |_| open_mon());
+    mon_row.add_suffix(&mon_btn);
+    projects_group.add(&mon_row);
+
+    general_page.add(&projects_group);
     win.add(&general_page);
 
     // 2. Launch & Java page

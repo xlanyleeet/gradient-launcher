@@ -18,6 +18,7 @@ public sealed partial class MainWindow
     private sealed record WorldEntry(string id, string name, string? last_played);
     private sealed record UpdateAllResult(int updated, int failed);
     private string? loadedTab;
+    private string? loadedTabTarget;
     private ContentEntry[] loadedContent = [];
     private bool showPackContent;
 
@@ -43,11 +44,15 @@ public sealed partial class MainWindow
         bool content = Equals(Details.SelectedItem, ContentTab);
         var panel = content ? ContentRows : WorldRows;
         AddModButton.IsEnabled = !profile.running && !profile.quarantined;
-        string key = $"{profile.id}/{profile.running}/{profile.quarantined}/{content}";
+        string key = $"{profile.id}/{profile.running}/{profile.quarantined}/{content}/{(content && profile.is_modpack && showPackContent)}";
         if (loadedTab == key && panel.Children.Count > 0) return;
 
-        panel.Children.Clear();
-        panel.Children.Add(new TextBlock { Text = Tr("Завантажуємо…") });
+        string target = $"{profile.id}/{content}";
+        if (loadedTabTarget != target || panel.Children.Count == 0)
+        {
+            panel.Children.Clear();
+            panel.Children.Add(new TextBlock { Text = Tr("Завантажуємо…") });
+        }
         try
         {
             if (content)
@@ -67,15 +72,17 @@ public sealed partial class MainWindow
                 panel.Children.Clear();
                 foreach (var world in worlds) panel.Children.Add(WorldRow(profile, world));
                 if (panel.Children.Count == 0)
-                    panel.Children.Add(new TextBlock { Text = Tr("Світів ще немає.") });
+                    panel.Children.Add(BuildWorldsEmptyState(profile));
             }
 
             loadedTab = key;
+            loadedTabTarget = target;
         }
         catch
         {
             panel.Children.Clear();
             loadedTab = null;
+            loadedTabTarget = null;
             throw;
         }
     }
@@ -84,17 +91,22 @@ public sealed partial class MainWindow
     private bool IsPackEditingUnlocked(string profileId) =>
         unlockedPackProfiles.TryGetValue(profileId, out var unlocked) && unlocked;
 
-    private void RenderContentRows(Profile profile)
+    private void RefreshUpdateAllButton(Profile profile)
     {
-        ContentRows.Children.Clear();
         var unlocked = IsPackEditingUnlocked(profile.id);
-        var query = ContentSearch.Text.Trim();
-        var filterTag = (ContentKindFilter.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
         var hasUpdatable = loadedContent.Any(entry =>
             entry.has_update && !string.IsNullOrWhiteSpace(entry.path) &&
             (!(entry.locked || entry.synced || entry.pack_default) || unlocked));
         UpdateAllContentButton.Visibility = hasUpdatable ? Visibility.Visible : Visibility.Collapsed;
         UpdateAllContentButton.IsEnabled = hasUpdatable && !profile.running && !profile.quarantined;
+    }
+
+    private void RenderContentRows(Profile profile)
+    {
+        ContentRows.Children.Clear();
+        var query = ContentSearch.Text.Trim();
+        var filterTag = (ContentKindFilter.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
+        RefreshUpdateAllButton(profile);
 
         var filtered = loadedContent.Where(entry =>
         {
@@ -201,6 +213,71 @@ public sealed partial class MainWindow
         return border;
     }
 
+    private Border BuildWorldsEmptyState(Profile profile)
+    {
+        var stack = new StackPanel
+        {
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        stack.Children.Add(new FontIcon
+        {
+            Glyph = "\uE909",
+            FontSize = 28,
+            Opacity = 0.7,
+            HorizontalAlignment = HorizontalAlignment.Center
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = Tr("Світів ще немає."),
+            FontSize = 16,
+            FontWeight = FontWeights.SemiBold,
+            TextAlignment = TextAlignment.Center
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = Tr("Запустіть Minecraft і створіть одиночний світ, щоб він з’явився тут."),
+            Opacity = 0.72,
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Center,
+            MaxWidth = 420
+        });
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 4, 0, 0)
+        };
+        var play = new Button
+        {
+            Content = Tr("Грати"),
+            IsEnabled = !profile.running && !profile.quarantined && PlayButton.IsEnabled
+        };
+        if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accentStyle) && accentStyle is Style accent)
+            play.Style = accent;
+        play.Click += (_, _) => Play(this, new RoutedEventArgs());
+        var folder = new Button { Content = Tr("Відкрити папку профілю") };
+        folder.Click += (_, _) => OpenProfileFolder(this, new RoutedEventArgs());
+        actions.Children.Add(play);
+        actions.Children.Add(folder);
+        stack.Children.Add(actions);
+
+        var border = new Border
+        {
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(24, 28, 24, 28),
+            Margin = new Thickness(0, 8, 0, 0),
+            Child = stack
+        };
+        if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var cardBg) && cardBg is Brush bgBrush)
+            border.Background = bgBrush;
+        if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var cardStroke) && cardStroke is Brush strokeBrush)
+            border.BorderBrush = strokeBrush;
+        return border;
+    }
+
     private Border ContentRow(Profile profile, ContentEntry entry)
     {
         var grid = new Grid { ColumnSpacing = 12 };
@@ -254,6 +331,9 @@ public sealed partial class MainWindow
                 ? Tr("Увімкніть «Дозволити зміну стандартного контенту» в налаштуваннях профілю.")
                 : null);
 
+        var current = entry;
+        Border? card = null;
+
         var updateBtn = new Button
         {
             Content = new FontIcon { Glyph = "\uE72C", FontSize = 14 },
@@ -266,14 +346,37 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(updateBtn, canUpdate
             ? Tr("Оновити до сумісної версії")
             : (lockTip ?? Tr("Немає сумісного оновлення для цієї версії Minecraft.")));
-        updateBtn.Click += async (_, _) => await MutateProfile(profile,
-            new { method = "update_content", id = profile.id, path = entry.path });
+        updateBtn.Click += async (_, _) =>
+        {
+            updateBtn.IsEnabled = false;
+            var ok = false;
+            await Run(async () =>
+            {
+                await core.Call<JsonElement>(new { method = "update_content", id = profile.id, path = current.path });
+                ok = true;
+            }, waitForCore: true);
+            if (ok)
+            {
+                var updated = current with { has_update = false };
+                var idx = Array.IndexOf(loadedContent, current);
+                if (idx >= 0) loadedContent[idx] = updated;
+                current = updated;
+                updateBtn.ClearValue(Control.ForegroundProperty);
+                ToolTipService.SetToolTip(updateBtn, Tr("Немає сумісного оновлення для цієї версії Minecraft."));
+                RefreshUpdateAllButton(profile);
+                ShowAppToast(Tr("Контент встановлено."));
+            }
+            else
+            {
+                updateBtn.IsEnabled = true;
+            }
+        };
         actions.Children.Add(updateBtn);
 
         if (entry.can_choose_version)
         {
             var version = new Button { Content = Tr("Версія"), IsEnabled = canEdit };
-            version.Click += async (_, _) => await ChangeModVersion(profile, entry);
+            version.Click += async (_, _) => await ChangeModVersion(profile, current);
             actions.Children.Add(version);
         }
 
@@ -289,14 +392,36 @@ public sealed partial class MainWindow
         if (lockTip is not null) ToolTipService.SetToolTip(toggle, lockTip);
         toggle.Toggled += async (_, _) =>
         {
-            if (toggle.IsOn == entry.enabled) return;
-            await MutateProfile(profile, new
+            var nextEnabled = toggle.IsOn;
+            if (nextEnabled == current.enabled) return;
+            toggle.IsEnabled = false;
+            var ok = false;
+            await Run(async () =>
             {
-                method = "set_content_enabled",
-                id = profile.id,
-                path = entry.path,
-                action = toggle.IsOn ? "enable" : "disable"
-            });
+                await core.Call<JsonElement>(new
+                {
+                    method = "set_content_enabled",
+                    id = profile.id,
+                    path = current.path,
+                    action = nextEnabled ? "enable" : "disable"
+                });
+                ok = true;
+            }, waitForCore: true);
+            if (ok)
+            {
+                var nextPath = !nextEnabled
+                    ? (current.path.EndsWith(".disabled", StringComparison.OrdinalIgnoreCase) ? current.path : $"{current.path}.disabled")
+                    : (current.path.EndsWith(".disabled", StringComparison.OrdinalIgnoreCase) ? current.path[..^".disabled".Length] : current.path);
+                var updated = current with { enabled = nextEnabled, path = nextPath };
+                var idx = Array.IndexOf(loadedContent, current);
+                if (idx >= 0) loadedContent[idx] = updated;
+                current = updated;
+            }
+            else
+            {
+                toggle.IsOn = current.enabled;
+            }
+            toggle.IsEnabled = true;
         };
         actions.Children.Add(toggle);
 
@@ -316,18 +441,32 @@ public sealed partial class MainWindow
                 RequestedTheme = Layout.ActualTheme,
                 XamlRoot = Layout.XamlRoot,
                 Title = Tr("Видалити контент?"),
-                Content = entry.name,
+                Content = current.name,
                 PrimaryButtonText = Tr("Видалити"),
                 CloseButtonText = Tr("Скасувати")
             };
-            if (await dialog.ShowAsync() == ContentDialogResult.Primary)
-                await ApplyProfileChange(new { method = "remove_content", id = profile.id, path = entry.path });
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            remove.IsEnabled = false;
+            try
+            {
+                await core.Call<JsonElement>(new { method = "remove_content", id = profile.id, path = current.path });
+                loadedContent = loadedContent.Where(item => item != current).ToArray();
+                if (card is not null) ContentRows.Children.Remove(card);
+                RefreshUpdateAllButton(profile);
+                if (ContentRows.Children.Count == 0)
+                    ContentRows.Children.Add(BuildContentEmptyState(profile, loadedContent.Length > 0));
+            }
+            catch
+            {
+                remove.IsEnabled = true;
+                throw;
+            }
         });
         actions.Children.Add(remove);
         Grid.SetColumn(actions, 2);
         grid.Children.Add(actions);
 
-        var card = new Border
+        card = new Border
         {
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
@@ -383,7 +522,7 @@ public sealed partial class MainWindow
 
     private StackPanel WorldRow(Profile profile, WorldEntry world)
     {
-        var row = ProfileRow(world.name, Tr("Остання гра · {0}", world.last_played ?? "—"));
+        var row = ProfileRow(world.name, Tr("Остання гра · {0}", FormatRelativeDate(world.last_played)));
         if (profile.running || profile.quarantined) return row;
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var play = new Button { Content = Tr("Відкрити світ") };

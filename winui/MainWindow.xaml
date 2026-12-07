@@ -130,7 +130,7 @@
                                     ToolTipService.ToolTip="{local:Translate Key='Налаштування'}"/>
             </NavigationView.FooterMenuItems>
             <Grid x:Name="LibrarySurface">
-                <ScrollViewer x:Name="LibraryHome" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+                <ScrollViewer x:Name="LibraryHome" VerticalScrollBarVisibility="Auto" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
                     <StackPanel Padding="24" Spacing="16">
                         <StackPanel x:Name="QuickSection" Spacing="10" Visibility="Collapsed">
                             <TextBlock Text="{local:Translate Key='Швидкий перехід'}" Style="{StaticResource SubtitleTextBlockStyle}"/>
@@ -174,12 +174,25 @@
                                 </DataTemplate></GridView.ItemTemplate>
                             </GridView>
                         </StackPanel>
-                        <TextBlock Text="{local:Translate Key='Бібліотека'}" Style="{StaticResource TitleTextBlockStyle}"/>
-                        <Grid ColumnSpacing="10">
-                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                            <AutoSuggestBox x:Name="HomeSearch" QueryIcon="Find" TextChanged="HomeSearchChanged"
-                                            PlaceholderText="{local:Translate Key='Пошук профілів'}"/>
-                            <Button Grid.Column="1" Content="{local:Translate Key='Новий профіль'}" Click="CreateProfile"/>
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="{local:Translate Key='Бібліотека'}" Style="{StaticResource TitleTextBlockStyle}" VerticalAlignment="Center"/>
+                            <Button x:Name="LibraryCardsViewButton" Grid.Column="1" Width="34" Height="34" Padding="0"
+                                    Click="SetLibraryCardsView"
+                                    ToolTipService.ToolTip="{local:Translate Key='Картками'}"
+                                    AutomationProperties.Name="{local:Translate Key='Картками'}">
+                                <FontIcon Glyph="&#xF0E2;" FontSize="14"/>
+                            </Button>
+                            <Button x:Name="LibraryListViewButton" Grid.Column="2" Width="34" Height="34" Padding="0"
+                                    Click="SetLibraryListView"
+                                    ToolTipService.ToolTip="{local:Translate Key='Списком'}"
+                                    AutomationProperties.Name="{local:Translate Key='Списком'}">
+                                <FontIcon Glyph="&#xE8FD;" FontSize="14"/>
+                            </Button>
                         </Grid>
                         <ProgressBar x:Name="StartupProgress" IsIndeterminate="True"
                                      AutomationProperties.Name="{local:Translate Key='Завантажуємо бібліотеку…'}"/>
@@ -218,7 +231,7 @@
                         <Button x:Name="CopyLibraryDetails" Visibility="Collapsed" Content="{local:Translate Key='Копіювати'}" Click="CopyStatusDetails"/>
                     </StackPanel>
                 </ScrollViewer>
-                <ScrollViewer x:Name="LibraryPage" Visibility="Collapsed">
+                <ScrollViewer x:Name="LibraryPage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                     <StackPanel>
                         <Grid Height="350">
                             <Image x:Name="Cover" Stretch="UniformToFill" Source="ms-appx:///Assets/Cover.png"
@@ -276,7 +289,6 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Spacing="3">
                                         <TextBlock Text="MINECRAFT" FontSize="10" CharacterSpacing="60" Opacity="0.58" FontWeight="SemiBold"/>
@@ -297,10 +309,6 @@
                                     <StackPanel Grid.Column="4" Spacing="3">
                                         <TextBlock Text="{local:Translate Key='РОЗМІР'}" FontSize="10" CharacterSpacing="60" Opacity="0.58" FontWeight="SemiBold"/>
                                         <TextBlock x:Name="StatSize" FontSize="16" FontWeight="SemiBold" Text="—"/>
-                                    </StackPanel>
-                                    <StackPanel x:Name="StatRamColumn" Grid.Column="5" Spacing="3" Visibility="Collapsed">
-                                        <TextBlock Text="{local:Translate Key='ОЗП'}" FontSize="10" CharacterSpacing="60" Opacity="0.58" FontWeight="SemiBold"/>
-                                        <TextBlock x:Name="StatRam" FontSize="16" FontWeight="SemiBold" Text="—"/>
                                     </StackPanel>
                                 </Grid>
                             </Border>
@@ -395,11 +403,43 @@
                                     </StackPanel>
                                 </PivotItem>
                                 <PivotItem x:Name="FilesTab" Header="{local:Translate Key='Файли'}">
-                                    <StackPanel Spacing="8" Padding="0,14,0,0">
-                                        <Button x:Name="ParentDirectoryButton" Content="{local:Translate Key='На рівень вище'}" Click="ParentDirectory" IsEnabled="False"/>
-                                        <TextBlock x:Name="DirectoryLabel" Text="{local:Translate Key='Файли профілю'}" TextWrapping="Wrap"/>
-                                        <ListView x:Name="FileList" MaxHeight="380" DisplayMemberPath="Label"
-                                                  IsItemClickEnabled="True" SelectionMode="None" ItemClick="OpenFileEntry"/>
+                                    <StackPanel Spacing="12" Padding="0,14,0,0">
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Button x:Name="ParentDirectoryButton" Width="34" Height="34" Padding="0"
+                                                    Click="ParentDirectory" IsEnabled="False"
+                                                    ToolTipService.ToolTip="{local:Translate Key='На рівень вище'}"
+                                                    AutomationProperties.Name="{local:Translate Key='На рівень вище'}">
+                                                <FontIcon Glyph="&#xE74A;" FontSize="14"/>
+                                            </Button>
+                                            <ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Auto"
+                                                          HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled"
+                                                          VerticalAlignment="Center">
+                                                <StackPanel x:Name="FileBreadcrumbs" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center"/>
+                                            </ScrollViewer>
+                                            <TextBox x:Name="FileSearch" Grid.Column="2" Width="210"
+                                                     PlaceholderText="{local:Translate Key='Пошук файлів'}"
+                                                     TextChanged="ChangeFileSearch"/>
+                                            <Button Grid.Column="3" Width="34" Height="34" Padding="0"
+                                                    Click="OpenProfileFolder"
+                                                    ToolTipService.ToolTip="{local:Translate Key='Відкрити папку профілю'}"
+                                                    AutomationProperties.Name="{local:Translate Key='Відкрити папку профілю'}">
+                                                <FontIcon Glyph="&#xE8B7;" FontSize="14"/>
+                                            </Button>
+                                            <Button Grid.Column="4" Width="34" Height="34" Padding="0"
+                                                    Click="RefreshFiles"
+                                                    ToolTipService.ToolTip="{local:Translate Key='Оновити'}"
+                                                    AutomationProperties.Name="{local:Translate Key='Оновити'}">
+                                                <FontIcon Glyph="&#xE72C;" FontSize="14"/>
+                                            </Button>
+                                        </Grid>
+                                        <StackPanel x:Name="FileRows" Spacing="6"/>
                                     </StackPanel>
                                 </PivotItem>
                                 <PivotItem x:Name="ServersTab" Header="{local:Translate Key='Сервери'}">
@@ -416,6 +456,7 @@
                     </StackPanel>
                 </ScrollViewer>
                 <ScrollViewer x:Name="SettingsPage" Visibility="Collapsed" HorizontalContentAlignment="Stretch"
+                              VerticalScrollBarVisibility="Auto"
                               Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
                     <Grid Padding="24,28,24,32">
                         <StackPanel Spacing="14" MaxWidth="760">
@@ -518,6 +559,8 @@
                                 </StackPanel>
                             </Border>
                             <Expander x:Name="BehaviorSection" Header="{local:Translate Key='Поведінка'}"
+                                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"/>
+                            <Expander x:Name="AdvancedLaunchSection" Header="{local:Translate Key='Розширений запуск'}"
                                       HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"/>
                             <Expander x:Name="StorageSection" Header="{local:Translate Key='Сховище й діагностика'}"
                                       HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"/>
@@ -624,6 +667,49 @@
                                     <HyperlinkButton x:Name="UpdateDownload" Visibility="Collapsed"/>
                                 </StackPanel>
                             </Expander>
+                            <TextBlock Text="{local:Translate Key='Інші проєкти'}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,6,0,0"/>
+                            <Border Style="{StaticResource SettingsCard}">
+                                <StackPanel Spacing="12">
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Width="32" Height="32" CornerRadius="8" VerticalAlignment="Center">
+                                            <Image Source="ms-appx:///Assets/GradientMC.png" Stretch="UniformToFill"/>
+                                        </Border>
+                                        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                            <TextBlock Text="gradient-mc" FontWeight="SemiBold"/>
+                                            <TextBlock Text="{local:Translate Key='Сервер мініігор · gg.gradient-mc.com'}"
+                                                       Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.72"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                            <Button Content="{local:Translate Key='Копіювати IP'}" Click="CopyGradientMcIp"/>
+                                            <HyperlinkButton Content="{local:Translate Key='Сайт'}" NavigateUri="https://gradient-mc.com/"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Width="32" Height="32" CornerRadius="8" VerticalAlignment="Center">
+                                            <Image Source="ms-appx:///Assets/GradientMonitoring.png" Stretch="UniformToFill"/>
+                                        </Border>
+                                        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                            <TextBlock Text="Gradient Monitoring" FontWeight="SemiBold"/>
+                                            <TextBlock Text="{local:Translate Key='Моніторинг майнкрафт проєктів'}"
+                                                       Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.72"/>
+                                        </StackPanel>
+                                        <HyperlinkButton Grid.Column="2" Content="{local:Translate Key='Відкрити'}"
+                                                         VerticalAlignment="Center"
+                                                         NavigateUri="https://monitoring.gradient-mc.com/"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
                     </Grid>
                 </ScrollViewer>
@@ -719,22 +805,57 @@
                     </StackPanel>
                     <ListView x:Name="DiscoverResults" Grid.Row="2" IsItemClickEnabled="True"
                               SelectionMode="None" ItemClick="SelectDiscoverResult">
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <Setter Property="Padding" Value="0,4"/>
+                            </Style>
+                        </ListView.ItemContainerStyle>
                         <ListView.ItemTemplate>
                             <DataTemplate>
-                            <Grid Margin="0,8" ColumnSpacing="12">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="44"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-                                <Border Background="{ThemeResource ControlFillColorDefaultBrush}" CornerRadius="6" Width="44" Height="44" VerticalAlignment="Top">
-                                    <Image Source="{Binding IconSource}" Stretch="Uniform" AutomationProperties.AccessibilityView="Raw"/>
-                                </Border>
-                                <StackPanel Grid.Column="1" Spacing="3">
-                                    <TextBlock Text="{Binding name}" FontWeight="SemiBold"/>
-                                    <TextBlock Text="{Binding author}"/>
-                                    <TextBlock Text="{Binding description}" TextWrapping="Wrap"/>
-                                </StackPanel>
-                            </Grid>
+                            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1" CornerRadius="10" Padding="14,12">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="64"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Background="{ThemeResource ControlFillColorDefaultBrush}" CornerRadius="10" Width="64" Height="64" VerticalAlignment="Top">
+                                        <Image Source="{Binding IconSource}" Stretch="Uniform" AutomationProperties.AccessibilityView="Raw"/>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="{Binding name}" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding AuthorLabel}" FontSize="12" Opacity="0.65" VerticalAlignment="Bottom" Margin="0,0,0,1"/>
+                                        </StackPanel>
+                                        <TextBlock Text="{Binding description}" FontSize="13" Opacity="0.82"
+                                                   TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
+                                        <ItemsControl ItemsSource="{Binding CategoriesPreview}" Visibility="{Binding CategoriesVisibility}" Margin="0,2,0,0">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <StackPanel Orientation="Horizontal" Spacing="6"/>
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="10" Padding="8,2">
+                                                        <TextBlock Text="{Binding}" FontSize="11" Opacity="0.82"/>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right" Spacing="6">
+                                        <StackPanel Orientation="Horizontal" Spacing="5" Visibility="{Binding DownloadsVisibility}" HorizontalAlignment="Right">
+                                            <FontIcon Glyph="&#xE896;" FontSize="12" Opacity="0.68" VerticalAlignment="Center"/>
+                                            <TextBlock Text="{Binding DownloadsLabel}" FontSize="13" FontWeight="SemiBold" Opacity="0.85"/>
+                                        </StackPanel>
+                                        <FontIcon Glyph="&#xE76C;" FontSize="11" Opacity="0.5" HorizontalAlignment="Right"/>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>
@@ -788,6 +909,7 @@
                              HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,8" MaxWidth="460"/>
                 </Grid>
                 <ScrollViewer x:Name="ProfileSettingsPage" Visibility="Collapsed" HorizontalContentAlignment="Stretch"
+                              VerticalScrollBarVisibility="Auto"
                               Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
                     <Grid Padding="24,28,24,32">
                         <StackPanel Spacing="14" MaxWidth="760">
@@ -824,6 +946,10 @@
                                                 Click="UpdateModpack" Visibility="Collapsed"/>
                                     </StackPanel>
                                     <CheckBox x:Name="ProfileSettingsShowPackContent"
+                                              Content="{local:Translate Key='Показати вбудований контент'}"
+                                              Checked="ProfileSettingsCheckChanged" Unchecked="ProfileSettingsCheckChanged"
+                                              Visibility="Collapsed"/>
+                                    <CheckBox x:Name="ProfileSettingsAllowPackEdit"
                                               Content="{local:Translate Key='Дозволити зміну стандартного контенту'}"
                                               Checked="ProfileSettingsCheckChanged" Unchecked="ProfileSettingsCheckChanged"
                                               Visibility="Collapsed"/>
