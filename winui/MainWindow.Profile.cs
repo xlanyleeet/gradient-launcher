@@ -331,7 +331,7 @@ public sealed partial class MainWindow
         {
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(14, 10),
+            Padding = new Thickness(14, 10, 14, 10),
             Child = grid
         };
         if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var cardBg) && cardBg is Brush bgBrush)
@@ -346,7 +346,7 @@ public sealed partial class MainWindow
         var pill = new Border
         {
             CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(7, 2),
+            Padding = new Thickness(7, 2, 7, 2),
             Child = new TextBlock { Text = text, FontSize = 11 }
         };
         var key = accent ? "SystemFillColorAttentionBackgroundBrush" : "SubtleFillColorSecondaryBrush";

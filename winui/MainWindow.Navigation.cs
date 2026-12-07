@@ -286,7 +286,7 @@ public sealed partial class MainWindow
             {
                 await core.Call<JsonElement>(new { method = "import", path = mrpack.Path });
                 ShowAppToast(Tr("Імпорт модпаку розпочато."));
-                await RefreshLibrary();
+                await Update();
             });
         };
 
