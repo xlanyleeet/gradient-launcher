@@ -31,6 +31,13 @@ struct LaunchSettingsView: View {
         let available: Release?
     }
 
+    private struct WhatsNewInfo: Decodable {
+        let version: String
+        let date: String?
+        let body: String
+        let url: URL?
+    }
+
     @State private var memory = ""
     @State private var width = ""
     @State private var height = ""
@@ -43,6 +50,7 @@ struct LaunchSettingsView: View {
     @State private var updateInfo: UpdateInfo?
     @State private var updateError: String?
     @State private var checkingUpdate = false
+    @State private var whatsNew: WhatsNewInfo?
     @State private var discordPresence: Bool?
     @State private var savingDiscordPresence = false
     @State private var discordError: String?
@@ -194,39 +202,78 @@ struct LaunchSettingsView: View {
         let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
         return Form {
             Section(tr("Про програму")) {
-                HStack(spacing: 12) {
-                    Image(nsImage: NSApp.applicationIconImage)
-                        .resizable()
-                        .frame(width: 36, height: 36)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Gradient Launcher").fontWeight(.semibold)
-                        Text(tr("Версія {0}", appVersion)).font(.caption).foregroundStyle(.secondary)
+                DisclosureGroup {
+                    HStack(spacing: 10) {
+                        Button(tr("Перевірити оновлення")) { Task { await checkForUpdate() } }
+                            .disabled(checkingUpdate)
+                        if let repoURL = URL(string: "https://github.com/xlanyleeet/gradient-launcher") {
+                            Link(tr("Репозиторій GitHub"), destination: repoURL)
+                        }
+                        Spacer()
                     }
-                    Spacer()
-                    if let repoURL = URL(string: "https://github.com/xlanyleeet/gradient-launcher") {
-                        Link(tr("Репозиторій GitHub"), destination: repoURL)
+                    .padding(.vertical, 4)
+                    if checkingUpdate {
+                        ProgressView(tr("Перевіряємо оновлення…")).controlSize(.small)
+                    } else if let updateInfo {
+                        Text(tr("Встановлено {0}.", String(describing: updateInfo.installed)))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if let release = updateInfo.available {
+                            Link(tr("Завантажити {0}", String(describing: release.version)), destination: release.download_url)
+                        } else {
+                            Text(tr("Новішого релізу для цієї платформи немає."))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let updateError {
+                        Text(updateError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
                     }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(nsImage: NSApp.applicationIconImage)
+                            .resizable()
+                            .frame(width: 28, height: 28)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Gradient Launcher").fontWeight(.semibold)
+                            Text("Gradient Native").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(tr("Версія {0}", appVersion))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
                 }
             }
-            Section(tr("Оновлення Gradient")) {
-                Button(tr("Перевірити оновлення")) { Task { await checkForUpdate() } }
-                    .disabled(checkingUpdate)
-                if checkingUpdate {
-                    ProgressView(tr("Перевіряємо оновлення…")).controlSize(.small)
-                } else if let updateInfo {
-                    Text(tr("Встановлено {0}.", String(describing: updateInfo.installed)))
-                    if let release = updateInfo.available {
-                        Link(tr("Завантажити {0}", String(describing: release.version)), destination: release.download_url)
-                    } else {
-                        Text(tr("Новішого релізу для цієї платформи немає."))
+            Section(tr("Що нового")) {
+                if let whatsNew {
+                    HStack {
+                        Text(whatsNew.version).fontWeight(.semibold)
+                        if let date = whatsNew.date, !date.isEmpty {
+                            Text("· \(date)").foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if let releaseURL = whatsNew.url {
+                            Link(tr("Релізи на GitHub"), destination: releaseURL)
+                        }
                     }
-                } else if let updateError {
-                    Text(updateError)
+                    Text(whatsNew.body)
+                        .font(.callout)
+                        .textSelection(.enabled)
+                } else {
+                    ProgressView().controlSize(.small)
                 }
             }
         }
         .formStyle(.grouped)
+        .task {
+            if whatsNew == nil {
+                whatsNew = try? await core.call("whats_new", as: WhatsNewInfo.self)
+            }
+        }
     }
 
     @MainActor private func checkForUpdate() async {

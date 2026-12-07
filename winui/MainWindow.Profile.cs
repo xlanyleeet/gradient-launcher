@@ -80,20 +80,24 @@ public sealed partial class MainWindow
         }
     }
 
+    private readonly Dictionary<string, bool> unlockedPackProfiles = new();
+    private bool IsPackEditingUnlocked(string profileId) =>
+        unlockedPackProfiles.TryGetValue(profileId, out var unlocked) && unlocked;
+
     private void RenderContentRows(Profile profile)
     {
         ContentRows.Children.Clear();
-        var showPack = profile.is_modpack && showPackContent;
+        var unlocked = IsPackEditingUnlocked(profile.id);
         var query = ContentSearch.Text.Trim();
         var filterTag = (ContentKindFilter.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
         var hasUpdatable = loadedContent.Any(entry =>
-            entry.has_update && !entry.locked && !entry.synced && (!entry.pack_default || showPack));
+            entry.has_update && !string.IsNullOrWhiteSpace(entry.path) &&
+            (!(entry.locked || entry.synced || entry.pack_default) || unlocked));
         UpdateAllContentButton.Visibility = hasUpdatable ? Visibility.Visible : Visibility.Collapsed;
         UpdateAllContentButton.IsEnabled = hasUpdatable && !profile.running && !profile.quarantined;
 
         var filtered = loadedContent.Where(entry =>
         {
-            if (entry.pack_default && !showPack) return false;
             if (!string.IsNullOrEmpty(query) &&
                 !entry.name.Contains(query, StringComparison.CurrentCultureIgnoreCase) &&
                 !entry.file.Contains(query, StringComparison.CurrentCultureIgnoreCase))
@@ -197,50 +201,158 @@ public sealed partial class MainWindow
         return border;
     }
 
-    private StackPanel ContentRow(Profile profile, ContentEntry entry)
+    private Border ContentRow(Profile profile, ContentEntry entry)
     {
-        string state = entry.enabled ? Tr("Увімкнено") : Tr("Вимкнено");
-        if (entry.locked || entry.synced) state += Tr(" · Керований");
-        var row = ProfileRow(entry.name, $"{entry.file} · {entry.kind} · {entry.version ?? "—"} · {state}");
-        if (profile.running || profile.quarantined || entry.locked || entry.synced) return row;
+        var grid = new Grid { ColumnSpacing = 12 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var toggle = new Button { Content = entry.enabled ? Tr("Вимкнути") : Tr("Увімкнути") };
-        toggle.Click += async (_, _) => await MutateProfile(profile, new
+        var glyph = entry.kind switch
         {
-            method = "set_content_enabled", id = profile.id, path = entry.path,
-            action = entry.enabled ? "disable" : "enable"
-        });
-        var remove = new Button { Content = Tr("Видалити") };
+            "resourcepack" => "\uEB9F",
+            "shaderpack" => "\uE706",
+            "datapack" => "\uE8F1",
+            _ => "\uE74C"
+        };
+        var iconBorder = new Border
+        {
+            Width = 36,
+            Height = 36,
+            CornerRadius = new CornerRadius(8),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new FontIcon { Glyph = glyph, FontSize = 16, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+        };
+        if (Application.Current.Resources.TryGetValue("SubtleFillColorSecondaryBrush", out var iconBg) && iconBg is Brush iconBgBrush)
+            iconBorder.Background = iconBgBrush;
+        grid.Children.Add(iconBorder);
+
+        var info = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        info.Children.Add(new TextBlock { Text = entry.name, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        info.Children.Add(new TextBlock { Text = entry.file, FontSize = 12, Opacity = 0.65, TextTrimming = TextTrimming.CharacterEllipsis });
+
+        var badges = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(0, 2, 0, 0) };
+        badges.Children.Add(MakeContentPill(entry.kind));
+        if (!string.IsNullOrWhiteSpace(entry.version))
+            badges.Children.Add(MakeContentPill(entry.version!));
+        if (entry.locked || entry.synced)
+            badges.Children.Add(MakeContentPill(Tr("Керований")));
+        if (entry.has_update)
+            badges.Children.Add(MakeContentPill(Tr("Оновлення"), accent: true));
+        info.Children.Add(badges);
+        Grid.SetColumn(info, 1);
+        grid.Children.Add(info);
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        var hasPath = !string.IsNullOrWhiteSpace(entry.path);
+        var isManaged = entry.locked || entry.synced || entry.pack_default;
+        var canEdit = !profile.running && !profile.quarantined && hasPath && (!isManaged || IsPackEditingUnlocked(profile.id));
+        var canUpdate = canEdit && entry.has_update;
+        var lockTip = !hasPath
+            ? Tr("Файл керується модпаком.")
+            : (!canEdit && isManaged
+                ? Tr("Увімкніть «Дозволити зміну стандартного контенту» в налаштуваннях профілю.")
+                : null);
+
+        var updateBtn = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE72C", FontSize = 14 },
+            IsEnabled = canUpdate,
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0)
+        };
+        if (canUpdate && Application.Current.Resources.TryGetValue("AccentTextFillColorPrimaryBrush", out var accFg) && accFg is Brush accBrush)
+            updateBtn.Foreground = accBrush;
+        ToolTipService.SetToolTip(updateBtn, canUpdate
+            ? Tr("Оновити до сумісної версії")
+            : (lockTip ?? Tr("Немає сумісного оновлення для цієї версії Minecraft.")));
+        updateBtn.Click += async (_, _) => await MutateProfile(profile,
+            new { method = "update_content", id = profile.id, path = entry.path });
+        actions.Children.Add(updateBtn);
+
+        if (entry.can_choose_version)
+        {
+            var version = new Button { Content = Tr("Версія"), IsEnabled = canEdit };
+            version.Click += async (_, _) => await ChangeModVersion(profile, entry);
+            actions.Children.Add(version);
+        }
+
+        var toggle = new ToggleSwitch
+        {
+            IsOn = entry.enabled,
+            IsEnabled = canEdit,
+            OnContent = "",
+            OffContent = "",
+            MinWidth = 0,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        if (lockTip is not null) ToolTipService.SetToolTip(toggle, lockTip);
+        toggle.Toggled += async (_, _) =>
+        {
+            if (toggle.IsOn == entry.enabled) return;
+            await MutateProfile(profile, new
+            {
+                method = "set_content_enabled",
+                id = profile.id,
+                path = entry.path,
+                action = toggle.IsOn ? "enable" : "disable"
+            });
+        };
+        actions.Children.Add(toggle);
+
+        var remove = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE74D", FontSize = 14 },
+            IsEnabled = canEdit,
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0)
+        };
+        ToolTipService.SetToolTip(remove, lockTip ?? Tr("Видалити"));
         remove.Click += async (_, _) => await Run(async () =>
         {
             if (SelectedProfile?.id != profile.id) return;
             var dialog = new ContentDialog
             {
                 RequestedTheme = Layout.ActualTheme,
-                XamlRoot = Layout.XamlRoot, Title = Tr("Видалити контент?"),
-                Content = entry.name, PrimaryButtonText = Tr("Видалити"), CloseButtonText = Tr("Скасувати")
+                XamlRoot = Layout.XamlRoot,
+                Title = Tr("Видалити контент?"),
+                Content = entry.name,
+                PrimaryButtonText = Tr("Видалити"),
+                CloseButtonText = Tr("Скасувати")
             };
             if (await dialog.ShowAsync() == ContentDialogResult.Primary)
                 await ApplyProfileChange(new { method = "remove_content", id = profile.id, path = entry.path });
         });
-        actions.Children.Add(toggle);
-        if (entry.has_update)
-        {
-            var update = new Button { Content = Tr("Оновити") };
-            update.Click += async (_, _) => await MutateProfile(profile,
-                new { method = "update_content", id = profile.id, path = entry.path });
-            actions.Children.Add(update);
-        }
-        if (entry.can_choose_version)
-        {
-            var version = new Button { Content = Tr("Змінити версію") };
-            version.Click += async (_, _) => await ChangeModVersion(profile, entry);
-            actions.Children.Add(version);
-        }
         actions.Children.Add(remove);
-        row.Children.Add(actions);
-        return row;
+        Grid.SetColumn(actions, 2);
+        grid.Children.Add(actions);
+
+        var card = new Border
+        {
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(14, 10),
+            Child = grid
+        };
+        if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var cardBg) && cardBg is Brush bgBrush)
+            card.Background = bgBrush;
+        if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var cardStroke) && cardStroke is Brush strokeBrush)
+            card.BorderBrush = strokeBrush;
+        return card;
+    }
+
+    private static Border MakeContentPill(string text, bool accent = false)
+    {
+        var pill = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(7, 2),
+            Child = new TextBlock { Text = text, FontSize = 11 }
+        };
+        var key = accent ? "SystemFillColorAttentionBackgroundBrush" : "SubtleFillColorSecondaryBrush";
+        if (Application.Current.Resources.TryGetValue(key, out var bg) && bg is Brush brush)
+            pill.Background = brush;
+        return pill;
     }
 
     private Task ChangeModVersion(Profile profile, ContentEntry entry) => Run(async () =>

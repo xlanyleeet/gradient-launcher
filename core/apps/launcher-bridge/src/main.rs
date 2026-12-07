@@ -29,6 +29,7 @@ enum Request {
     QuickPlay,
     NetworkStatus,
     CheckUpdate,
+    WhatsNew,
     PrepareLauncherUpdate,
     CreateProfileShortcut {
         id: String,
@@ -89,6 +90,9 @@ enum Request {
         version: String,
     },
     ProfileFolder {
+        id: String,
+    },
+    ProfileSize {
         id: String,
     },
     Groups {
@@ -451,6 +455,27 @@ async fn local_world(id: &str, world: &str) -> Result<worlds::World> {
     Ok(worlds::get_singleplayer_world(id, world).await?)
 }
 
+fn dir_size_bytes(root: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            } else if meta.is_dir() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    total
+}
+
 fn strip_mc_formatting(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
@@ -512,6 +537,7 @@ async fn handle(
     Ok(match request {
         Request::NetworkStatus => json!({ "online": is_online().await }),
         Request::CheckUpdate => updates::check().await?,
+        Request::WhatsNew => updates::whats_new().await?,
         Request::PrepareLauncherUpdate => {
             if !process::get_all().await?.is_empty() || install::list_jobs(false).await?.iter().any(|job| {
                 matches!(job.status, install::InstallJobStatus::Queued | install::InstallJobStatus::Running)
@@ -644,6 +670,13 @@ async fn handle(
             Value::Null
         }
         Request::ProfileFolder { id } => json!(instance::get_full_path(&id).await?),
+        Request::ProfileSize { id } => {
+            let dir = instance::get_full_path(&id).await?;
+            let total = tokio::task::spawn_blocking(move || dir_size_bytes(&dir))
+                .await
+                .unwrap_or(0);
+            json!({ "bytes": total })
+        }
         Request::Groups { id } => {
             let profile = instance::get(&id).await?.ok_or("Профіль не знайдено.")?;
             json!(instance::list_groups().await?.into_iter().map(|group| {
@@ -1048,11 +1081,33 @@ async fn handle(
             )).await?;
             json!(recent.into_iter().map(|entry| {
                 let world = entry.world;
-                let (id, server) = match world.details {
-                    worlds::WorldDetails::Singleplayer { path, .. } => (path, false),
-                    worlds::WorldDetails::Server { server_id, .. } => (server_id, true),
+                let (id, server, address) = match world.details {
+                    worlds::WorldDetails::Singleplayer { path, .. } => (path, false, None),
+                    worlds::WorldDetails::Server { server_id, address, .. } => {
+                        (server_id, true, Some(address))
+                    }
                 };
-                json!({ "id": id, "profile": entry.instance_id, "name": world.name, "server": server })
+                let icon_png = world.icon.as_ref().and_then(|icon| {
+                    icon.as_ref().right().and_then(|url| {
+                        url.as_str()
+                            .strip_prefix("data:image/png;base64,")
+                            .map(|b64| b64.replace(['\r', '\n'], ""))
+                    })
+                });
+                let icon_path = world
+                    .icon
+                    .as_ref()
+                    .and_then(|icon| icon.as_ref().left())
+                    .map(|path| path.to_string_lossy().into_owned());
+                json!({
+                    "id": id,
+                    "profile": entry.instance_id,
+                    "name": world.name,
+                    "server": server,
+                    "address": address,
+                    "icon_png": icon_png,
+                    "icon_path": icon_path,
+                })
             }).collect::<Vec<_>>())
         }
         Request::Cover { id } => json!(

@@ -376,11 +376,180 @@ mod macos_keychain {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "linux")]
+mod linux_secrets {
+    use super::{crypto_error, zeroize_bytes};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::collections::HashMap;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+
+    const SERVICE: &str = "com.gradient.launcher.native";
+    const ACCOUNT: &str = "token-encryption-key";
+    const SECRET_SERVICE_BUS: &str = "org.freedesktop.secrets";
+    const SECRET_SERVICE_PATH: &str = "/org/freedesktop/secrets";
+    const DEFAULT_COLLECTION: &str = "/org/freedesktop/secrets/aliases/default";
+
+    fn try_dbus_get_or_create_key() -> Option<[u8; 32]> {
+        let conn = zbus::blocking::Connection::session().ok()?;
+        let service = zbus::blocking::Proxy::new(
+            &conn,
+            SECRET_SERVICE_BUS,
+            SECRET_SERVICE_PATH,
+            "org.freedesktop.Secret.Service",
+        )
+        .ok()?;
+
+        let (_, session_path): (OwnedValue, OwnedObjectPath) = service
+            .call("OpenSession", &("plain", Value::from("")))
+            .ok()?;
+
+        let mut attrs: HashMap<&str, &str> = HashMap::new();
+        attrs.insert("service", SERVICE);
+        attrs.insert("account", ACCOUNT);
+
+        let (unlocked, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = service
+            .call("SearchItems", &(&attrs,))
+            .ok()?;
+
+        let mut item_paths = unlocked;
+        if item_paths.is_empty() && !locked.is_empty() {
+            let (now_unlocked, _): (Vec<OwnedObjectPath>, OwnedObjectPath) = service
+                .call("Unlock", &(&locked,))
+                .ok()?;
+            item_paths = now_unlocked;
+        }
+
+        if !item_paths.is_empty() {
+            type SecretTuple = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
+            let secrets: HashMap<OwnedObjectPath, SecretTuple> = service
+                .call("GetSecrets", &(&item_paths, &session_path))
+                .ok()?;
+            for (_, (_, _, secret_bytes, _)) in secrets {
+                if let Ok(text) = std::str::from_utf8(&secret_bytes) {
+                    if let Ok(decoded) = STANDARD.decode(text.trim()) {
+                        if decoded.len() == 32 {
+                            let mut key = [0u8; 32];
+                            key.copy_from_slice(&decoded);
+                            return Some(key);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut key = [0u8; 32];
+        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut key);
+        let encoded = STANDARD.encode(key);
+
+        let collection = zbus::blocking::Proxy::new(
+            &conn,
+            SECRET_SERVICE_BUS,
+            DEFAULT_COLLECTION,
+            "org.freedesktop.Secret.Collection",
+        )
+        .ok()?;
+
+        let mut props: HashMap<&str, Value<'_>> = HashMap::new();
+        props.insert(
+            "org.freedesktop.Secret.Item.Label",
+            Value::from("Gradient Launcher Token Key"),
+        );
+        let mut item_attrs: HashMap<&str, &str> = HashMap::new();
+        item_attrs.insert("service", SERVICE);
+        item_attrs.insert("account", ACCOUNT);
+        props.insert(
+            "org.freedesktop.Secret.Item.Attributes",
+            Value::from(item_attrs),
+        );
+
+        let secret: (OwnedObjectPath, Vec<u8>, Vec<u8>, String) = (
+            session_path,
+            Vec::new(),
+            encoded.into_bytes(),
+            "text/plain".to_owned(),
+        );
+
+        let res: Result<(OwnedObjectPath, OwnedObjectPath), _> =
+            collection.call("CreateItem", &(&props, &secret, true));
+        if res.is_ok() {
+            return Some(key);
+        }
+        zeroize_bytes(&mut key);
+        None
+    }
+
+    fn key_file_path() -> crate::Result<PathBuf> {
+        let base = std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(dirs::data_local_dir)
+            .ok_or_else(|| crypto_error("XDG data directory is unavailable"))?;
+        Ok(base.join(SERVICE).join(".token-key"))
+    }
+
+    fn file_fallback_key() -> crate::Result<[u8; 32]> {
+        let path = key_file_path()?;
+        if let Ok(bytes) = std::fs::read(&path) {
+            if bytes.len() == 32 {
+                let mut key = [0u8; 32];
+                key.copy_from_slice(&bytes);
+                return Ok(key);
+            }
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+        let mut key = [0u8; 32];
+        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut key);
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)?;
+        std::io::Write::write_all(&mut file, &key)?;
+        Ok(key)
+    }
+
+    pub(super) fn encryption_key() -> crate::Result<[u8; 32]> {
+        static KEY: Mutex<Option<[u8; 32]>> = Mutex::new(None);
+        let mut guard = KEY
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(key) = *guard {
+            return Ok(key);
+        }
+
+        let resolved = match try_dbus_get_or_create_key() {
+            Some(key) => key,
+            None => file_fallback_key()?,
+        };
+        *guard = Some(resolved);
+        Ok(resolved)
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn platform_encryption_key() -> crate::Result<[u8; 32]> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_keychain::encryption_key()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_secrets::encryption_key()
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn protect_platform(plaintext: &str) -> crate::Result<String> {
     use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 
-    let mut key = macos_keychain::encryption_key()?;
+    let mut key = platform_encryption_key()?;
     let cipher = Aes256Gcm::new_from_slice(&key).expect("32-byte AES-256 key");
     zeroize_bytes(&mut key);
     let mut nonce_bytes = [0u8; 12];
@@ -395,14 +564,14 @@ fn protect_platform(plaintext: &str) -> crate::Result<String> {
     Ok(format!("aesgcm:v1:{}", STANDARD.encode(payload)))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn unprotect_platform(stored: &str) -> crate::Result<String> {
     use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 
     let Some(b64) = stored.strip_prefix("aesgcm:v1:") else {
         return Ok(stored.to_owned());
     };
-    let mut key = macos_keychain::encryption_key()?;
+    let mut key = platform_encryption_key()?;
     let payload = STANDARD
         .decode(b64)
         .map_err(|err| crypto_error(format!("Failed to base64-decode AES-GCM token: {err}")))?;
@@ -424,12 +593,12 @@ fn unprotect_platform(stored: &str) -> crate::Result<String> {
     text
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn protect_platform(plaintext: &str) -> crate::Result<String> {
     Ok(plaintext.to_owned())
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn unprotect_platform(stored: &str) -> crate::Result<String> {
     Ok(stored.to_owned())
 }
@@ -458,7 +627,7 @@ mod tests {
         for bad in ["dpapi:v1:!!!not-base64!!!", "dpapi:v1:YWJj"] {
             assert!(unprotect_token(bad).is_err());
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         for bad in ["aesgcm:v1:!!!", "aesgcm:v1:YWJj"] {
             assert!(unprotect_token(bad).is_err());
         }

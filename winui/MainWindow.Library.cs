@@ -261,7 +261,7 @@ public sealed partial class MainWindow
 
     private static Task SetSkinPreview(Image image, SkinPreview preview) => SetPngSource(image, preview.preview);
 
-    private static async Task SetPngSource(Image image, string png)
+    private static async Task<Microsoft.UI.Xaml.Media.Imaging.SoftwareBitmapSource> CreatePngSourceAsync(string png)
     {
         using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
         using (var writer = new Windows.Storage.Streams.DataWriter(stream))
@@ -277,8 +277,11 @@ public sealed partial class MainWindow
             Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied);
         var source = new Microsoft.UI.Xaml.Media.Imaging.SoftwareBitmapSource();
         await source.SetBitmapAsync(softwareBitmap);
-        image.Source = source;
+        return source;
     }
+
+    private static async Task SetPngSource(Image image, string png) =>
+        image.Source = await CreatePngSourceAsync(png);
 
     private async void OpenProfileFolder(object sender, RoutedEventArgs e) => await Run(async () =>
     {

@@ -6,12 +6,19 @@ const REPOSITORY: &str = "xlanyleeet/gradient-launcher";
 const RELEASE_PREFIX: &str = "native-v";
 const PAGE_SIZE: usize = 100;
 const MAX_PAGES: usize = 5;
+const EMBEDDED_CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
 
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
     draft: bool,
     prerelease: bool,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    published_at: Option<String>,
     assets: Vec<Asset>,
 }
 
@@ -49,6 +56,14 @@ fn packages() -> super::Result<&'static [&'static str]> {
         ("macos", "x86_64") => Ok(&[
             "gradient-native-macos-x86_64.dmg",
             "gradient-native-macos-x86_64.tar.gz",
+        ]),
+        ("linux", "x86_64") => Ok(&[
+            "gradient-native-linux-x86_64.AppImage",
+            "gradient-native-linux-x86_64.tar.gz",
+        ]),
+        ("linux", "aarch64") => Ok(&[
+            "gradient-native-linux-arm64.AppImage",
+            "gradient-native-linux-arm64.tar.gz",
         ]),
         _ => Err("Для цієї платформи немає релізного пакета Gradient.".into()),
     }
@@ -126,4 +141,115 @@ pub(super) async fn check() -> super::Result<Value> {
         "download_url": format!("https://github.com/{REPOSITORY}/releases/download/{tag}/{package}"),
     }));
     Ok(json!({ "installed": installed, "available": available }))
+}
+
+pub(super) async fn whats_new() -> super::Result<Value> {
+    let installed = option_env!("GRADIENT_NATIVE_VERSION")
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
+    if let Ok(client) = reqwest::Client::builder()
+        .user_agent(format!("Gradient-Native/{installed}"))
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(8))
+        .build()
+    {
+        let endpoint = format!("https://api.github.com/repos/{REPOSITORY}/releases");
+        if let Ok(response) = client
+            .get(&endpoint)
+            .query(&[("per_page", 10usize), ("page", 1usize)])
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .send()
+            .await
+        {
+            if response.status().is_success() {
+                if let Ok(releases) = response.json::<Vec<Release>>().await {
+                    if let Some(entry) = releases.into_iter().find(|r| {
+                        !r.draft
+                            && !r.prerelease
+                            && r.tag_name
+                                .strip_prefix(RELEASE_PREFIX)
+                                .and_then(version)
+                                .is_some()
+                            && r.body.as_deref().is_some_and(|b| !b.trim().is_empty())
+                    }) {
+                        let ver = entry
+                            .tag_name
+                            .strip_prefix(RELEASE_PREFIX)
+                            .unwrap_or(&entry.tag_name)
+                            .to_owned();
+                        let date = entry
+                            .published_at
+                            .as_deref()
+                            .and_then(|s| s.get(..10))
+                            .map(str::to_owned);
+                        let body = entry.body.unwrap_or_default().trim().to_owned();
+                        let url = entry.html_url.unwrap_or_else(|| {
+                            format!("https://github.com/{REPOSITORY}/releases/tag/{}", entry.tag_name)
+                        });
+                        return Ok(json!({
+                            "version": ver,
+                            "date": date,
+                            "body": body,
+                            "url": url,
+                            "source": "github",
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    let (ver, date, body) = parse_latest_changelog(EMBEDDED_CHANGELOG);
+    Ok(json!({
+        "version": ver,
+        "date": date,
+        "body": body,
+        "url": format!("https://github.com/{REPOSITORY}/releases"),
+        "source": "changelog",
+    }))
+}
+
+fn parse_latest_changelog(changelog: &str) -> (String, Option<String>, String) {
+    let mut version_out = String::new();
+    let mut date_out = None;
+    let mut body_lines = Vec::new();
+    let mut in_section = false;
+
+    for line in changelog.lines() {
+        if let Some(rest) = line.strip_prefix("## [") {
+            if in_section {
+                break;
+            }
+            if let Some((ver, after)) = rest.split_once(']') {
+                version_out = ver.trim().to_owned();
+                let date_part = after.trim().trim_start_matches('-').trim();
+                if !date_part.is_empty() {
+                    date_out = Some(date_part.to_owned());
+                }
+                in_section = true;
+            }
+        } else if in_section {
+            body_lines.push(line);
+        }
+    }
+
+    if version_out.is_empty() {
+        version_out = option_env!("GRADIENT_NATIVE_VERSION")
+            .unwrap_or(env!("CARGO_PKG_VERSION"))
+            .to_owned();
+    }
+    let body = body_lines.join("\n").trim().to_owned();
+    (version_out, date_out, body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_latest_changelog_section() {
+        let (ver, date, body) = parse_latest_changelog(EMBEDDED_CHANGELOG);
+        assert_eq!(ver, "0.7.0");
+        assert_eq!(date.as_deref(), Some("2026-12-07"));
+        assert!(!body.is_empty());
+    }
 }

@@ -134,7 +134,7 @@ public sealed partial class MainWindow
     {
         SkinSectionsHost.Children.Clear();
 
-        var custom = lib.skins.Where(s => s.source == "custom").ToArray();
+        var custom = lib.skins.Where(s => s.source is "custom" or "custom_external").ToArray();
         var savedCards = new List<UIElement> { BuildAddSkinCard() };
         savedCards.AddRange(custom.Select(BuildSkinCard));
         SkinSectionsHost.Children.Add(BuildSkinExpander(Tr("Збережені скіни"), savedCards));
@@ -142,7 +142,7 @@ public sealed partial class MainWindow
         if (!lib.online) return;
 
         var groups = lib.skins
-            .Where(s => s.source != "custom")
+            .Where(s => s.source is not ("custom" or "custom_external"))
             .GroupBy(s => string.IsNullOrWhiteSpace(s.section) ? Tr("Усталені скіни") : s.section!);
         foreach (var group in groups)
             SkinSectionsHost.Children.Add(BuildSkinExpander(group.Key, group.Select(BuildSkinCard)));

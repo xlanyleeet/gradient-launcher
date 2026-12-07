@@ -69,6 +69,10 @@ public sealed partial class MainWindow : Window
             new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => AnimatedIcon.SetState(BackArrow, "Pressed")), true);
         BackButton.AddHandler(UIElement.PointerReleasedEvent,
             new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => AnimatedIcon.SetState(BackArrow, "Normal")), true);
+        Layout.AddHandler(UIElement.PointerPressedEvent,
+            new Microsoft.UI.Xaml.Input.PointerEventHandler(OnWindowPointerPressed), true);
+        foreach (var page in new FrameworkElement[] { SettingsPage, ProfileSettingsPage, LibraryPage, DiscoverPage, ProjectPage, SkinsPage })
+            page.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => UpdateGlobalDownloadBar());
         var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "Launcher.ico");
         AppWindow.SetIcon(iconPath);
         trayIcon = new TrayIcon(
@@ -111,6 +115,7 @@ public sealed partial class MainWindow : Window
             ramTimer?.Stop();
             ramTimer = null;
             CancelServerPings();
+            CancelQuickPlayIcons();
             core.EventReceived -= OnCoreEvent;
             trayIcon?.Dispose();
             trayIcon = null;
@@ -142,6 +147,31 @@ public sealed partial class MainWindow : Window
     }
 
     private sealed record NetworkStatus(bool online);
+
+    private sealed record ProfileSizeInfo(ulong bytes);
+
+    private async Task LoadProfileSizeAsync(string profileId)
+    {
+        try
+        {
+            var info = await core.Call<ProfileSizeInfo>(new { method = "profile_size", id = profileId });
+            if (!closed && SelectedProfile?.id == profileId)
+                StatSize.Text = FormatBytes(info.bytes);
+        }
+        catch
+        {
+            if (!closed && SelectedProfile?.id == profileId)
+                StatSize.Text = "—";
+        }
+    }
+
+    private static string FormatBytes(ulong bytes) => bytes switch
+    {
+        < 1024 => $"{bytes} Б",
+        < 1024 * 1024 => $"{bytes / 1024.0:0.#} КБ",
+        < 1024UL * 1024 * 1024 => $"{bytes / (1024.0 * 1024.0):0.#} МБ",
+        _ => $"{bytes / (1024.0 * 1024.0 * 1024.0):0.##} ГБ",
+    };
 
     private async Task RefreshNetworkStatusBackgroundAsync()
     {
@@ -177,6 +207,59 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private string? globalDownloadProfileId;
+
+    private void UpdateGlobalDownloadBar()
+    {
+        var active = jobs.FirstOrDefault(j => j.status is "queued" or "running");
+        if (active is null ||
+            SettingsPage.Visibility == Visibility.Visible ||
+            ProfileSettingsPage.Visibility == Visibility.Visible ||
+            (LibraryPage.Visibility == Visibility.Visible && SelectedProfile?.id == active.instance_id))
+        {
+            GlobalDownloadBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        globalDownloadProfileId = active.instance_id;
+        var targetName = active.instance_id is { } id
+            ? library.FirstOrDefault(p => p.id == id)?.name ?? Tr("Модпак")
+            : Tr("Модпак");
+        GlobalDownloadTitle.Text = Tr("Завантаження: {0}", targetName);
+        var phase = InstallLabel(active.phase);
+        if (active.progress is double p)
+        {
+            var pct = Math.Clamp(p * 100.0, 0.0, 100.0);
+            GlobalDownloadProgress.IsIndeterminate = false;
+            GlobalDownloadProgress.Value = pct;
+            GlobalDownloadSubtitle.Text = string.IsNullOrEmpty(phase) ? $"{pct:0}%" : $"{phase} · {pct:0}%";
+        }
+        else
+        {
+            GlobalDownloadProgress.IsIndeterminate = true;
+            GlobalDownloadSubtitle.Text = string.IsNullOrEmpty(phase) ? Tr("Встановлюємо…") : phase;
+        }
+        GlobalDownloadOpenButton.Visibility = string.IsNullOrEmpty(globalDownloadProfileId)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+        GlobalDownloadBar.Visibility = Visibility.Visible;
+    }
+
+    private void OpenGlobalDownloadProfile(object sender, RoutedEventArgs e)
+    {
+        if (globalDownloadProfileId is { } id && library.FirstOrDefault(p => p.id == id) is { } profile)
+            ShowProfile(profile.id);
+    }
+
+    private void OnWindowPointerPressed(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        if (e.GetCurrentPoint(Layout).Properties.IsXButton1Pressed)
+        {
+            e.Handled = true;
+            BackToLibrary(this, new RoutedEventArgs());
+        }
+    }
+
     private void OnCoreEvent(JsonElement ev)
     {
         if (closed) return;
@@ -200,15 +283,21 @@ public sealed partial class MainWindow : Window
                     DrawJobs();
                     if (incoming.status is "succeeded" or "failed" or "canceled" or "interrupted")
                     {
-                        if (!AppWindow.IsVisible)
+                        var targetName = incoming.instance_id is { } id
+                            ? library.FirstOrDefault(p => p.id == id)?.name ?? id
+                            : Tr("Модпак");
+                        if (incoming.status == "succeeded")
                         {
-                            var targetName = incoming.instance_id is { } id
-                                ? library.FirstOrDefault(p => p.id == id)?.name ?? id
-                                : Tr("Модпак");
-                            if (incoming.status == "succeeded")
+                            ShowAppToast(Tr("Встановлення завершено."));
+                            if (!AppWindow.IsVisible)
                                 trayIcon?.ShowNotification(targetName, Tr("Встановлення завершено."));
-                            else if (incoming.status == "failed")
-                                trayIcon?.ShowNotification(targetName, incoming.error ?? Tr("Помилка встановлення."), isError: true);
+                        }
+                        else if (incoming.status == "failed")
+                        {
+                            var errMsg = incoming.error ?? Tr("Помилка встановлення.");
+                            ShowAppToast(errMsg);
+                            if (!AppWindow.IsVisible)
+                                trayIcon?.ShowNotification(targetName, errMsg, isError: true);
                         }
                         ScheduleLibraryRefresh();
                     }
@@ -406,18 +495,27 @@ public sealed partial class MainWindow : Window
         StatLoader.Text = selected is null ? "—" : FormatLoaderName(selected.loader);
         StatPlaytime.Text = selected is null ? "—" : FormatPlaytime(selected.play_seconds);
         StatLastPlayed.Text = selected?.last_played ?? "—";
+        StatSize.Text = selected is null ? "—" : "…";
+        if (selected is not null)
+            _ = LoadProfileSizeAsync(selected.id);
         if (selected is not { running: true })
             StatRamColumn.Visibility = Visibility.Collapsed;
         UpdateRamTimer(selected);
-        PlayButton.IsEnabled = selected is { quarantined: false } || selected?.running == true;
+        var isInstalling = selected is not null && jobs.Any(j =>
+            j.instance_id == selected.id && j.status is "queued" or "running");
+        PlayButton.IsEnabled = (selected is { quarantined: false } && !isInstalling) || selected?.running == true;
         ProfileFolderButton.IsEnabled = selected is not null;
         ProfileSettingsButton.IsEnabled = selected is { running: false };
         ProfileActions.IsEnabled = selected is not null;
         UpdateModpackItem.Visibility = selected is { is_modpack: true } ? Visibility.Visible : Visibility.Collapsed;
         UpdateModpackItem.IsEnabled = selected is { is_modpack: true, running: false, quarantined: false };
-        PlayButton.Content = selected?.running == true ? Tr("■  Зупинити") : Tr("▶  Грати");
+        PlayButton.Content = selected?.running == true
+            ? Tr("■  Зупинити")
+            : (isInstalling ? Tr("Встановлюємо…") : Tr("▶  Грати"));
         if (selected is null)
         {
+            if (LibraryPage.Visibility == Visibility.Visible)
+                ShowLibrary();
             Cover.Source = new BitmapImage(new Uri("ms-appx:///Assets/Cover.png"));
             coverId = null;
             GameLog.Text = Tr("Виберіть профіль.");
@@ -484,6 +582,7 @@ public sealed partial class MainWindow : Window
     private void DrawJobs()
     {
         Jobs.Children.Clear();
+        UpdateGlobalDownloadBar();
         if (jobs.Length == 0) Jobs.Children.Add(new TextBlock { Text = Tr("Черга порожня.") });
         foreach (var job in jobs)
         {

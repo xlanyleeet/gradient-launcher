@@ -583,7 +583,8 @@ public sealed partial class MainWindow
                 {
                     await core.Call<JsonElement>(new { method = "discover", action = "install", project = id, version = version.id, kind, profile });
                     loadedTab = null;
-                    notice.Text = kind == "modpack" ? Tr("Модпак додано до черги.") : Tr("Контент встановлено.");
+                    notice.Text = "";
+                    ShowAppToast(kind == "modpack" ? Tr("Модпак додано до черги.") : Tr("Контент встановлено."));
                 }
                 finally
                 {

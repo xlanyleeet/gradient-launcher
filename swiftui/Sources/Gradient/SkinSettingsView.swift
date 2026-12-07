@@ -73,11 +73,11 @@ struct SkinSettingsView: View {
     }
 
     private var customSkins: [SkinEntry] {
-        skins.filter { $0.source == "custom" }
+        skins.filter { $0.source == "custom" || $0.source == "custom_external" }
     }
 
     private var groupedDefaultSections: [(title: String, items: [SkinEntry])] {
-        let defaults = skins.filter { $0.source != "custom" }
+        let defaults = skins.filter { $0.source != "custom" && $0.source != "custom_external" }
         var order: [String] = []
         var map: [String: [SkinEntry]] = [:]
         for item in defaults {

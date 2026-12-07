@@ -48,7 +48,13 @@ public sealed partial class MainWindow
         UpdateBanner.Message = Tr("Доступна версія {0}.", version);
         UpdateBanner.IsClosable = true;
         UpdateBannerButton.IsEnabled = true;
+        UpdateBanner.Visibility = Visibility.Visible;
         UpdateBanner.IsOpen = true;
+    }
+
+    private void UpdateBannerClosed(InfoBar sender, InfoBarClosedEventArgs args)
+    {
+        UpdateBanner.Visibility = Visibility.Collapsed;
     }
 
     private async Task CheckUpdateOnStartupAsync()
@@ -104,6 +110,7 @@ public sealed partial class MainWindow
         UpdateBanner.IsClosable = false;
         UpdateBanner.Severity = InfoBarSeverity.Informational;
         UpdateBanner.Message = Tr("Завантажуємо {0}…", version);
+        UpdateBanner.Visibility = Visibility.Visible;
         UpdateBanner.IsOpen = true;
         await Run(async () =>
         {
@@ -285,7 +292,7 @@ public sealed partial class MainWindow
             ProfileSettingsUpdateModpackButton.Visibility = profile.is_modpack ? Visibility.Visible : Visibility.Collapsed;
             ProfileSettingsUpdateModpackButton.IsEnabled = profile is { is_modpack: true, running: false, quarantined: false };
             ProfileSettingsShowPackContent.Visibility = profile.is_modpack ? Visibility.Visible : Visibility.Collapsed;
-            ProfileSettingsShowPackContent.IsChecked = showPackContent;
+            ProfileSettingsShowPackContent.IsChecked = IsPackEditingUnlocked(profile.id);
 
             ProfileSettingsGameVersion.ItemsSource = versionItems;
             ProfileSettingsGameVersion.SelectedItem = values.game_version ?? versionItems.FirstOrDefault();
@@ -345,7 +352,53 @@ public sealed partial class MainWindow
         if (loadingProfileSettings || ProfileSettingsPage.Visibility != Visibility.Visible) return;
         try { await RefreshProfileSettingsLoaderVersionsAsync(null); }
         catch { }
+        ScheduleProfileSettingsAutoSave(immediate: true);
     }
+
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? profileSettingsSaveTimer;
+
+    private void ProfileSettingsFieldSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (loadingProfileSettings || ProfileSettingsPage.Visibility != Visibility.Visible) return;
+        ScheduleProfileSettingsAutoSave(immediate: true);
+    }
+
+    private void ProfileSettingsFieldTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (loadingProfileSettings || ProfileSettingsPage.Visibility != Visibility.Visible) return;
+        ScheduleProfileSettingsAutoSave(immediate: false);
+    }
+
+    private void ProfileSettingsCheckChanged(object sender, RoutedEventArgs e)
+    {
+        if (loadingProfileSettings || ProfileSettingsPage.Visibility != Visibility.Visible) return;
+        if (SelectedProfile is { } profile)
+        {
+            var unlocked = ProfileSettingsShowPackContent.IsChecked == true;
+            unlockedPackProfiles[profile.id] = unlocked;
+            showPackContent = unlocked;
+            RenderContentRows(profile);
+        }
+    }
+
+    private void ScheduleProfileSettingsAutoSave(bool immediate)
+    {
+        profileSettingsSaveTimer?.Stop();
+        if (immediate)
+        {
+            _ = SaveProfileSettingsAsync();
+            return;
+        }
+        profileSettingsSaveTimer ??= DispatcherQueue.CreateTimer();
+        profileSettingsSaveTimer.Interval = TimeSpan.FromMilliseconds(500);
+        profileSettingsSaveTimer.IsRepeating = false;
+        profileSettingsSaveTimer.Tick -= ProfileSettingsSaveTimerTick;
+        profileSettingsSaveTimer.Tick += ProfileSettingsSaveTimerTick;
+        profileSettingsSaveTimer.Start();
+    }
+
+    private void ProfileSettingsSaveTimerTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+        => _ = SaveProfileSettingsAsync();
 
     private async void ChangeProfileIconFromSettings(object sender, RoutedEventArgs e) => await Run(async () =>
     {
@@ -360,17 +413,9 @@ public sealed partial class MainWindow
         ProfileSettingsIcon.Source = SelectedProfile?.IconSource;
     });
 
-    private void CloseProfileSettings(object sender, RoutedEventArgs e)
-    {
-        ProfileSettingsPage.Visibility = Visibility.Collapsed;
-        LibraryPage.Visibility = Visibility.Visible;
-        AnimatePageEntrance(LibraryPage);
-    }
-
-    private async void SaveProfileSettings(object sender, RoutedEventArgs e) => await Run(async () =>
+    private async Task SaveProfileSettingsAsync() => await Run(async () =>
     {
         if (SelectedProfile is not { running: false } profile) return;
-        SaveProfileSettingsButton.IsEnabled = false;
         try
         {
             var newName = ProfileSettingsName.Text.Trim();
@@ -400,14 +445,13 @@ public sealed partial class MainWindow
                 loader_version = chosenLoaderVersion
             });
 
-            ProfileSettingsPage.Visibility = Visibility.Collapsed;
-            LibraryPage.Visibility = Visibility.Visible;
-            AnimatePageEntrance(LibraryPage);
-            ShowAppToast(Tr("Налаштування профілю збережено."));
+            ProfileSettingsAutoSaveStatus.Text = Tr("Збережено автоматично");
+            ProfileSettingsAutoSaveStatus.Visibility = Visibility.Visible;
         }
-        finally
+        catch (Exception error)
         {
-            SaveProfileSettingsButton.IsEnabled = true;
+            ProfileSettingsAutoSaveStatus.Text = error.Message;
+            ProfileSettingsAutoSaveStatus.Visibility = Visibility.Visible;
         }
     }, waitForCore: true);
 

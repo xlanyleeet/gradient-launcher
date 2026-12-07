@@ -72,14 +72,9 @@ struct ProfileLaunchSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 12) {
-                    Button(tr("Назад"), systemImage: "chevron.left", action: back)
-                        .labelStyle(.iconOnly)
                     Text(tr("Налаштування профілю")).font(.title2.bold())
                     Spacer()
-                    Button(tr("Скасувати"), action: back)
-                    Button(tr("Зберегти")) { Task { await save() } }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!loaded || busy)
+                    Button(tr("Назад"), action: back)
                 }
 
                 Form {
@@ -108,7 +103,7 @@ struct ProfileLaunchSettingsView: View {
                             }
                         }
                         if isModpack {
-                            Toggle(tr("Показувати стандартний контент"), isOn: $showPackContentDraft)
+                            Toggle(tr("Дозволити зміну стандартного контенту"), isOn: $showPackContent)
                         }
                     }
 
@@ -181,6 +176,19 @@ struct ProfileLaunchSettingsView: View {
             }
             .frame(maxWidth: 760)
             .padding(24)
+        }
+        .onChange(of: loader) { _, _ in if loaded { Task { await save() } } }
+        .onChange(of: loaderVersion) { _, _ in if loaded { Task { await save() } } }
+        .onChange(of: gameVersion) { _, _ in if loaded { Task { await save() } } }
+        .onChange(of: fullscreen) { _, _ in if loaded { Task { await save() } } }
+        .onChange(of: memory) { _, _ in if loaded { Task { await save() } } }
+        .onChange(of: width) { _, _ in if loaded { Task { await save() } } }
+        .onChange(of: height) { _, _ in if loaded { Task { await save() } } }
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button(tr("Назад"), systemImage: "chevron.left", action: back)
+                    .labelStyle(.iconOnly)
+            }
         }
         .task {
             defer { busy = false }

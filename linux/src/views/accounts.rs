@@ -1,0 +1,289 @@
+use gtk4::{Align, Orientation, gio, glib};
+use gtk4::prelude::*;
+use libadwaita as adw;
+use libadwaita::prelude::*;
+use serde_json::json;
+
+use crate::core_client::extract_oauth_code;
+use crate::models::Account;
+use crate::views::AppContext;
+
+pub fn open_accounts_window(ctx: &AppContext) {
+    let dialog = adw::Window::builder()
+        .title("Акаунти Minecraft")
+        .modal(true)
+        .transient_for(&ctx.window)
+        .default_width(480)
+        .default_height(420)
+        .build();
+
+    let toolbar = adw::ToolbarView::new();
+    let header = adw::HeaderBar::new();
+    toolbar.add_top_bar(&header);
+
+    let body = gtk4::Box::new(Orientation::Vertical, 14);
+    body.set_margin_top(16);
+    body.set_margin_bottom(16);
+    body.set_margin_start(16);
+    body.set_margin_end(16);
+
+    let list_box = gtk4::ListBox::new();
+    list_box.add_css_class("boxed-list");
+    list_box.set_selection_mode(gtk4::SelectionMode::None);
+    let scroll = gtk4::ScrolledWindow::new();
+    scroll.set_vexpand(true);
+    scroll.set_child(Some(&list_box));
+    body.append(&scroll);
+
+    let footer = gtk4::Box::new(Orientation::Horizontal, 10);
+    let ms_btn = gtk4::Button::with_label("Увійти в Microsoft");
+    ms_btn.add_css_class("suggested-action");
+    let offline_btn = gtk4::Button::with_label("Додати офлайн-акаунт");
+    footer.append(&ms_btn);
+    footer.append(&offline_btn);
+    body.append(&footer);
+
+    toolbar.set_content(Some(&body));
+    dialog.set_content(Some(&toolbar));
+
+    let reload = {
+        let ctx = ctx.clone();
+        let list_box = list_box.clone();
+        move || {
+            let ctx = ctx.clone();
+            let list_box = list_box.clone();
+            glib::spawn_future_local(async move {
+                while let Some(child) = list_box.first_child() {
+                    list_box.remove(&child);
+                }
+                match ctx.core.call::<Vec<Account>>(json!({ "method": "accounts" })).await {
+                    Ok(accounts) if !accounts.is_empty() => {
+                        for acc in accounts {
+                            let subtitle = if acc.needs_reauth {
+                                "Потрібен повторний вхід"
+                            } else if acc.selected {
+                                "Активний акаунт"
+                            } else {
+                                "Збережений акаунт"
+                            };
+                            let row = adw::ActionRow::builder()
+                                .title(&acc.name)
+                                .subtitle(subtitle)
+                                .build();
+
+                            if !acc.selected {
+                                let use_btn = gtk4::Button::with_label("Обрати");
+                                use_btn.set_valign(Align::Center);
+                                let ctx_u = ctx.clone();
+                                let id = acc.id;
+                                use_btn.connect_clicked(move |_| {
+                                    let ctx = ctx_u.clone();
+                                    glib::spawn_future_local(async move {
+                                        if let Err(err) = ctx
+                                            .core
+                                            .call::<serde_json::Value>(json!({
+                                                "method": "use_account",
+                                                "id": id
+                                            }))
+                                            .await
+                                        {
+                                            ctx.show_toast(&err);
+                                        } else {
+                                            ctx.refresh_accounts();
+                                        }
+                                    });
+                                });
+                                row.add_suffix(&use_btn);
+                            }
+
+                            let del_btn = gtk4::Button::from_icon_name("user-trash-symbolic");
+                            del_btn.add_css_class("flat");
+                            del_btn.set_valign(Align::Center);
+                            let ctx_d = ctx.clone();
+                            let id = acc.id;
+                            del_btn.connect_clicked(move |_| {
+                                let ctx = ctx_d.clone();
+                                glib::spawn_future_local(async move {
+                                    if let Err(err) = ctx
+                                        .core
+                                        .call::<serde_json::Value>(json!({
+                                            "method": "remove_account",
+                                            "id": id
+                                        }))
+                                        .await
+                                    {
+                                        ctx.show_toast(&err);
+                                    } else {
+                                        ctx.refresh_accounts();
+                                    }
+                                });
+                            });
+                            row.add_suffix(&del_btn);
+                            list_box.append(&row);
+                        }
+                    }
+                    Ok(_) => {
+                        let empty = adw::ActionRow::builder()
+                            .title("Немає збережених акаунтів")
+                            .subtitle("Увійдіть через Microsoft або створіть офлайн-профіль.")
+                            .build();
+                        list_box.append(&empty);
+                    }
+                    Err(err) => ctx.show_toast(&err),
+                }
+            });
+        }
+    };
+
+    reload();
+
+    let ctx_ms = ctx.clone();
+    let dialog_weak = dialog.downgrade();
+    ms_btn.connect_clicked(move |_| {
+        if let Some(d) = dialog_weak.upgrade() {
+            d.close();
+        }
+        open_microsoft_login_dialog(&ctx_ms);
+    });
+
+    let ctx_off = ctx.clone();
+    let dialog_weak2 = dialog.downgrade();
+    offline_btn.connect_clicked(move |_| {
+        if let Some(d) = dialog_weak2.upgrade() {
+            d.close();
+        }
+        open_offline_login_dialog(&ctx_off);
+    });
+
+    dialog.present();
+}
+
+pub fn open_offline_login_dialog(ctx: &AppContext) {
+    let dialog = adw::MessageDialog::new(
+        Some(&ctx.window),
+        Some("Офлайн-акаунт"),
+        Some("Введіть нікнейм гравця для локальної гри."),
+    );
+    let entry = gtk4::Entry::builder()
+        .placeholder_text("Steve")
+        .build();
+    dialog.set_extra_child(Some(&entry));
+    dialog.add_response("cancel", "Скасувати");
+    dialog.add_response("add", "Додати");
+    dialog.set_response_appearance("add", adw::ResponseAppearance::Suggested);
+
+    let ctx = ctx.clone();
+    dialog.connect_response(None, move |_, resp| {
+        if resp == "add" {
+            let name = entry.text().to_string();
+            let ctx = ctx.clone();
+            glib::spawn_future_local(async move {
+                match ctx
+                    .core
+                    .call::<serde_json::Value>(json!({
+                        "method": "offline_login",
+                        "name": name
+                    }))
+                    .await
+                {
+                    Ok(_) => {
+                        ctx.show_toast("Офлайн-акаунт додано.");
+                        ctx.refresh_accounts();
+                    }
+                    Err(err) => ctx.show_toast(&err),
+                }
+            });
+        }
+    });
+    dialog.present();
+}
+
+pub fn open_microsoft_login_dialog(ctx: &AppContext) {
+    let ctx_start = ctx.clone();
+    glib::spawn_future_local(async move {
+        let auth_url = match ctx_start
+            .core
+            .call::<String>(json!({ "method": "begin_login" }))
+            .await
+        {
+            Ok(url) => url,
+            Err(err) => {
+                ctx_start.show_toast(&err);
+                return;
+            }
+        };
+
+        gtk4::UriLauncher::new(&auth_url).launch(
+            Some(&ctx_start.window),
+            gio::Cancellable::NONE,
+            |_| {},
+        );
+
+        let dialog = adw::MessageDialog::new(
+            Some(&ctx_start.window),
+            Some("Вхід у Microsoft"),
+            Some("Увійдіть у відкритому вікні браузера. Після перенаправлення на порожню сторінку скопіюйте її повну адресу з адресного рядка та вставте нижче."),
+        );
+
+        let box_extra = gtk4::Box::new(Orientation::Vertical, 8);
+        let entry = gtk4::Entry::builder()
+            .placeholder_text("https://login.live.com/oauth20_desktop.srf?code=...")
+            .build();
+        box_extra.append(&entry);
+
+        let reopen_btn = gtk4::Button::with_label("Відкрити браузер ще раз");
+        let url_clone = auth_url.clone();
+        let win_clone = ctx_start.window.clone();
+        reopen_btn.connect_clicked(move |_| {
+            gtk4::UriLauncher::new(&url_clone).launch(
+                Some(&win_clone),
+                gio::Cancellable::NONE,
+                |_| {},
+            );
+        });
+        box_extra.append(&reopen_btn);
+
+        dialog.set_extra_child(Some(&box_extra));
+        dialog.add_response("cancel", "Скасувати");
+        dialog.add_response("finish", "Завершити вхід");
+        dialog.set_response_appearance("finish", adw::ResponseAppearance::Suggested);
+
+        let ctx_finish = ctx_start.clone();
+        dialog.connect_response(None, move |_, resp| {
+            let ctx = ctx_finish.clone();
+            if resp == "finish" {
+                let raw = entry.text().to_string();
+                match extract_oauth_code(&raw) {
+                    Ok(code) => {
+                        glib::spawn_future_local(async move {
+                            match ctx
+                                .core
+                                .call::<serde_json::Value>(json!({
+                                    "method": "finish_login",
+                                    "code": code
+                                }))
+                                .await
+                            {
+                                Ok(_) => {
+                                    ctx.show_toast("Вхід у Microsoft виконано.");
+                                    ctx.refresh_accounts();
+                                }
+                                Err(err) => ctx.show_toast(&err),
+                            }
+                        });
+                    }
+                    Err(err) => ctx.show_toast(&err),
+                }
+            } else {
+                glib::spawn_future_local(async move {
+                    let _ = ctx
+                        .core
+                        .call::<serde_json::Value>(json!({ "method": "cancel_login" }))
+                        .await;
+                });
+            }
+        });
+
+        dialog.present();
+    });
+}

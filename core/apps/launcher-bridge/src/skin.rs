@@ -313,6 +313,42 @@ pub(super) async fn active_offline_account() -> super::Result<Option<uuid::Uuid>
         .map(|account| account.offline_profile.id))
 }
 
+fn offline_skin_hash(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn offline_saved_dir(id: uuid::Uuid) -> super::Result<PathBuf> {
+    let directories = theseus::data::DirectoryInfo::global_handle_if_ready()
+        .ok_or("Launcher data directory is unavailable")?;
+    Ok(directories
+        .settings_dir
+        .join("offline-skins")
+        .join(format!("{id}-saved")))
+}
+
+fn save_offline_copy(
+    id: uuid::Uuid,
+    bytes: &[u8],
+    slim: bool,
+) -> super::Result<String> {
+    let variant = if slim { "slim" } else { "classic" };
+    let key = format!("{}.{variant}", offline_skin_hash(bytes));
+    let dir = offline_saved_dir(id)?;
+    std::fs::create_dir_all(&dir)?;
+    let target = dir.join(format!("{key}.png"));
+    if !target.exists() {
+        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+        file.write_all(bytes)?;
+        file.persist(target)?;
+    }
+    Ok(key)
+}
+
 fn skin_file(id: uuid::Uuid) -> super::Result<PathBuf> {
     let directories = theseus::data::DirectoryInfo::global_handle_if_ready()
         .ok_or("Launcher data directory is unavailable")?;
@@ -349,6 +385,7 @@ pub(super) fn save_offline(
     file.write_all(bytes)?;
     file.write_all(&[u8::from(slim)])?;
     file.persist(path)?;
+    save_offline_copy(id, bytes, slim)?;
     Ok(())
 }
 
@@ -384,8 +421,53 @@ fn avatar_png(png: &[u8]) -> super::Result<String> {
 }
 
 pub(super) async fn library() -> super::Result<Value> {
-    if active_offline_account().await?.is_some() {
-        return Ok(json!({ "online": false, "skins": [], "capes": [] }));
+    if let Some(id) = active_offline_account().await? {
+        let active_key = match offline_skin(id)? {
+            Some((bytes, slim)) => Some(save_offline_copy(id, &bytes, slim)?),
+            None => None,
+        };
+        let dir = offline_saved_dir(id)?;
+        let mut files = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) == Some("png") {
+                    let modified = entry
+                        .metadata()
+                        .ok()
+                        .and_then(|meta| meta.modified().ok())
+                        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                    files.push((modified, path));
+                }
+            }
+        }
+        files.sort_by(|a, b| b.0.cmp(&a.0));
+        let mut saved_skins = Vec::new();
+        for (_, path) in files {
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            if decode_texture(&bytes).is_err() {
+                continue;
+            }
+            let slim = stem.ends_with(".slim");
+            let variant = if slim { "slim" } else { "classic" };
+            saved_skins.push(json!({
+                "texture_key": stem,
+                "name": Value::Null,
+                "section": Value::Null,
+                "variant": variant,
+                "cape_id": Value::Null,
+                "source": "custom",
+                "is_equipped": active_key.as_deref() == Some(stem),
+                "preview": render_preview_png(&bytes, slim).ok(),
+                "texture": STANDARD.encode(&bytes),
+            }));
+        }
+        return Ok(json!({ "online": false, "skins": saved_skins, "capes": [] }));
     }
     let skins = Box::pin(minecraft_skins::get_available_skins()).await?;
     let capes = Box::pin(minecraft_skins::get_available_capes()).await?;
@@ -469,6 +551,19 @@ pub(super) async fn equip(
     texture_key: &str,
     cape_id: Option<uuid::Uuid>,
 ) -> super::Result<()> {
+    if let Some(id) = active_offline_account().await? {
+        if texture_key.is_empty()
+            || texture_key.contains(['/', '\\'])
+            || texture_key.contains("..")
+        {
+            return Err("Некоректний ключ скіна.".into());
+        }
+        let path = offline_saved_dir(id)?.join(format!("{texture_key}.png"));
+        let bytes = std::fs::read(&path).map_err(|_| "Скін не знайдено.")?;
+        let slim = texture_key.ends_with(".slim");
+        save_offline(id, &bytes, slim)?;
+        return Ok(());
+    }
     let mut skin = Box::pin(minecraft_skins::get_available_skins())
         .await?
         .into_iter()
@@ -483,6 +578,20 @@ pub(super) async fn equip(
 }
 
 pub(super) async fn remove(texture_key: &str) -> super::Result<()> {
+    if let Some(id) = active_offline_account().await? {
+        if texture_key.is_empty()
+            || texture_key.contains(['/', '\\'])
+            || texture_key.contains("..")
+        {
+            return Err("Некоректний ключ скіна.".into());
+        }
+        let path = offline_saved_dir(id)?.join(format!("{texture_key}.png"));
+        match std::fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        }
+    }
     let skin = Box::pin(minecraft_skins::get_available_skins())
         .await?
         .into_iter()

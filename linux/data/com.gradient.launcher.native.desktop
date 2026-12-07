@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Gradient Launcher
+Comment=Native Minecraft launcher powered by gradient-core
+Exec=gradient-linux %u
+Icon=com.gradient.launcher.native
+Terminal=false
+Categories=Game;
+MimeType=x-scheme-handler/gradient-native;application/x-modrinth-modpack+zip;
+StartupNotify=true
