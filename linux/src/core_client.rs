@@ -59,7 +59,7 @@ impl CoreClient {
         (client, event_rx)
     }
 
-    pub async fn call<T: DeserializeOwned>(&self, mut payload: Value) -> Result<T, String> {
+    pub async fn call<T: DeserializeOwned + Send + 'static>(&self, mut payload: Value) -> Result<T, String> {
         let method = payload
             .get("method")
             .and_then(Value::as_str)

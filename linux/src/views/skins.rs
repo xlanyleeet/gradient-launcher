@@ -2,8 +2,6 @@ use std::path::PathBuf;
 
 use gtk4::{Align, Orientation, gio, glib};
 use gtk4::prelude::*;
-use libadwaita as adw;
-use libadwaita::prelude::*;
 use serde_json::json;
 
 use crate::models::{SkinLibraryResponse, SkinPreview};

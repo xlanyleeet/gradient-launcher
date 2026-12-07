@@ -775,13 +775,13 @@ fn refresh_active_account(ctx: &AppContext, label: &gtk4::Label, avatar: &gtk4::
             if let Some(selected) = accounts.into_iter().find(|a| a.selected) {
                 label.set_text(&selected.name);
                 if let Some(tex) = selected.avatar_png.as_deref().and_then(texture_from_base64_png) {
-                    avatar.set_from_paintable(Some(&tex));
+                    avatar.set_paintable(Some(&tex));
                 } else {
-                    avatar.set_from_icon_name(Some("avatar-default-symbolic"));
+                    avatar.set_icon_name(Some("avatar-default-symbolic"));
                 }
             } else {
                 label.set_text("Акаунт");
-                avatar.set_from_icon_name(Some("avatar-default-symbolic"));
+                avatar.set_icon_name(Some("avatar-default-symbolic"));
             }
         }
     });

@@ -603,7 +603,8 @@ pub fn open_import_mrpack_dialog(ctx: &AppContext) {
         .build();
 
     let ctx = ctx.clone();
-    dialog.open(Some(&ctx.window), gio::Cancellable::NONE, move |res| {
+    let window = ctx.window.clone();
+    dialog.open(Some(&window), gio::Cancellable::NONE, move |res| {
         if let Ok(file) = res {
             if let Some(path) = file.path() {
                 let ctx = ctx.clone();

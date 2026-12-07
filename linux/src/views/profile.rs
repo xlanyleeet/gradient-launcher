@@ -1591,9 +1591,10 @@ impl ProfileView {
                         .initial_name(&fname)
                         .build();
                     let ctx = ctx.clone();
+                    let window = ctx.window.clone();
                     let pid = pid.clone();
                     let fpath = fpath.clone();
-                    save_dlg.save(Some(&ctx.window), gio::Cancellable::NONE, move |res| {
+                    save_dlg.save(Some(&window), gio::Cancellable::NONE, move |res| {
                         if let Ok(file) = res {
                             if let Some(dest) = file.path() {
                                 let ctx = ctx.clone();
@@ -2214,8 +2215,9 @@ impl ProfileView {
             return;
         };
         let ctx = self.ctx.clone();
+        let window = ctx.window.clone();
         confirm_dialog(
-            &ctx.window,
+            &window,
             "Видалити профіль?",
             &format!("Профіль «{}» та всі його файли буде видалено.", profile.name),
             "Видалити",
