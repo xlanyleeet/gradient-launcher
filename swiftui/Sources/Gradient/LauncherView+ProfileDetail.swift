@@ -477,7 +477,7 @@ extension LauncherView {
                 }
             }
             Spacer(minLength: 8)
-            let isManaged = entry.locked || entry.synced || entry.pack_default
+            let isManaged = entry.locked || entry.synced || (entry.pack_default ?? false)
             let canEdit = !profile.running && !profile.quarantined && !entry.path.isEmpty && (!isManaged || showPackContent)
             let canUpdate = canEdit && entry.has_update
             HStack(spacing: 8) {
