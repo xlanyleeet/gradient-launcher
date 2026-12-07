@@ -13,7 +13,9 @@ temp=$(mktemp -d)
 mount="$temp/mount"
 mounted=false
 cleanup() {
-  if "$mounted"; then hdiutil detach "$mount" -quiet || return; fi
+  if "$mounted"; then
+    hdiutil detach "$mount" -quiet || { sleep 2; hdiutil detach "$mount" -force -quiet || return; }
+  fi
   rm -rf -- "$temp"
 }
 trap cleanup EXIT
@@ -23,8 +25,18 @@ image="gradient-native-macos-$arch.dmg"
 mkdir -p "$temp/image" "$mount"
 ditto "$app" "$temp/image/$bundle"
 ln -s /Applications "$temp/image/Applications"
-hdiutil create -srcfolder "$temp/image" -volname "Gradient Launcher ($platform)" \
-  -fs HFS+ -format UDZO -ov "$image"
+for attempt in 1 2 3 4 5; do
+  if hdiutil create -srcfolder "$temp/image" -volname "Gradient Launcher ($platform)" \
+    -fs HFS+ -format UDZO -ov "$image"; then
+    break
+  fi
+  if [ "$attempt" -eq 5 ]; then
+    echo "hdiutil create failed after 5 attempts" >&2
+    exit 1
+  fi
+  rm -f -- "$image"
+  sleep 5
+done
 
 hdiutil verify "$image"
 hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mount" -quiet
@@ -38,5 +50,5 @@ lipo "$mount/$bundle/Contents/Frameworks/Sparkle.framework/Versions/Current/Spar
 for binary in Gradient gradient-core; do
   test "$(lipo -archs "$mount/$bundle/Contents/MacOS/$binary")" = "$arch"
 done
-hdiutil detach "$mount" -quiet
+hdiutil detach "$mount" -quiet || { sleep 2; hdiutil detach "$mount" -force -quiet; }
 mounted=false
