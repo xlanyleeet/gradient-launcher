@@ -440,11 +440,13 @@ public sealed partial class MainWindow
         if (string.IsNullOrEmpty(message))
         {
             AppToast.IsOpen = false;
+            AppToast.Visibility = Visibility.Collapsed;
             return;
         }
 
         AppToast.Severity = severity;
         AppToast.Message = message;
+        AppToast.Visibility = Visibility.Visible;
         AppToast.IsOpen = true;
 
         var cts = new CancellationTokenSource();
@@ -458,9 +460,17 @@ public sealed partial class MainWindow
         {
             await Task.Delay(3000, token);
             if (!closed && !token.IsCancellationRequested)
+            {
                 AppToast.IsOpen = false;
+                AppToast.Visibility = Visibility.Collapsed;
+            }
         }
         catch (OperationCanceledException) { }
+    }
+
+    private void AppToastClosed(InfoBar sender, InfoBarClosedEventArgs args)
+    {
+        AppToast.Visibility = Visibility.Collapsed;
     }
 
     private void LibraryProfileRightTapped(object sender, Microsoft.UI.Xaml.Input.RightTappedRoutedEventArgs args)

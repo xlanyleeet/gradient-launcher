@@ -784,7 +784,7 @@
                     <ScrollViewer Grid.Column="1">
                         <StackPanel x:Name="SkinSectionsHost" Spacing="16" Padding="0,0,4,24"/>
                     </ScrollViewer>
-                    <InfoBar x:Name="SkinStatusToast" Grid.ColumnSpan="2" IsOpen="False" IsClosable="True"
+                    <InfoBar x:Name="SkinStatusToast" Grid.ColumnSpan="2" IsOpen="False" Visibility="Collapsed" Closed="SkinStatusToastClosed" IsClosable="True"
                              HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,8" MaxWidth="460"/>
                 </Grid>
                 <ScrollViewer x:Name="ProfileSettingsPage" Visibility="Collapsed" HorizontalContentAlignment="Stretch"
@@ -916,7 +916,7 @@
                     </Grid>
                 </ScrollViewer>
                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,18" Spacing="8">
-                    <InfoBar x:Name="AppToast" IsOpen="False" IsClosable="True" MaxWidth="460"/>
+                    <InfoBar x:Name="AppToast" IsOpen="False" Visibility="Collapsed" Closed="AppToastClosed" IsClosable="True" MaxWidth="460"/>
                     <Border x:Name="GlobalDownloadBar" Visibility="Collapsed" MinWidth="360" MaxWidth="520"
                             Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"

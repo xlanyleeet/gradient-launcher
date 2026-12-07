@@ -29,11 +29,13 @@ public sealed partial class MainWindow
         if (string.IsNullOrEmpty(message))
         {
             SkinStatusToast.IsOpen = false;
+            SkinStatusToast.Visibility = Visibility.Collapsed;
             return;
         }
 
         SkinStatusToast.Severity = severity;
         SkinStatusToast.Message = message;
+        SkinStatusToast.Visibility = Visibility.Visible;
         SkinStatusToast.IsOpen = true;
 
         if (autoDismiss)
@@ -50,9 +52,17 @@ public sealed partial class MainWindow
         {
             await Task.Delay(3000, token);
             if (!closed && !token.IsCancellationRequested)
+            {
                 SkinStatusToast.IsOpen = false;
+                SkinStatusToast.Visibility = Visibility.Collapsed;
+            }
         }
         catch (OperationCanceledException) { }
+    }
+
+    private void SkinStatusToastClosed(InfoBar sender, InfoBarClosedEventArgs args)
+    {
+        SkinStatusToast.Visibility = Visibility.Collapsed;
     }
 
     private async Task OpenSkinsPageAsync()

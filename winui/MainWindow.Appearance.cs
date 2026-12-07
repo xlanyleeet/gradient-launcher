@@ -75,8 +75,8 @@ public sealed partial class MainWindow
         if (highContrast)
             surface = chrome = new UISettings().GetColorValue(UIColorType.Background);
 
-        Layout.Background = LibrarySurface.Background = new SolidColorBrush(surface);
-        WindowTitleBar.Background = Navigation.Background = new SolidColorBrush(chrome);
+        LibrarySurface.Background = new SolidColorBrush(surface);
+        Layout.Background = WindowTitleBar.Background = Navigation.Background = new SolidColorBrush(chrome);
         ApplyCaptionColors(dark, highContrast);
         OverlayPaneBrush.Color = ExpandedPaneBrush.Color = chrome;
         CoverClear.Color = Color.FromArgb(0, surface.R, surface.G, surface.B);
