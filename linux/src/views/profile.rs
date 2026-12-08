@@ -428,7 +428,7 @@ impl ProfileView {
         {
             let v = view.clone();
             view.tab_stack.connect_visible_child_name_notify(move |stack| {
-                if let name = stack.visible_child_name() {
+                if let Some(name) = stack.visible_child_name() {
                     v.ensure_tab_loaded(name.as_str());
                 }
             });
