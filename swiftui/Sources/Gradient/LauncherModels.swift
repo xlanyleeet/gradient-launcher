@@ -98,7 +98,6 @@ struct Job: Decodable, Identifiable, Equatable {
 enum ProfileTab: String, CaseIterable {
     case content = "Контент"
     case log = "Логи"
-    case queue = "Завантаження"
     case worlds = "Світи"
     case screenshots = "Скриншоти"
     case files = "Файли"

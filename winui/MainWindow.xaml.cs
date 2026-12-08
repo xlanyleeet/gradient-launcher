@@ -1,6 +1,8 @@
 using System.Text.Json;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics;
 using Windows.Storage.Pickers;
@@ -87,7 +89,7 @@ public sealed partial class MainWindow : Window
             new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => AnimatedIcon.SetState(BackArrow, "Normal")), true);
         Layout.AddHandler(UIElement.PointerPressedEvent,
             new Microsoft.UI.Xaml.Input.PointerEventHandler(OnWindowPointerPressed), true);
-        foreach (var page in new FrameworkElement[] { SettingsPage, ProfileSettingsPage, LibraryPage, DiscoverPage, ProjectPage, SkinsPage })
+        foreach (var page in new FrameworkElement[] { SettingsPage, ProfileSettingsPage, LibraryPage, DiscoverPage, ProjectPage, SkinsPage, DownloadsPage })
             page.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => UpdateGlobalDownloadBar());
         var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "Launcher.ico");
         AppWindow.SetIcon(iconPath);
@@ -232,6 +234,7 @@ public sealed partial class MainWindow : Window
         if (active is null ||
             SettingsPage.Visibility == Visibility.Visible ||
             ProfileSettingsPage.Visibility == Visibility.Visible ||
+            DownloadsPage.Visibility == Visibility.Visible ||
             (LibraryPage.Visibility == Visibility.Visible && SelectedProfile?.id == active.instance_id))
         {
             GlobalDownloadBar.Visibility = Visibility.Collapsed;
@@ -602,7 +605,39 @@ public sealed partial class MainWindow : Window
     {
         Jobs.Children.Clear();
         UpdateGlobalDownloadBar();
-        if (jobs.Length == 0) Jobs.Children.Add(new TextBlock { Text = Tr("Черга порожня.") });
+        var activeCount = jobs.Count(j => j.status is "queued" or "running");
+        DownloadsBadge.Value = activeCount;
+        DownloadsBadge.Visibility = activeCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        if (jobs.Length == 0)
+        {
+            var emptyStack = new StackPanel { Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center };
+            emptyStack.Children.Add(new FontIcon { Glyph = "\uE896", FontSize = 28, Opacity = 0.7, HorizontalAlignment = HorizontalAlignment.Center });
+            emptyStack.Children.Add(new TextBlock { Text = Tr("Завантажень немає."), FontSize = 16, FontWeight = FontWeights.SemiBold, TextAlignment = TextAlignment.Center });
+            emptyStack.Children.Add(new TextBlock
+            {
+                Text = Tr("Тут з’являтимуться встановлення модпаків, модів та оновлень."),
+                Opacity = 0.72,
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+                MaxWidth = 420
+            });
+            var emptyCard = new Border
+            {
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(24, 28, 24, 28),
+                Margin = new Thickness(0, 8, 0, 0),
+                Child = emptyStack
+            };
+            if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var eBg) && eBg is Brush eBgBrush)
+                emptyCard.Background = eBgBrush;
+            if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var eStroke) && eStroke is Brush eStrokeBrush)
+                emptyCard.BorderBrush = eStrokeBrush;
+            Jobs.Children.Add(emptyCard);
+            return;
+        }
+
         foreach (var job in jobs)
         {
             var targetName = job.instance_id is { } instanceId
@@ -613,31 +648,63 @@ public sealed partial class MainWindow : Window
             var showPhase = job.status is not ("succeeded" or "canceled")
                 && !string.IsNullOrEmpty(job.phase)
                 && phaseLabel != statusLabel;
-            var jobText = showPhase
-                ? string.Join(" · ", targetName, statusLabel, phaseLabel)
-                : string.Join(" · ", targetName, statusLabel);
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            row.Children.Add(new TextBlock
+            var subtitle = showPhase ? $"{statusLabel} · {phaseLabel}" : statusLabel;
+
+            var header = new Grid { ColumnSpacing = 12 };
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var iconBox = new Border
             {
-                Text = jobText,
+                Width = 36,
+                Height = 36,
+                CornerRadius = new CornerRadius(8),
                 VerticalAlignment = VerticalAlignment.Center,
-            });
-            if (job.can_pause) AddAction(row, job, job.paused ? "resume" : "pause", job.paused ? Tr("Продовжити") : Tr("Пауза"));
-            if (job.can_cancel) AddAction(row, job, "cancel", Tr("Скасувати"));
-            if (job.status is "failed" or "interrupted") AddAction(row, job, "retry", Tr("Повторити"));
-            var details = new StackPanel { Spacing = 4 };
-            details.Children.Add(row);
-            if (job.progress is double progress)
-                details.Children.Add(new ProgressBar { Maximum = 1, Value = progress });
-            if (job.error is { } error)
-                details.Children.Add(new TextBlock { Text = error, TextWrapping = TextWrapping.Wrap });
+                Child = new FontIcon { Glyph = "\uE896", FontSize = 16, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+            };
+            if (Application.Current.Resources.TryGetValue("SubtleFillColorSecondaryBrush", out var iconBg) && iconBg is Brush iconBgBrush)
+                iconBox.Background = iconBgBrush;
+            header.Children.Add(iconBox);
+
+            var info = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+            info.Children.Add(new TextBlock { Text = targetName, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+            info.Children.Add(new TextBlock { Text = subtitle, FontSize = 12, Opacity = 0.72, TextTrimming = TextTrimming.CharacterEllipsis });
+            Grid.SetColumn(info, 1);
+            header.Children.Add(info);
+
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+            if (job.can_pause) AddAction(actions, job, job.paused ? "resume" : "pause", job.paused ? Tr("Продовжити") : Tr("Пауза"));
+            if (job.can_cancel) AddAction(actions, job, "cancel", Tr("Скасувати"));
+            if (job.status is "failed" or "interrupted") AddAction(actions, job, "retry", Tr("Повторити"));
             if (job.status is "failed" or "interrupted" or "canceled")
             {
                 var report = new Button { Content = Tr("Діагностика") };
                 report.Click += async (_, _) => await ShowJobDiagnostics(job);
-                details.Children.Add(report);
+                actions.Children.Add(report);
             }
-            Jobs.Children.Add(details);
+            Grid.SetColumn(actions, 2);
+            header.Children.Add(actions);
+
+            var content = new StackPanel { Spacing = 8 };
+            content.Children.Add(header);
+            if (job.progress is double progress)
+                content.Children.Add(new ProgressBar { Maximum = 1, Value = progress });
+            if (job.error is { } error)
+                content.Children.Add(new TextBlock { Text = error, TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.85 });
+
+            var card = new Border
+            {
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(14, 12, 14, 12),
+                Child = content
+            };
+            if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var cardBg) && cardBg is Brush bgBrush)
+                card.Background = bgBrush;
+            if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var cardStroke) && cardStroke is Brush strokeBrush)
+                card.BorderBrush = strokeBrush;
+            Jobs.Children.Add(card);
         }
     }
 

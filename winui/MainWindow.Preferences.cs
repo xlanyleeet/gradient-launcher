@@ -41,7 +41,7 @@ public sealed partial class MainWindow
         CompactLibrary.Visibility = preferences.compact_instance_cards ? Visibility.Visible : Visibility.Collapsed;
         LibraryCards.Visibility = preferences.compact_instance_cards ? Visibility.Collapsed : Visibility.Visible;
         UpdateLibraryViewButtons(preferences.compact_instance_cards);
-        int position = Details.Items.IndexOf(DownloadsTab) + 1;
+        int position = Details.Items.IndexOf(LogTab) + 1;
         foreach (var (tab, visible) in new[]
         {
             (WorldsTab, preferences.show_worlds_tab_in_instances),

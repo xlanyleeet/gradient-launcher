@@ -1253,11 +1253,60 @@ impl ProfileView {
                 while let Some(child) = this.worlds_list.first_child() {
                     this.worlds_list.remove(&child);
                 }
+                let (running, quarantined) = this
+                    .current_profile
+                    .borrow()
+                    .as_ref()
+                    .map(|p| (p.running, p.quarantined))
+                    .unwrap_or((false, false));
                 if worlds.is_empty() {
-                    let empty = adw::ActionRow::builder()
-                        .title("Одиночні світи відсутні")
-                        .build();
-                    this.worlds_list.append(&empty);
+                    let empty_box = gtk4::Box::new(Orientation::Vertical, 8);
+                    empty_box.set_margin_top(28);
+                    empty_box.set_margin_bottom(28);
+                    empty_box.set_margin_start(20);
+                    empty_box.set_margin_end(20);
+                    empty_box.set_halign(Align::Center);
+
+                    let icon = gtk4::Image::from_icon_name("folder-saved-search-symbolic");
+                    icon.set_pixel_size(32);
+                    icon.set_opacity(0.7);
+                    empty_box.append(&icon);
+
+                    let title = gtk4::Label::new(Some("Світів ще немає."));
+                    title.add_css_class("title-4");
+                    empty_box.append(&title);
+
+                    let desc = gtk4::Label::new(Some(
+                        "Запустіть Minecraft і створіть одиночний світ, щоб він з’явився тут.",
+                    ));
+                    desc.add_css_class("muted-label");
+                    desc.set_wrap(true);
+                    desc.set_justify(gtk4::Justification::Center);
+                    desc.set_max_width_chars(52);
+                    empty_box.append(&desc);
+
+                    let btn_box = gtk4::Box::new(Orientation::Horizontal, 8);
+                    btn_box.set_halign(Align::Center);
+                    btn_box.set_margin_top(4);
+
+                    let play_btn = gtk4::Button::with_label("Грати");
+                    play_btn.add_css_class("suggested-action");
+                    play_btn.set_sensitive(!running && !quarantined);
+                    let v_play = this.clone();
+                    play_btn.connect_clicked(move |_| v_play.toggle_play());
+                    btn_box.append(&play_btn);
+
+                    let folder_btn = gtk4::Button::with_label("Відкрити папку профілю");
+                    let v_folder = this.clone();
+                    folder_btn.connect_clicked(move |_| v_folder.open_folder());
+                    btn_box.append(&folder_btn);
+
+                    empty_box.append(&btn_box);
+                    let empty_row = gtk4::ListBoxRow::new();
+                    empty_row.set_activatable(false);
+                    empty_row.set_selectable(false);
+                    empty_row.set_child(Some(&empty_box));
+                    this.worlds_list.append(&empty_row);
                     return;
                 }
                 for world in worlds {
@@ -1266,12 +1315,18 @@ impl ProfileView {
                         .as_deref()
                         .map(crate::views::format_relative_date)
                         .unwrap_or_default();
+                    let subtitle = format!(
+                        "Остання гра · {}",
+                        if last_text.is_empty() { "—" } else { &last_text }
+                    );
                     let row = adw::ActionRow::builder()
                         .title(&world.name)
-                        .subtitle(&last_text)
+                        .subtitle(&subtitle)
                         .build();
-                    let open_btn = gtk4::Button::with_label("Грати");
+                    let open_btn = gtk4::Button::with_label("Відкрити світ");
+                    open_btn.add_css_class("suggested-action");
                     open_btn.set_valign(Align::Center);
+                    open_btn.set_sensitive(!running && !quarantined);
                     let ctx = this.ctx.clone();
                     let pid = id.clone();
                     let wid = world.id.clone();
@@ -1297,8 +1352,9 @@ impl ProfileView {
                     });
                     row.add_suffix(&open_btn);
 
-                    let backup_btn = gtk4::Button::with_label("Бекап");
+                    let backup_btn = gtk4::Button::with_label("Резервна копія");
                     backup_btn.set_valign(Align::Center);
+                    backup_btn.set_sensitive(!running && !quarantined);
                     let ctx_b = this.ctx.clone();
                     let pid_b = id.clone();
                     let wid_b = world.id.clone();

@@ -125,7 +125,7 @@ struct DiscoverView: View {
     }
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .top) {
             catalog
                 .opacity(showingProject ? 0 : 1)
                 .allowsHitTesting(!showingProject)
@@ -199,25 +199,53 @@ struct DiscoverView: View {
                 }
             }
             DisclosureGroup(tr("Фільтри та сортування")) {
-                Form {
-                    Picker(tr("Сортувати"), selection: $sort) {
-                        Text(tr("Автоматично")).tag("")
-                        Text(tr(kind == "server" ? "За активністю гравців" : "За завантаженнями")).tag("downloads")
-                        Text(tr("Найновіші")).tag("newest")
-                        Text(tr("Нещодавно оновлені")).tag("updated")
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+                    GridRow {
+                        Text(tr("Сортувати"))
+                            .foregroundStyle(.secondary)
+                            .gridColumnAlignment(.trailing)
+                        Picker(tr("Сортувати"), selection: $sort) {
+                            Text(tr("Автоматично")).tag("")
+                            Text(tr(kind == "server" ? "За активністю гравців" : "За завантаженнями")).tag("downloads")
+                            Text(tr("Найновіші")).tag("newest")
+                            Text(tr("Нещодавно оновлені")).tag("updated")
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 220, alignment: .leading)
                     }
                     if source == "curseforge" || kind == "modpack" {
-                        TextField(tr("Версія Minecraft"), text: $gameVersion, prompt: Text("1.21.1"))
-                        Picker(tr("Завантажувач"), selection: $loader) {
-                            Text(tr("Усі")).tag("")
-                            Text("Fabric").tag("fabric")
-                            Text("Forge").tag("forge")
-                            Text("NeoForge").tag("neoforge")
-                            Text("Quilt").tag("quilt")
+                        GridRow {
+                            Text(tr("Версія Minecraft"))
+                                .foregroundStyle(.secondary)
+                                .gridColumnAlignment(.trailing)
+                            TextField(tr("Версія Minecraft"), text: $gameVersion, prompt: Text("1.21.1"))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .frame(maxWidth: 220, alignment: .leading)
+                                .onSubmit { beginSearch() }
+                        }
+                        GridRow {
+                            Text(tr("Завантажувач"))
+                                .foregroundStyle(.secondary)
+                                .gridColumnAlignment(.trailing)
+                            Picker(tr("Завантажувач"), selection: $loader) {
+                                Text(tr("Усі")).tag("")
+                                Text("Fabric").tag("fabric")
+                                Text("Forge").tag("forge")
+                                Text("NeoForge").tag("neoforge")
+                                Text("Quilt").tag("quilt")
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 220, alignment: .leading)
                         }
                     }
-                    Button(tr("Застосувати")) { beginSearch() }
+                    GridRow {
+                        Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                        Button(tr("Застосувати")) { beginSearch() }
+                    }
                 }
+                .padding(.top, 8)
+                .fixedSize(horizontal: false, vertical: true)
                 .disabled(busy)
             }
             ZStack {
@@ -225,6 +253,7 @@ struct DiscoverView: View {
                     .id(resultsRevision)
                     .transition(.opacity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .animation(reduceMotion ? nil : .default, value: resultsRevision)
             HStack {
                 if busy { ProgressView().controlSize(.small) }
@@ -234,6 +263,7 @@ struct DiscoverView: View {
             }
         }
         .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .alert(tr("Відкрити посилання Modrinth"), isPresented: $linkPrompt) {
             TextField("https://modrinth.com/modpack/…", text: $linkText)
             Button(tr("Відкрити")) {

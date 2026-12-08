@@ -522,21 +522,84 @@ public sealed partial class MainWindow
                 version = selected.id }, Tr("Встановлено версію {0}.", selected.name));
     }, waitForCore: true);
 
-    private StackPanel WorldRow(Profile profile, WorldEntry world)
+    private Border WorldRow(Profile profile, WorldEntry world)
     {
-        var row = ProfileRow(world.name, Tr("Остання гра · {0}", FormatRelativeDate(world.last_played)));
-        if (profile.running || profile.quarantined) return row;
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var play = new Button { Content = Tr("Відкрити світ") };
-        play.Click += async (_, _) => await MutateProfile(profile, new { method = "open_world", id = profile.id, world = world.id });
-        var backup = new Button { Content = Tr("Резервна копія") };
-        backup.Click += async (_, _) => await MutateProfile(profile,
-            new { method = "backup_world", id = profile.id, world = world.id },
-            Tr("Резервну копію створено."));
-        actions.Children.Add(play);
-        actions.Children.Add(backup);
-        row.Children.Add(actions);
-        return row;
+        var grid = new Grid { ColumnSpacing = 12 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var iconBorder = new Border
+        {
+            Width = 36,
+            Height = 36,
+            CornerRadius = new CornerRadius(8),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new FontIcon
+            {
+                Glyph = "\uE909",
+                FontSize = 16,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        if (Application.Current.Resources.TryGetValue("SubtleFillColorSecondaryBrush", out var iconBg) && iconBg is Brush iconBgBrush)
+            iconBorder.Background = iconBgBrush;
+        grid.Children.Add(iconBorder);
+
+        var info = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+        info.Children.Add(new TextBlock
+        {
+            Text = world.name,
+            FontWeight = FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        var lastPlayed = new TextBlock
+        {
+            Text = Tr("Остання гра · {0}", FormatRelativeDate(world.last_played)),
+            FontSize = 12,
+            Opacity = 0.72
+        };
+        if (!string.IsNullOrWhiteSpace(world.last_played))
+            ToolTipService.SetToolTip(lastPlayed, world.last_played);
+        info.Children.Add(lastPlayed);
+        Grid.SetColumn(info, 1);
+        grid.Children.Add(info);
+
+        if (!profile.running && !profile.quarantined)
+        {
+            var actions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var play = new Button { Content = Tr("Відкрити світ") };
+            if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accentStyle) && accentStyle is Style accent)
+                play.Style = accent;
+            play.Click += async (_, _) => await MutateProfile(profile, new { method = "open_world", id = profile.id, world = world.id });
+            var backup = new Button { Content = Tr("Резервна копія") };
+            backup.Click += async (_, _) => await MutateProfile(profile,
+                new { method = "backup_world", id = profile.id, world = world.id },
+                Tr("Резервну копію створено."));
+            actions.Children.Add(play);
+            actions.Children.Add(backup);
+            Grid.SetColumn(actions, 2);
+            grid.Children.Add(actions);
+        }
+
+        var border = new Border
+        {
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(12, 10, 12, 10),
+            Child = grid
+        };
+        if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var cardBg) && cardBg is Brush bgBrush)
+            border.Background = bgBrush;
+        if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var cardStroke) && cardStroke is Brush strokeBrush)
+            border.BorderBrush = strokeBrush;
+        return border;
     }
 
     private static StackPanel ProfileRow(string title, string subtitle)

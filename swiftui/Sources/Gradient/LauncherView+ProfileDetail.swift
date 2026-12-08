@@ -97,9 +97,6 @@ extension LauncherView {
 
     @ViewBuilder var tabContent: some View {
         switch tab {
-        case .queue:
-            if jobs.isEmpty { Text(tr("Черга порожня.")) }
-            ForEach(jobs) { job in jobRow(job) }
         case .log:
             if let profile {
                 HStack {
@@ -292,6 +289,7 @@ extension LauncherView {
                                 HStack(spacing: 8) {
                                     Button(tr("Відкрити Каталог")) {
                                         skinSettings = false
+                                        showDownloads = false
                                         showDiscover = true
                                     }
                                     .buttonStyle(.borderedProminent)
@@ -353,6 +351,7 @@ extension LauncherView {
                                         }
                                     }
                                 }
+                                .buttonStyle(.bordered)
                             }
                         }
                         .padding(.vertical, 28)
@@ -626,23 +625,49 @@ extension LauncherView {
     }
 
     func worldRow(_ profile: Profile, _ world: WorldEntry) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(world.name).font(.headline)
-            Text(tr("Остання гра · {0}", formattedRelativeDate(world.last_played))).font(.callout)
+        HStack(spacing: 12) {
+            Image(systemName: "globe")
+                .font(.title3)
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 34, height: 34)
+                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(world.name)
+                    .font(.headline)
+                    .lineLimit(1)
+                Text(tr("Остання гра · {0}", formattedRelativeDate(world.last_played)))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .help(world.last_played ?? "")
+            }
+
+            Spacer(minLength: 8)
+
             if !profile.running && !profile.quarantined {
-                HStack {
+                HStack(spacing: 8) {
                     Button(tr("Відкрити світ")) {
                         mutate("open_world", ["id": profile.id, "world": world.id])
                     }
+                    .buttonStyle(.borderedProminent)
                     Button(tr("Резервна копія")) {
                         mutate("backup_world", ["id": profile.id, "world": world.id],
                                message: tr("Резервну копію створено."))
                     }
+                    .buttonStyle(.bordered)
                 }
                 .disabled(busy)
             }
         }
-        .padding(.vertical, 4)
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(.quaternary.opacity(0.35))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(.separator.opacity(0.5))
+        )
     }
 
     func addContentFile(_ profile: Profile, kind: String) {
@@ -852,6 +877,7 @@ extension LauncherView {
 
     @MainActor func openProfileShortcut(_ url: URL) async {
         showDiscover = false
+        showDownloads = false
         do {
             let target = try await core.call("resolve_profile_shortcut", ["url": url.absoluteString], as: ShortcutProfile.self)
             profiles = try await core.call("library", as: [Profile].self)
@@ -903,6 +929,50 @@ extension LauncherView {
             : tr("{0} років тому", String(years))
     }
 
+    var downloadsPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(tr("Завантаження")).font(.largeTitle.bold())
+                    Text(tr("Черга встановлень та завантажень для всіх профілів"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                if jobs.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 28))
+                            .foregroundStyle(.secondary)
+                        Text(tr("Завантажень немає."))
+                            .font(.headline)
+                        Text(tr("Тут з’являтимуться встановлення модпаків, модів та оновлень."))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 420)
+                    }
+                    .padding(.vertical, 28)
+                    .padding(.horizontal, 20)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(.quaternary.opacity(0.35))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(.separator.opacity(0.5))
+                    )
+                } else {
+                    ForEach(jobs) { job in jobRow(job) }
+                }
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(tint)
+        .toolbar { backToolbar }
+    }
+
     func jobRow(_ job: Job) -> some View {
         let targetName = job.instance_id.map { id in
             profiles.first { $0.id == id }?.name ?? id
@@ -912,26 +982,52 @@ extension LauncherView {
         let showPhase = !["succeeded", "canceled"].contains(job.status)
             && !job.phase.isEmpty
             && phaseLabel != statusLabel
-        let parts = showPhase ? [targetName, statusLabel, phaseLabel] : [targetName, statusLabel]
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(parts.joined(separator: " · "))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if job.can_pause {
-                    jobAction(job, job.paused ? "resume" : "pause", job.paused ? tr("Продовжити") : tr("Пауза"))
+        let subtitle = showPhase ? "\(statusLabel) · \(phaseLabel)" : statusLabel
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.down.circle")
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 34, height: 34)
+                    .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(targetName)
+                        .font(.headline)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                if job.can_cancel { jobAction(job, "cancel", tr("Скасувати")) }
-                if ["failed", "interrupted"].contains(job.status) {
-                    jobAction(job, "retry", tr("Повторити"))
+                Spacer(minLength: 8)
+                HStack(spacing: 8) {
+                    if job.can_pause {
+                        jobAction(job, job.paused ? "resume" : "pause", job.paused ? tr("Продовжити") : tr("Пауза"))
+                    }
+                    if job.can_cancel { jobAction(job, "cancel", tr("Скасувати")) }
+                    if ["failed", "interrupted"].contains(job.status) {
+                        jobAction(job, "retry", tr("Повторити"))
+                    }
+                    if ["failed", "interrupted", "canceled"].contains(job.status) {
+                        Button(tr("Діагностика")) { diagnosticsJob = job }
+                    }
                 }
             }
             if let progress = job.progress { ProgressView(value: progress) }
-            if let error = job.error { Text(error).font(.callout) }
-            if ["failed", "interrupted", "canceled"].contains(job.status) {
-                Button(tr("Діагностика")) { diagnosticsJob = job }
+            if let error = job.error {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
-        .padding(.vertical, 4)
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(.quaternary.opacity(0.35))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(.separator.opacity(0.5))
+        )
     }
 
     func jobAction(_ job: Job, _ action: String, _ label: String) -> some View {

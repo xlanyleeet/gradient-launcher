@@ -197,6 +197,8 @@ public sealed partial class MainWindow
     {
         if (Equals(args.InvokedItemContainer, DiscoverNavigation))
             await OpenDiscover();
+        else if (Equals(args.InvokedItemContainer, DownloadsNavigation))
+            ShowDownloadsPage();
         else if (Equals(args.InvokedItemContainer, SettingsNavigation))
             await OpenSettings();
         else if (Equals(args.InvokedItemContainer, SkinNavigation))
@@ -464,11 +466,22 @@ public sealed partial class MainWindow
         await Run(LoadSelected, waitForCore: true);
     }
 
+    private void ShowDownloadsPage()
+    {
+        SettingsPage.Visibility = DiscoverPage.Visibility = SkinsPage.Visibility = ProfileSettingsPage.Visibility = LibraryHome.Visibility = ProjectPage.Visibility = LibraryPage.Visibility = Visibility.Collapsed;
+        DownloadsPage.Visibility = Visibility.Visible;
+        BackButton.Visibility = Visibility.Visible;
+        Navigation.SelectedItem = DownloadsNavigation;
+        DownloadsPage.ChangeView(null, 0, null, true);
+        AnimatePageEntrance(DownloadsPage);
+        DrawJobs();
+    }
+
     private void ShowProfile(string id)
     {
         var changed = selectedProfileId != id;
         selectedProfileId = id;
-        SettingsPage.Visibility = DiscoverPage.Visibility = SkinsPage.Visibility = ProfileSettingsPage.Visibility = LibraryHome.Visibility = ProjectPage.Visibility = Visibility.Collapsed;
+        SettingsPage.Visibility = DiscoverPage.Visibility = SkinsPage.Visibility = ProfileSettingsPage.Visibility = LibraryHome.Visibility = ProjectPage.Visibility = DownloadsPage.Visibility = Visibility.Collapsed;
         LibraryPage.Visibility = Visibility.Visible;
         BackButton.Visibility = Visibility.Visible;
         if (changed)
@@ -514,6 +527,7 @@ public sealed partial class MainWindow
         ProfileSettingsPage.Visibility = Visibility.Collapsed;
         ProjectPage.Visibility = Visibility.Collapsed;
         LibraryPage.Visibility = Visibility.Collapsed;
+        DownloadsPage.Visibility = Visibility.Collapsed;
         LibraryHome.Visibility = Visibility.Visible;
         AnimatePageEntrance(LibraryHome);
         BackButton.Visibility = Visibility.Collapsed;

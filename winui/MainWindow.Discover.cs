@@ -95,6 +95,7 @@ public sealed partial class MainWindow
         ProjectPage.Visibility = Visibility.Collapsed;
         SettingsPage.Visibility = Visibility.Collapsed;
         SkinsPage.Visibility = Visibility.Collapsed;
+        DownloadsPage.Visibility = Visibility.Collapsed;
         ProfileSettingsPage.Visibility = Visibility.Collapsed;
         LibraryPage.Visibility = Visibility.Collapsed;
         LibraryHome.Visibility = Visibility.Collapsed;

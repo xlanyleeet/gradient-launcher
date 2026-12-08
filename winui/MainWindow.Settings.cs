@@ -319,6 +319,7 @@ public sealed partial class MainWindow
             ProjectPage.Visibility = Visibility.Collapsed;
             SettingsPage.Visibility = Visibility.Collapsed;
             SkinsPage.Visibility = Visibility.Collapsed;
+            DownloadsPage.Visibility = Visibility.Collapsed;
             ProfileSettingsPage.Visibility = Visibility.Visible;
             BackButton.Visibility = Visibility.Visible;
             ProfileSettingsPage.ChangeView(null, 0, null, true);
@@ -485,6 +486,7 @@ public sealed partial class MainWindow
         BackButton.Visibility = Visibility.Visible;
         DiscoverPage.Visibility = Visibility.Collapsed;
         SkinsPage.Visibility = Visibility.Collapsed;
+        DownloadsPage.Visibility = Visibility.Collapsed;
         ProfileSettingsPage.Visibility = Visibility.Collapsed;
         SettingsPage.Visibility = Visibility.Visible;
         Navigation.SelectedItem = SettingsNavigation;

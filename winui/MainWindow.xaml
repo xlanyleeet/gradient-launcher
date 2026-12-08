@@ -103,6 +103,15 @@
                         </ImageIcon>
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItem x:Name="DownloadsNavigation" Content="{local:Translate Key='Завантаження'}"
+                                    ToolTipService.ToolTip="{local:Translate Key='Завантаження'}">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE896;"/>
+                    </NavigationViewItem.Icon>
+                    <NavigationViewItem.InfoBadge>
+                        <InfoBadge x:Name="DownloadsBadge" Visibility="Collapsed"/>
+                    </NavigationViewItem.InfoBadge>
+                </NavigationViewItem>
                 <NavigationViewItemSeparator/>
                 <NavigationViewItem x:Name="MoreProfilesNavigation" Icon="More" Visibility="Collapsed" SelectsOnInvoked="False"/>
                 <NavigationViewItemSeparator/>
@@ -386,9 +395,6 @@
                                         <TextBlock x:Name="GameLog" Text="{local:Translate Key='Виберіть профіль.'}" FontFamily="Consolas"
                                                    TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
                                     </StackPanel>
-                                </PivotItem>
-                                <PivotItem x:Name="DownloadsTab" Header="{local:Translate Key='Завантаження'}">
-                                    <StackPanel x:Name="Jobs" Spacing="8" Padding="0,14,0,0"/>
                                 </PivotItem>
                                 <PivotItem x:Name="WorldsTab" Header="{local:Translate Key='Світи'}">
                                     <StackPanel x:Name="WorldRows" Spacing="8" Padding="0,14,0,0"/>
@@ -1040,6 +1046,16 @@
                             </Border>
                         </StackPanel>
                     </Grid>
+                </ScrollViewer>
+                <ScrollViewer x:Name="DownloadsPage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+                    <StackPanel Padding="24" Spacing="16" MaxWidth="960" HorizontalAlignment="Left">
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="{local:Translate Key='Завантаження'}" Style="{StaticResource TitleTextBlockStyle}"/>
+                            <TextBlock Text="{local:Translate Key='Черга встановлень та завантажень для всіх профілів'}"
+                                       Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.72"/>
+                        </StackPanel>
+                        <StackPanel x:Name="Jobs" Spacing="10"/>
+                    </StackPanel>
                 </ScrollViewer>
                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,18" Spacing="8">
                     <InfoBar x:Name="AppToast" IsOpen="False" Visibility="Collapsed" Closed="AppToastClosed" IsClosable="True" MaxWidth="460"/>

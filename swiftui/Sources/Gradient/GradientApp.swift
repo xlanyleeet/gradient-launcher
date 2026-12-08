@@ -140,6 +140,7 @@ struct LauncherView: View {
     @State var modVersion: ModVersionView.Target?
     @State var diagnosticsJob: Job?
     @State var skinSettings = false
+    @State var showDownloads = false
     @State var profileSettings = false
     @State var search = ""
     @State var showLogin = false
@@ -187,7 +188,7 @@ struct LauncherView: View {
                 .toolbar(removing: .sidebarToggle)
         } detail: {
             detailView
-                .safeAreaInset(edge: .top, spacing: 0) {
+                .overlay(alignment: .top) {
                     updateBannerView
                 }
                 .overlay(alignment: .bottom) {
@@ -195,7 +196,7 @@ struct LauncherView: View {
                 }
         }
         .toolbar(removing: .sidebarToggle)
-        .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
+        .toolbarBackgroundVisibility(.automatic, for: .windowToolbar)
         .task {
             appState.launchProfileHandler = { id in
                 mutate("play", ["id": id])
@@ -233,6 +234,7 @@ struct LauncherView: View {
                 Task { await openProfileShortcut(url) }
             } else if let scheme = url.scheme, ["gradient-native", "gradient", "modrinth"].contains(scheme) {
                 catalogLink = url.absoluteString
+                showDownloads = false
                 showDiscover = true
             }
         }
@@ -280,6 +282,7 @@ struct LauncherView: View {
         .overlay(alignment: .bottom) {
             if let activeJob = jobs.first(where: { $0.status == "queued" || $0.status == "running" }),
                !profileSettings,
+               !showDownloads,
                !(!showLibraryHome && !showDiscover && !skinSettings && selectedID == activeJob.instance_id) {
                 let targetName = activeJob.instance_id.flatMap { id in profiles.first(where: { $0.id == id })?.name } ?? tr("Модпак")
                 HStack(spacing: 12) {
@@ -463,6 +466,7 @@ struct LauncherView: View {
                 },
                 onOpenDiscover: {
                     skinSettings = false
+                    showDownloads = false
                     showDiscover = true
                 },
                 onCreateProfile: {
@@ -616,6 +620,9 @@ struct LauncherView: View {
                     }
                 )
                 .transition(.opacity.combined(with: .offset(y: 8)))
+            } else if showDownloads {
+                downloadsPage
+                    .transition(.opacity.combined(with: .offset(y: 8)))
             } else if profileSettings, let profile {
                 ProfileLaunchSettingsView(
                     core: core,

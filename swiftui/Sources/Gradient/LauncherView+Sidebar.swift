@@ -8,7 +8,7 @@ extension LauncherView {
     }
 
     func sidebarProfileRow(_ entry: Profile) -> some View {
-        let selected = !showLibraryHome && !showDiscover && !skinSettings && entry.id == selectedID
+        let selected = !showLibraryHome && !showDiscover && !skinSettings && !showDownloads && entry.id == selectedID
         return Button {
             openProfile(entry)
         } label: {
@@ -73,16 +73,19 @@ extension LauncherView {
                 .padding(.bottom, 8)
 
                 sidebarAction(tr("Бібліотека"), icon: "square.grid.2x2",
-                              selected: showLibraryHome && !showDiscover && !skinSettings,
+                              selected: showLibraryHome && !showDiscover && !skinSettings && !showDownloads,
                               action: returnToLibrary)
                 sidebarAction(tr("Каталог"), icon: "safari", selected: showDiscover) {
                     skinSettings = false
+                    showDownloads = false
                     profileSettings = false
                     showDiscover = true
                 }
+                downloadsSidebarButton
                 if nativePreferences?.show_skin_selector_in_sidebar != false {
                     sidebarAction(tr("Скін Minecraft"), icon: "person.crop.square", selected: skinSettings) {
                         showDiscover = false
+                        showDownloads = false
                         profileSettings = false
                         skinSettings = true
                     }
@@ -164,9 +167,45 @@ extension LauncherView {
         }
     }
 
+    private var downloadsSidebarButton: some View {
+        let activeCount = jobs.filter { $0.status == "queued" || $0.status == "running" }.count
+        return Button {
+            showDiscover = false
+            skinSettings = false
+            profileSettings = false
+            showDownloads = true
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.down.circle")
+                    .frame(width: 22)
+                    .foregroundStyle(showDownloads ? Color.accentColor : .secondary)
+                Text(tr("Завантаження"))
+                    .font(.callout.weight(showDownloads ? .semibold : .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if activeCount > 0 {
+                    Text("\(activeCount)")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor, in: Capsule())
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(showDownloads ? Color.primary.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(showDownloads ? .isSelected : [])
+    }
+
     func returnToLibrary() {
         showDiscover = false
         skinSettings = false
+        showDownloads = false
         profileSettings = false
         showLibraryHome = true
     }
@@ -176,6 +215,7 @@ extension LauncherView {
         selectedID = entry.id
         showDiscover = false
         skinSettings = false
+        showDownloads = false
         profileSettings = false
         showLibraryHome = false
     }
