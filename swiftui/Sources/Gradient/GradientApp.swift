@@ -206,8 +206,9 @@ struct LauncherView: View {
                     openProfile(target)
                 }
             }
-            await loadNativePreferences()
-            await checkUpdateOnStartup()
+            async let prefs: Void = loadNativePreferences()
+            async let updateCheck: Void = checkUpdateOnStartup()
+            _ = await (prefs, updateCheck)
         }
         .onReceive(NotificationCenter.default.publisher(for: PreferenceBridge.didSave)) { _ in
             Task { await loadNativePreferences() }

@@ -47,6 +47,7 @@ public sealed partial class MainWindow
         UpdateBanner.Title = Tr("Доступно оновлення Gradient");
         UpdateBanner.Message = Tr("Доступна версія {0}.", version);
         UpdateBanner.IsClosable = true;
+        UpdateBannerButton.Visibility = Visibility.Visible;
         UpdateBannerButton.IsEnabled = true;
         UpdateBanner.Visibility = Visibility.Visible;
         UpdateBanner.IsOpen = true;
@@ -106,9 +107,11 @@ public sealed partial class MainWindow
         var version = update.TargetFullRelease.Version;
         installingUpdate = true;
         UpdateNavigation.IsEnabled = false;
+        UpdateBannerButton.Visibility = Visibility.Collapsed;
         UpdateBannerButton.IsEnabled = false;
         UpdateBanner.IsClosable = false;
         UpdateBanner.Severity = InfoBarSeverity.Informational;
+        UpdateBanner.Title = Tr("Оновлення Gradient");
         UpdateBanner.Message = Tr("Завантажуємо {0}…", version);
         UpdateBanner.Visibility = Visibility.Visible;
         UpdateBanner.IsOpen = true;
@@ -116,7 +119,7 @@ public sealed partial class MainWindow
         {
             try
             {
-                Status.Text = Tr("Завантажуємо {0}…", version);
+                Status.Text = "";
                 await core.Call<JsonElement>(new { method = "prepare_launcher_update" });
                 await manager.DownloadUpdatesAsync(update);
                 await core.StopForUpdateAsync();
@@ -125,8 +128,8 @@ public sealed partial class MainWindow
             catch (Exception error)
             {
                 installingUpdate = false;
-                Status.Text = error.Message;
                 UpdateNavigation.IsEnabled = true;
+                UpdateBannerButton.Visibility = Visibility.Visible;
                 UpdateBannerButton.IsEnabled = true;
                 UpdateBanner.IsClosable = true;
                 UpdateBanner.Severity = InfoBarSeverity.Error;

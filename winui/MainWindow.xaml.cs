@@ -148,6 +148,7 @@ public sealed partial class MainWindow : Window
         Layout.Loaded -= Start;
         UpdateTitleBar();
         CleanupStaleOAuthDirs();
+        _ = CheckUpdateOnStartupAsync();
         await Run(async () =>
         {
             try { ApplyPreferences(await PreferenceCall<NativePreferences>(new { action = "read" })); }
@@ -159,7 +160,6 @@ public sealed partial class MainWindow : Window
         _ = RefreshAccountAvatarBackgroundAsync();
         _ = LoadQuickPlayBackgroundAsync();
         _ = RefreshNetworkStatusBackgroundAsync();
-        _ = CheckUpdateOnStartupAsync();
     }
 
     private sealed record NetworkStatus(bool online);

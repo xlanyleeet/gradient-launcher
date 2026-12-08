@@ -4,7 +4,7 @@ use std::time::Duration;
 
 const REPOSITORY: &str = "xlanyleeet/gradient-launcher";
 const RELEASE_PREFIX: &str = "native-v";
-const PAGE_SIZE: usize = 100;
+const PAGE_SIZE: usize = 20;
 const MAX_PAGES: usize = 5;
 const EMBEDDED_CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
 
@@ -130,7 +130,7 @@ pub(super) async fn check() -> super::Result<Value> {
                 }
             }
         }
-        if last || page >= MAX_PAGES {
+        if latest.is_some() || last || page >= MAX_PAGES {
             break;
         }
         page += 1;
