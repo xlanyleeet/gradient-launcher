@@ -258,9 +258,15 @@ mod tests {
 
     #[test]
     fn parses_latest_changelog_section() {
+        let sample = "# Changelog\n\n## [1.2.3] - 2026-01-02\n\n- First change\n\n## [1.2.2] - 2026-01-01\n\n- Older change\n";
+        let (sample_ver, sample_date, sample_body) = parse_latest_changelog(sample);
+        assert_eq!(sample_ver, "1.2.3");
+        assert_eq!(sample_date.as_deref(), Some("2026-01-02"));
+        assert_eq!(sample_body, "- First change");
+
         let (ver, date, body) = parse_latest_changelog(EMBEDDED_CHANGELOG);
-        assert_eq!(ver, "0.7.0");
-        assert_eq!(date.as_deref(), Some("2026-12-07"));
+        assert!(version(&ver).is_some(), "expected valid semver, got {ver:?}");
+        assert!(date.as_deref().is_some_and(|d| !d.is_empty()));
         assert!(!body.is_empty());
     }
 }

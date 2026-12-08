@@ -981,7 +981,8 @@ struct DiscoverView: View {
             }
         }
         .padding(20)
-        .frame(width: 480, minHeight: 280, maxHeight: 460)
+        .frame(width: 480)
+        .frame(minHeight: 280, maxHeight: 460)
     }
 
     @MainActor private func installIntoProfile(_ project: ProjectSelection, profile: DiscoverProfile) async {

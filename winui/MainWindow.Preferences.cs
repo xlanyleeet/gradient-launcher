@@ -90,21 +90,6 @@ public sealed partial class MainWindow
             form.Children.Add(PreferenceRow(label, toggle));
             return toggle;
         }
-        TextBox Input(string label, string? value, bool multiline = false)
-        {
-            var field = new TextBox { Text = value ?? "", AcceptsReturn = multiline, TextWrapping = TextWrapping.Wrap };
-            if (multiline)
-            {
-                field.Header = Tr(label);
-                form.Children.Add(field);
-            }
-            else
-            {
-                field.Width = 144;
-                form.Children.Add(PreferenceRow(label, field));
-            }
-            return field;
-        }
         void Heading(string label) => form.Children.Add(new TextBlock { Text = Tr(label), FontSize = 18, Margin = new Thickness(0, 8, 0, 0) });
 
         Heading("Вигляд бібліотеки");

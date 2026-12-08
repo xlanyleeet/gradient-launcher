@@ -161,7 +161,7 @@ struct ProfileFilesView: View {
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: iconName(for: entry))
-                    .foregroundStyle(entry.type == "directory" ? .accent : .secondary)
+                    .foregroundStyle(entry.type == "directory" ? Color.accentColor : Color.secondary)
                     .frame(width: 18)
                 Text(entry.name)
                     .fontWeight(entry.type == "directory" ? .semibold : .regular)

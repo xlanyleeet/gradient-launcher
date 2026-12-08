@@ -54,23 +54,12 @@ extension LauncherView {
                     Text(tr("Бібліотека")).font(.largeTitle.bold())
                     Spacer()
                     let compact = nativePreferences?.compact_instance_cards == true
-                    Button {
+                    libraryLayoutButton(systemImage: "square.grid.2x2", title: "Картками", active: !compact) {
                         Task { await setCompactLibrary(false) }
-                    } label: {
-                        Image(systemName: "square.grid.2x2")
                     }
-                    .buttonStyle(compact ? AnyButtonStyle(.bordered) : AnyButtonStyle(.borderedProminent))
-                    .help(tr("Картками"))
-                    .accessibilityLabel(Text(tr("Картками")))
-
-                    Button {
+                    libraryLayoutButton(systemImage: "list.bullet", title: "Списком", active: compact) {
                         Task { await setCompactLibrary(true) }
-                    } label: {
-                        Image(systemName: "list.bullet")
                     }
-                    .buttonStyle(compact ? AnyButtonStyle(.borderedProminent) : AnyButtonStyle(.bordered))
-                    .help(tr("Списком"))
-                    .accessibilityLabel(Text(tr("Списком")))
                 }
                 statusDetails
                 if startingLibrary {
@@ -218,16 +207,22 @@ extension LauncherView {
         }
     }
 
-}
-
-private struct AnyButtonStyle: ButtonStyle {
-    private let makeBodyClosure: (Configuration) -> AnyView
-
-    init<S: ButtonStyle>(_ style: S) {
-        self.makeBodyClosure = { configuration in AnyView(style.makeBody(configuration: configuration)) }
+    @ViewBuilder private func libraryLayoutButton(
+        systemImage: String,
+        title: String,
+        active: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        let button = Button(action: action) {
+            Image(systemName: systemImage)
+        }
+        .help(tr(title))
+        .accessibilityLabel(Text(tr(title)))
+        if active {
+            button.buttonStyle(.borderedProminent)
+        } else {
+            button.buttonStyle(.bordered)
+        }
     }
 
-    func makeBody(configuration: Configuration) -> some View {
-        makeBodyClosure(configuration)
-    }
 }

@@ -720,7 +720,7 @@ public sealed partial class MainWindow
             Grid.SetColumn(info, 1);
             grid.Children.Add(info);
 
-            UIElement trailing;
+            FrameworkElement trailing;
             if (profile.running)
             {
                 trailing = new TextBlock { Text = Tr("Запущено"), Opacity = 0.65, VerticalAlignment = VerticalAlignment.Center };
