@@ -251,8 +251,7 @@ struct LaunchSettingsView: View {
             }
             Section(tr("Інші проєкти")) {
                 HStack(spacing: 12) {
-                    if let url = Bundle.module.url(forResource: "GradientMC", withExtension: "png"),
-                       let img = NSImage(contentsOf: url) {
+                    if let img = bundledImage("GradientMC") {
                         Image(nsImage: img)
                             .resizable()
                             .scaledToFill()
@@ -277,8 +276,7 @@ struct LaunchSettingsView: View {
                 .padding(.vertical, 2)
 
                 HStack(spacing: 12) {
-                    if let url = Bundle.module.url(forResource: "GradientMonitoring", withExtension: "png"),
-                       let img = NSImage(contentsOf: url) {
+                    if let img = bundledImage("GradientMonitoring") {
                         Image(nsImage: img)
                             .resizable()
                             .scaledToFill()
@@ -322,6 +320,12 @@ struct LaunchSettingsView: View {
                 whatsNew = try? await core.call("whats_new", as: WhatsNewInfo.self)
             }
         }
+    }
+
+    private func bundledImage(_ name: String) -> NSImage? {
+        let url = Bundle.main.url(forResource: name, withExtension: "png")
+            ?? (Bundle.main.bundlePath.hasSuffix(".app") ? nil : Bundle.module.url(forResource: name, withExtension: "png"))
+        return url.flatMap { NSImage(contentsOf: $0) }
     }
 
     @MainActor private func checkForUpdate() async {
