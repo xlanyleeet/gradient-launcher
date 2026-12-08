@@ -17,6 +17,8 @@ public sealed partial class MainWindow
 
     private bool showAllProfiles;
     private CancellationTokenSource? quickPlayIconCts;
+    private (string id, string profile, bool server, string name)[] quickPlayKeys = [];
+    private WhatsNewInfo? cachedWhatsNew;
 
     public sealed class QuickEntry : INotifyPropertyChanged
     {
@@ -67,9 +69,10 @@ public sealed partial class MainWindow
 
     private async Task LoadQuickPlay()
     {
-        CancelQuickPlayIcons();
         if (extraPreferences?.show_jump_in == false)
         {
+            CancelQuickPlayIcons();
+            quickPlayKeys = [];
             QuickSection.Visibility = Visibility.Collapsed;
             return;
         }
@@ -87,6 +90,14 @@ public sealed partial class MainWindow
                 return entry;
             })
             .ToArray();
+        var nextKeys = items.Select(entry => (entry.id, entry.profile, entry.server, entry.name)).ToArray();
+        if (nextKeys.SequenceEqual(quickPlayKeys) && QuickPlayCards.ItemsSource is not null)
+        {
+            QuickSection.Visibility = items.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            return;
+        }
+        CancelQuickPlayIcons();
+        quickPlayKeys = nextKeys;
         QuickPlayCards.ItemsSource = items;
         QuickSection.Visibility = items.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (items.Length > 0)
@@ -204,7 +215,7 @@ public sealed partial class MainWindow
         else if (Equals(args.InvokedItemContainer, LibraryNavigation))
         {
             ShowLibrary();
-            await Run(LoadQuickPlay, waitForCore: true);
+            _ = LoadQuickPlayBackgroundAsync();
         }
     }
 
@@ -336,19 +347,8 @@ public sealed partial class MainWindow
 
     private sealed record WhatsNewInfo(string? version, string? date, string? body, string? url, string? source);
 
-    private async Task ShowWhatsNew()
+    private (string Title, ScrollViewer Content) BuildWhatsNewBody(WhatsNewInfo? info, string? loadError)
     {
-        WhatsNewInfo? info = null;
-        string? loadError = null;
-        try
-        {
-            info = await core.Call<WhatsNewInfo>(new { method = "whats_new" });
-        }
-        catch (Exception error)
-        {
-            loadError = error.Message;
-        }
-
         var notes = new StackPanel { Spacing = 8, MaxWidth = 480 };
         if (!string.IsNullOrWhiteSpace(info?.date))
         {
@@ -383,18 +383,73 @@ public sealed partial class MainWindow
         var title = string.IsNullOrWhiteSpace(info?.version)
             ? Tr("Що нового")
             : $"{Tr("Що нового")} — {info.version}";
-        await new ContentDialog
+        return (title, new ScrollViewer
+        {
+            MaxHeight = 420,
+            Content = notes,
+        });
+    }
+
+    private async Task ShowWhatsNew()
+    {
+        if (cachedWhatsNew is { } cached)
+        {
+            var (title, content) = BuildWhatsNewBody(cached, null);
+            await new ContentDialog
+            {
+                RequestedTheme = Layout.ActualTheme,
+                XamlRoot = Layout.XamlRoot,
+                Title = title,
+                Content = content,
+                CloseButtonText = Tr("Закрити"),
+            }.ShowAsync();
+            return;
+        }
+
+        var loading = new StackPanel
+        {
+            Spacing = 12,
+            MinWidth = 320,
+            Padding = new Thickness(0, 16, 0, 16),
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        loading.Children.Add(new ProgressRing { IsActive = true, Width = 28, Height = 28 });
+        loading.Children.Add(new TextBlock
+        {
+            Text = Tr("Завантажуємо…"),
+            Opacity = 0.72,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        });
+
+        var dialog = new ContentDialog
         {
             RequestedTheme = Layout.ActualTheme,
             XamlRoot = Layout.XamlRoot,
-            Title = title,
-            Content = new ScrollViewer
-            {
-                MaxHeight = 420,
-                Content = notes,
-            },
+            Title = Tr("Що нового"),
+            Content = loading,
             CloseButtonText = Tr("Закрити"),
-        }.ShowAsync();
+        };
+        var dialogClosed = false;
+        dialog.Closed += (_, _) => dialogClosed = true;
+        dialog.Opened += async (_, _) =>
+        {
+            WhatsNewInfo? info = null;
+            string? loadError = null;
+            try
+            {
+                info = await core.Call<WhatsNewInfo>(new { method = "whats_new" });
+                cachedWhatsNew = info;
+            }
+            catch (Exception error)
+            {
+                loadError = error.Message;
+            }
+            if (dialogClosed || closed) return;
+            var (title, content) = BuildWhatsNewBody(info, loadError);
+            dialog.Title = title;
+            dialog.Content = content;
+        };
+        await dialog.ShowAsync();
     }
 
     private async void OpenLibraryProfile(object sender, ItemClickEventArgs args)
@@ -424,7 +479,8 @@ public sealed partial class MainWindow
             LibraryPage.ChangeView(null, 0, null, true);
         }
         AnimatePageEntrance(LibraryPage);
-        FilterProfiles();
+        Navigation.SelectedItem = profileNavigationItems.FirstOrDefault(item => Equals(item.Tag, selectedProfileId))
+            ?? LibraryNavigation;
     }
 
     private async void BackToLibrary(object sender, RoutedEventArgs args)
@@ -442,7 +498,7 @@ public sealed partial class MainWindow
             return;
         }
         ShowLibrary();
-        await Run(LoadQuickPlay, waitForCore: true);
+        _ = LoadQuickPlayBackgroundAsync();
     }
 
     private void SubmitProfileSearch(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)

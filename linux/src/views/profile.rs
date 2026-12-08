@@ -27,6 +27,8 @@ pub struct ProfileView {
     title_label: gtk4::Label,
     subtitle_label: gtk4::Label,
     play_btn: gtk4::Button,
+    tab_stack: adw::ViewStack,
+    loaded_tabs: Rc<RefCell<std::collections::HashSet<String>>>,
     content_list: gtk4::ListBox,
     zip_kind_drop: gtk4::DropDown,
     worlds_list: gtk4::ListBox,
@@ -377,6 +379,8 @@ impl ProfileView {
             title_label,
             subtitle_label,
             play_btn,
+            tab_stack: stack,
+            loaded_tabs: Rc::new(RefCell::new(std::collections::HashSet::new())),
             content_list,
             zip_kind_drop,
             worlds_list,
@@ -420,6 +424,14 @@ impl ProfileView {
         {
             let v = view.clone();
             view.play_btn.connect_clicked(move |_| v.toggle_play());
+        }
+        {
+            let v = view.clone();
+            view.tab_stack.connect_visible_child_name_notify(move |stack| {
+                if let name = stack.visible_child_name() {
+                    v.ensure_tab_loaded(name.as_str());
+                }
+            });
         }
         {
             let v = view.clone();
@@ -627,15 +639,36 @@ impl ProfileView {
             .set_visible(profile.is_modpack == Some(true));
         *self.current_profile.borrow_mut() = Some(profile.clone());
 
+        self.loaded_tabs.borrow_mut().clear();
         self.refresh_profile_size(&profile);
-        self.refresh_content();
-        self.refresh_worlds();
-        self.refresh_servers();
-        self.refresh_screenshots();
-        self.load_files("");
-        self.refresh_logs();
-        self.refresh_log_history();
-        self.load_profile_settings();
+        let active_tab = self
+            .tab_stack
+            .visible_child_name()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "content".to_owned());
+        self.ensure_tab_loaded(&active_tab);
+    }
+
+    fn ensure_tab_loaded(&self, tab: &str) {
+        if self.current_profile.borrow().is_none() {
+            return;
+        }
+        if !self.loaded_tabs.borrow_mut().insert(tab.to_owned()) {
+            return;
+        }
+        match tab {
+            "content" => self.refresh_content(),
+            "worlds" => self.refresh_worlds(),
+            "servers" => self.refresh_servers(),
+            "screenshots" => self.refresh_screenshots(),
+            "files" => self.load_files(""),
+            "logs" => {
+                self.refresh_logs();
+                self.refresh_log_history();
+            }
+            "settings" => self.load_profile_settings(),
+            _ => {}
+        }
     }
 
     pub fn sync_profile_state(&self, profiles: &[Profile]) {

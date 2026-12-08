@@ -36,7 +36,9 @@ public sealed partial class MainWindow
 
     private async void DetailChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (ready) await Run(LoadSelected);
+        if (!ready || closed) return;
+        try { await LoadSelected(); }
+        catch (Exception error) { Status.Text = error.Message; }
     }
 
     private async Task LoadProfileTab(Profile profile)

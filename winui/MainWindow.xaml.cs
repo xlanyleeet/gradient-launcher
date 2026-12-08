@@ -18,8 +18,20 @@ public sealed partial class MainWindow : Window
         public string GameLabel => ShowPlayTime
             ? $"{loader} {version} · {Tr("Час гри: {0} хв", play_seconds / 60)}"
             : $"{loader} {version}";
-        public BitmapImage? IconSource => Uri.TryCreate(icon, UriKind.Absolute, out var uri) && uri.IsFile
-            ? new BitmapImage(uri) : null;
+        public BitmapImage? IconSource => GetCachedProfileIcon(icon);
+    }
+
+    private static readonly Dictionary<string, BitmapImage> ProfileIconCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private static BitmapImage? GetCachedProfileIcon(string? icon)
+    {
+        if (!Uri.TryCreate(icon, UriKind.Absolute, out var uri) || !uri.IsFile)
+            return null;
+        if (ProfileIconCache.TryGetValue(uri.AbsoluteUri, out var cached))
+            return cached;
+        var bitmap = new BitmapImage(uri) { DecodePixelWidth = 128 };
+        ProfileIconCache[uri.AbsoluteUri] = bitmap;
+        return bitmap;
     }
     public sealed record Job(string job_id, string? instance_id, string status, string phase,
         bool paused, bool can_pause, bool can_cancel, double? progress, string? error);
@@ -64,7 +76,9 @@ public sealed partial class MainWindow : Window
         SetTitleBar(WindowTitleBar);
         InitializeAppearance();
         AppWindow.TitleBar.PreferredHeightOption = Microsoft.UI.Windowing.TitleBarHeightOption.Tall;
-        WindowTitleBar.LayoutUpdated += (_, _) => UpdateTitleBar();
+        WindowTitleBar.SizeChanged += (_, _) => UpdateTitleBar();
+        BackButton.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => UpdateTitleBar());
+        OfflineBadge.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => UpdateTitleBar());
         BackButton.PointerEntered += (_, _) => AnimatedIcon.SetState(BackArrow, "PointerOver");
         BackButton.PointerExited += (_, _) => AnimatedIcon.SetState(BackArrow, "Normal");
         BackButton.AddHandler(UIElement.PointerPressedEvent,
@@ -503,10 +517,9 @@ public sealed partial class MainWindow : Window
             sizeProfileId = null;
             StatSize.Text = "—";
         }
-        else
+        else if (sizeProfileId != selected.id)
         {
-            if (sizeProfileId != selected.id)
-                StatSize.Text = "…";
+            StatSize.Text = "…";
             _ = LoadProfileSizeAsync(selected.id);
         }
         UpdatePlayButton(selected);
@@ -654,6 +667,7 @@ public sealed partial class MainWindow : Window
     private async void Refresh(object sender, RoutedEventArgs e) => await Run(async () =>
     {
         coverId = null;
+        sizeProfileId = null;
         loadedTab = null;
         logProfileId = null;
         screenshotProfile = null;

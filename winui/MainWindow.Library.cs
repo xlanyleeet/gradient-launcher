@@ -98,7 +98,7 @@ public sealed partial class MainWindow
         string? texture = null);
     private sealed record SkinLibraryData(bool online, SkinEntry[] skins, CapeEntry[] capes);
 
-    private async void ManageSkin(object sender, RoutedEventArgs e) => await Run(OpenSkinsPageAsync, waitForCore: true);
+    private async void ManageSkin(object sender, RoutedEventArgs e) => await OpenSkinsPageAsync();
 
     private async Task ManageSkinLegacyDialogAsync()
     {
@@ -549,10 +549,17 @@ public sealed partial class MainWindow
         }
     }
 
+    private string? lastAvatarAccountId;
+
     private async Task RefreshAccountAvatar()
     {
         var accounts = await core.Call<Account[]>(new { method = "accounts" });
         var active = accounts.FirstOrDefault(account => account.selected);
+        if (active?.id != lastAvatarAccountId)
+        {
+            lastAvatarAccountId = active?.id;
+            skinsPageLoaded = false;
+        }
         if (active?.avatar_png is { } png)
             await SetPngSource(AccountAvatar, png);
         else

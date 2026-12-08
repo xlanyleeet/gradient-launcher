@@ -66,41 +66,26 @@ public sealed partial class MainWindow
         storyboard.Begin();
     }
 
+    private static readonly Windows.UI.ViewManagement.UISettings UiSettings = new();
+
     private static void AnimatePageEntrance(UIElement target)
     {
-        if (!new Windows.UI.ViewManagement.UISettings().AnimationsEnabled) return;
-        if (target.RenderTransform is not Microsoft.UI.Xaml.Media.TranslateTransform transform)
-        {
-            transform = new Microsoft.UI.Xaml.Media.TranslateTransform();
-            target.RenderTransform = transform;
-        }
-        var ease = new Microsoft.UI.Xaml.Media.Animation.CubicEase
-        {
-            EasingMode = Microsoft.UI.Xaml.Media.Animation.EasingMode.EaseOut
-        };
+        if (!UiSettings.AnimationsEnabled) return;
         var opacity = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation
         {
-            From = 0,
+            From = 0.85,
             To = 1,
-            Duration = new Duration(TimeSpan.FromMilliseconds(180)),
-            EasingFunction = ease
+            Duration = new Duration(TimeSpan.FromMilliseconds(90)),
+            EasingFunction = new Microsoft.UI.Xaml.Media.Animation.CubicEase
+            {
+                EasingMode = Microsoft.UI.Xaml.Media.Animation.EasingMode.EaseOut
+            }
         };
         Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(opacity, target);
         Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(opacity, "Opacity");
 
-        var slide = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation
-        {
-            From = 14,
-            To = 0,
-            Duration = new Duration(TimeSpan.FromMilliseconds(220)),
-            EasingFunction = ease
-        };
-        Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(slide, transform);
-        Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(slide, "Y");
-
         var storyboard = new Microsoft.UI.Xaml.Media.Animation.Storyboard();
         storyboard.Children.Add(opacity);
-        storyboard.Children.Add(slide);
         storyboard.Begin();
     }
 

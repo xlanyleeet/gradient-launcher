@@ -316,7 +316,7 @@ impl LauncherWindow {
             *ctx.on_open_skins.borrow_mut() = Some(Box::new(move || {
                 sidebar_list.select_row(Some(&skins_row));
                 search.set_visible(false);
-                sv.refresh();
+                sv.ensure_loaded();
                 stack.set_visible_child_name("skins");
             }));
         }
@@ -371,7 +371,7 @@ impl LauncherWindow {
                     }
                     3 => {
                         search.set_visible(false);
-                        sv.refresh();
+                        sv.ensure_loaded();
                         stack.set_visible_child_name("skins");
                     }
                     _ => {}

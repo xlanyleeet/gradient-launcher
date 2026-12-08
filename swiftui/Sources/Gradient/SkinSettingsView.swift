@@ -478,8 +478,9 @@ struct SkinSettingsView: View {
     }
 
     @MainActor private func refreshCurrent(preferredTexture: Data? = nil, preferredVariant: String? = nil) async throws {
-        let active = try await core.call("current_skin_preview", as: Preview?.self)
-        let library = try await core.call("skin_library", as: SkinLibrary.self)
+        async let activeCall = core.call("current_skin_preview", as: Preview?.self)
+        async let libraryCall = core.call("skin_library", as: SkinLibrary.self)
+        let (active, library) = try await (activeCall, libraryCall)
         isOnline = library.online
         skins = library.skins
         capes = library.capes

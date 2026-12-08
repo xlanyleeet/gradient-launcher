@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gtk4::{Align, Orientation, gio, glib};
 use gtk4::prelude::*;
@@ -17,6 +19,8 @@ pub struct SkinsView {
     skins_flow: gtk4::FlowBox,
     capes_flow: gtk4::FlowBox,
     library_section: gtk4::Box,
+    loaded: Rc<Cell<bool>>,
+    loading: Rc<Cell<bool>>,
 }
 
 impl SkinsView {
@@ -140,6 +144,8 @@ impl SkinsView {
             skins_flow,
             capes_flow,
             library_section,
+            loaded: Rc::new(Cell::new(false)),
+            loading: Rc::new(Cell::new(false)),
         };
 
         {
@@ -180,15 +186,29 @@ impl SkinsView {
         }
     }
 
+    pub fn ensure_loaded(&self) {
+        if !self.loaded.get() && !self.loading.get() {
+            self.refresh();
+        }
+    }
+
     pub fn refresh(&self) {
+        if self.loading.get() {
+            return;
+        }
+        self.loading.set(true);
         let this = self.clone();
         glib::spawn_future_local(async move {
-            if let Ok(preview) = this
-                .ctx
-                .core
-                .call::<SkinPreview>(json!({ "method": "current_skin_preview" }))
-                .await
-            {
+            let (preview_res, lib_res) = tokio::join!(
+                this.ctx
+                    .core
+                    .call::<SkinPreview>(json!({ "method": "current_skin_preview" })),
+                this.ctx
+                    .core
+                    .call::<SkinLibraryResponse>(json!({ "method": "skin_library" })),
+            );
+
+            if let Ok(ref preview) = preview_res {
                 if let Some(name) = &preview.player_name {
                     this.player_label.set_text(name);
                 } else {
@@ -204,14 +224,13 @@ impl SkinsView {
                 }
             }
 
-            if let Ok(lib) = this
-                .ctx
-                .core
-                .call::<SkinLibraryResponse>(json!({ "method": "skin_library" }))
-                .await
-            {
+            if let Ok(lib) = lib_res {
                 this.render_library(lib);
+                this.loaded.set(true);
+            } else if preview_res.is_ok() {
+                this.loaded.set(true);
             }
+            this.loading.set(false);
         });
     }
 

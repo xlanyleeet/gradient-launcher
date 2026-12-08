@@ -15,6 +15,8 @@ namespace Gradient;
 public sealed partial class MainWindow
 {
     private bool skinWebViewReady;
+    private bool skinsPageLoaded;
+    private bool skinsLoading;
     private string? skinDraftPath;
     private string? activeSkinTextureB64;
     private string? activeCapeTextureB64;
@@ -79,7 +81,8 @@ public sealed partial class MainWindow
         AnimatePageEntrance(SkinsPage);
 
         await EnsureSkinWebViewAsync();
-        await RefreshSkinsPageAsync();
+        if (!skinsPageLoaded && !skinsLoading)
+            await RefreshSkinsPageAsync();
     }
 
     private async Task EnsureSkinWebViewAsync()
@@ -113,11 +116,17 @@ public sealed partial class MainWindow
 
     private async Task RefreshSkinsPageAsync()
     {
+        if (skinsLoading) return;
+        skinsLoading = true;
         ShowSkinToast("");
         SkinChooseButton.IsEnabled = SkinResetButton.IsEnabled = SkinModelPicker.IsEnabled = false;
         try
         {
-            var active = await core.Call<SkinPreview?>(new { method = "current_skin_preview" });
+            var previewTask = core.Call<SkinPreview?>(new { method = "current_skin_preview" });
+            var libraryTask = core.Call<SkinLibraryData>(new { method = "skin_library" });
+            await Task.WhenAll(previewTask, libraryTask);
+
+            var active = await previewTask;
             if (active is not null)
             {
                 SkinModelPicker.SelectedIndex = active.variant == "slim" ? 1 : 0;
@@ -127,8 +136,9 @@ public sealed partial class MainWindow
                 await UpdateSkin3DAsync();
             }
 
-            var lib = await core.Call<SkinLibraryData>(new { method = "skin_library" });
+            var lib = await libraryTask;
             RenderSkinSections(lib);
+            skinsPageLoaded = true;
         }
         catch (Exception error)
         {
@@ -136,6 +146,7 @@ public sealed partial class MainWindow
         }
         finally
         {
+            skinsLoading = false;
             SkinChooseButton.IsEnabled = SkinResetButton.IsEnabled = SkinModelPicker.IsEnabled = true;
         }
     }

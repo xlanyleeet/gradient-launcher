@@ -471,43 +471,14 @@ public sealed partial class MainWindow
         }
     }, waitForCore: true);
 
-    private Task OpenSettings() => Run(async () =>
+    private async Task OpenSettings()
     {
-        var values = await core.Call<LaunchSettings>(new { method = "launch_settings" });
-        MemorySetting.Text = values.memory_mib.ToString();
-        recommendedMemoryMib = values.recommended_memory_mib;
-        if (values.system_memory_mib is ulong sysMib && values.recommended_memory_mib is uint recMib)
-        {
-            MemoryHint.Text = Tr("ОЗП системи: {0} МіБ · Рекомендовано: {1} МіБ", sysMib, recMib);
-            MemoryHint.Visibility = Visibility.Visible;
-            RecommendedMemoryButton.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            MemoryHint.Visibility = Visibility.Collapsed;
-            RecommendedMemoryButton.Visibility = Visibility.Collapsed;
-        }
-        FullscreenSetting.IsOn = values.fullscreen;
-        WidthSetting.Text = values.width.ToString();
-        HeightSetting.Text = values.height.ToString();
-        ArgumentsSetting.Text = string.Join(Environment.NewLine, values.arguments);
-        discordPresence = values.discord_rpc;
-        DiscordPresenceSetting.IsOn = discordPresence == true;
-        DiscordPresenceSetting.IsEnabled = discordPresence.HasValue;
-        SetSettingsStatus(DiscordStatus, discordPresence.HasValue ? "" : Tr("Для Discord Rich Presence потрібне оновлення ядра."));
-        SaveSettingsButton.IsEnabled = true;
-        SetSettingsStatus(SettingsStatus, "");
-        SetSettingsStatus(StorageStatus, "");
         var asmVer = typeof(MainWindow).Assembly.GetName().Version;
         var versionStr = asmVer is not null ? $"{asmVer.Major}.{asmVer.Minor}.{asmVer.Build}" : "—";
         AboutVersionText.Text = Tr("Версія {0}", versionStr);
-        try
-        {
-            var loc = await PreferenceCall<DataLocations>(new { action = "locations" });
-            currentDataDirectory = loc.data;
-            UpdateStorageDisplay(loc.data);
-        }
-        catch { }
+        SetSettingsStatus(SettingsStatus, "");
+        SetSettingsStatus(StorageStatus, "");
+
         LibraryPage.Visibility = Visibility.Collapsed;
         LibraryHome.Visibility = Visibility.Collapsed;
         ProjectPage.Visibility = Visibility.Collapsed;
@@ -519,7 +490,55 @@ public sealed partial class MainWindow
         Navigation.SelectedItem = SettingsNavigation;
         SettingsPage.ChangeView(null, 0, null, true);
         AnimatePageEntrance(SettingsPage);
-    }, waitForCore: true);
+
+        try
+        {
+            var settingsTask = core.Call<LaunchSettings>(new { method = "launch_settings" });
+            var locationsTask = FetchLocationsSafeAsync();
+            await Task.WhenAll(settingsTask, locationsTask);
+            if (closed) return;
+
+            var values = await settingsTask;
+            MemorySetting.Text = values.memory_mib.ToString();
+            recommendedMemoryMib = values.recommended_memory_mib;
+            if (values.system_memory_mib is ulong sysMib && values.recommended_memory_mib is uint recMib)
+            {
+                MemoryHint.Text = Tr("ОЗП системи: {0} МіБ · Рекомендовано: {1} МіБ", sysMib, recMib);
+                MemoryHint.Visibility = Visibility.Visible;
+                RecommendedMemoryButton.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                MemoryHint.Visibility = Visibility.Collapsed;
+                RecommendedMemoryButton.Visibility = Visibility.Collapsed;
+            }
+            FullscreenSetting.IsOn = values.fullscreen;
+            WidthSetting.Text = values.width.ToString();
+            HeightSetting.Text = values.height.ToString();
+            ArgumentsSetting.Text = string.Join(Environment.NewLine, values.arguments);
+            discordPresence = values.discord_rpc;
+            DiscordPresenceSetting.IsOn = discordPresence == true;
+            DiscordPresenceSetting.IsEnabled = discordPresence.HasValue;
+            SetSettingsStatus(DiscordStatus, discordPresence.HasValue ? "" : Tr("Для Discord Rich Presence потрібне оновлення ядра."));
+            SaveSettingsButton.IsEnabled = true;
+
+            if (await locationsTask is { } loc)
+            {
+                currentDataDirectory = loc.data;
+                UpdateStorageDisplay(loc.data);
+            }
+        }
+        catch (Exception error)
+        {
+            if (!closed) Status.Text = error.Message;
+        }
+    }
+
+    private async Task<DataLocations?> FetchLocationsSafeAsync()
+    {
+        try { return await PreferenceCall<DataLocations>(new { action = "locations" }); }
+        catch { return null; }
+    }
 
     private void UpdateStorageDisplay(string path)
     {
