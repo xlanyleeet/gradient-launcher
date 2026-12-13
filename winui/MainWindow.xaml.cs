@@ -84,7 +84,7 @@ public sealed partial class MainWindow : Window
         };
         Status.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
         {
-            LibraryStatus.Text = Status.Text;
+            SyncStatusBanners();
             RefreshCopyDetails();
         });
         ExtendsContentIntoTitleBar = true;
@@ -242,7 +242,10 @@ public sealed partial class MainWindow : Window
         catch (Exception error)
         {
             if (!closed && string.IsNullOrEmpty(Status.Text))
+            {
+                nextStatusSeverity = InfoBarSeverity.Error;
                 Status.Text = error.Message;
+            }
         }
     }
 
@@ -258,8 +261,57 @@ public sealed partial class MainWindow : Window
         catch (Exception error)
         {
             if (!closed && string.IsNullOrEmpty(Status.Text))
+            {
+                nextStatusSeverity = InfoBarSeverity.Error;
                 Status.Text = error.Message;
+            }
         }
+    }
+
+    private InfoBarSeverity nextStatusSeverity = InfoBarSeverity.Informational;
+
+    private void SyncStatusBanners()
+    {
+        var text = Status.Text;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            nextStatusSeverity = InfoBarSeverity.Informational;
+            LibraryStatusBanner.IsOpen = false;
+            LibraryStatusBanner.Visibility = Visibility.Collapsed;
+            ProfileStatusBanner.IsOpen = false;
+            ProfileStatusBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var severity = nextStatusSeverity;
+        nextStatusSeverity = InfoBarSeverity.Informational;
+        if (severity == InfoBarSeverity.Informational && (
+            text.Contains("error", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("помилк", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("не вдалося", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("HTTP status", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Invalid", StringComparison.OrdinalIgnoreCase)))
+        {
+            severity = InfoBarSeverity.Error;
+        }
+
+        var title = severity == InfoBarSeverity.Error ? Tr("Помилка") : "";
+        foreach (var banner in new[] { LibraryStatusBanner, ProfileStatusBanner })
+        {
+            banner.Severity = severity;
+            banner.Title = title;
+            banner.Message = text;
+            banner.Visibility = Visibility.Visible;
+            banner.IsOpen = true;
+        }
+    }
+
+    private void StatusBannerClosed(InfoBar sender, InfoBarClosedEventArgs args)
+    {
+        if (!string.IsNullOrEmpty(Status.Text))
+            Status.Text = "";
+        else
+            SyncStatusBanners();
     }
 
     private string? globalDownloadProfileId;
@@ -467,8 +519,8 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception error)
         {
+            nextStatusSeverity = InfoBarSeverity.Error;
             Status.Text = error.Message;
-            ShowAppToast(error.Message, InfoBarSeverity.Error);
         }
         finally
         {

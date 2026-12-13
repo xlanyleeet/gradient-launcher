@@ -261,8 +261,11 @@
                         </Grid>
                         <ProgressBar x:Name="StartupProgress" IsIndeterminate="True"
                                      AutomationProperties.Name="{local:Translate Key='Завантажуємо бібліотеку…'}"/>
-                        <TextBlock x:Name="LibraryStatus" TextWrapping="Wrap"/>
-                        <Button x:Name="CopyLibraryDetails" Visibility="Collapsed" Content="{local:Translate Key='Копіювати'}" Click="CopyStatusDetails"/>
+                        <InfoBar x:Name="LibraryStatusBanner" IsOpen="False" Visibility="Collapsed" IsClosable="True" Closed="StatusBannerClosed">
+                            <InfoBar.ActionButton>
+                                <Button x:Name="CopyLibraryDetails" Visibility="Collapsed" Content="{local:Translate Key='Копіювати'}" Click="CopyStatusDetails"/>
+                            </InfoBar.ActionButton>
+                        </InfoBar>
                     </StackPanel>
                     <GridView x:Name="LibraryCards" Grid.Row="1" Padding="24,0,24,24" SelectionMode="None" IsItemClickEnabled="True" ItemClick="OpenLibraryProfile">
                         <GridView.ItemTemplate>
@@ -379,8 +382,12 @@
                                     </StackPanel>
                                 </Grid>
                             </Border>
-                            <TextBlock x:Name="Status" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-                            <Button x:Name="CopyProfileDetails" Visibility="Collapsed" Content="{local:Translate Key='Копіювати'}" Click="CopyStatusDetails"/>
+                            <TextBlock x:Name="Status" Visibility="Collapsed"/>
+                            <InfoBar x:Name="ProfileStatusBanner" IsOpen="False" Visibility="Collapsed" IsClosable="True" Closed="StatusBannerClosed">
+                                <InfoBar.ActionButton>
+                                    <Button x:Name="CopyProfileDetails" Visibility="Collapsed" Content="{local:Translate Key='Копіювати'}" Click="CopyStatusDetails"/>
+                                </InfoBar.ActionButton>
+                            </InfoBar>
                             <Pivot x:Name="Details" SelectionChanged="DetailChanged">
                                 <PivotItem x:Name="ContentTab" Header="{local:Translate Key='Контент'}">
                                     <StackPanel Spacing="12" Padding="0,14,0,0">
