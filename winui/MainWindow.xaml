@@ -895,6 +895,21 @@
                             </Grid>
                         </Border>
                     </StackPanel>
+                    <Border x:Name="DiscoverEmptyState" Grid.Row="2" Visibility="Collapsed"
+                            VerticalAlignment="Center" HorizontalAlignment="Center"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1" CornerRadius="14" Padding="32,26" MaxWidth="420">
+                        <StackPanel Spacing="10" HorizontalAlignment="Center">
+                            <FontIcon Glyph="&#xE721;" FontSize="32" Opacity="0.7" HorizontalAlignment="Center"/>
+                            <TextBlock Text="{local:Translate Key='Нічого не знайдено'}"
+                                       Style="{StaticResource SubtitleTextBlockStyle}" HorizontalAlignment="Center"/>
+                            <TextBlock Text="{local:Translate Key='Спробуйте змінити пошуковий запит або фільтри.'}"
+                                       Opacity="0.72" TextWrapping="Wrap" TextAlignment="Center"/>
+                            <Button Content="{local:Translate Key='Скинути фільтри'}" Click="ResetDiscoverFilters"
+                                    HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                        </StackPanel>
+                    </Border>
                     <ListView x:Name="DiscoverResults" Grid.Row="2" IsItemClickEnabled="True"
                               SelectionMode="None" ItemClick="SelectDiscoverResult">
                         <ListView.ItemContainerStyle>

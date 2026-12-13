@@ -265,24 +265,31 @@ pub(super) async fn handle(request: Request) -> super::Result<Value> {
             let mut filters =
                 vec![vec![format!("project_type:{}", kind.key())]];
             if let Some(profile) = target {
-                filters.push(vec![format!(
-                    "versions:{}",
-                    profile.applied_content_set.game_version
-                )]);
-                if kind == Kind::Mod {
+                if kind == Kind::Mod
+                    && profile.applied_content_set.loader == data::ModLoader::Vanilla
+                {
+                    // Vanilla / Horizon profiles don't have a Modrinth mod loader category;
+                    // avoid filtering by `categories:vanilla` (which always yields 0 hits).
+                } else {
                     filters.push(vec![format!(
-                        "categories:{}",
-                        profile.applied_content_set.loader.as_str()
+                        "versions:{}",
+                        profile.applied_content_set.game_version
                     )]);
-                    filters.push(vec![
-                        "environment:client_and_server".to_owned(),
-                        "environment:client_only".to_owned(),
-                        "environment:client_only_server_optional".to_owned(),
-                        "environment:singleplayer_only".to_owned(),
-                        "environment:server_only_client_optional".to_owned(),
-                        "environment:client_or_server".to_owned(),
-                        "environment:client_or_server_prefers_both".to_owned(),
-                    ]);
+                    if kind == Kind::Mod {
+                        filters.push(vec![format!(
+                            "categories:{}",
+                            profile.applied_content_set.loader.as_str()
+                        )]);
+                        filters.push(vec![
+                            "environment:client_and_server".to_owned(),
+                            "environment:client_only".to_owned(),
+                            "environment:client_only_server_optional".to_owned(),
+                            "environment:singleplayer_only".to_owned(),
+                            "environment:server_only_client_optional".to_owned(),
+                            "environment:client_or_server".to_owned(),
+                            "environment:client_or_server_prefers_both".to_owned(),
+                        ]);
+                    }
                 }
             } else {
                 if let Some(version) = validate_game_version(game_version.as_deref())? {

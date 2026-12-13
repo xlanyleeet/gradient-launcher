@@ -188,7 +188,11 @@ public sealed partial class MainWindow
     private SearchSpec CurrentDiscoverSearch()
     {
         var kind = discoverKind;
-        return new SearchSpec(DiscoverQuery.Text.Trim(), kind, kind is "modpack" or "server" ? null : SelectedProfile?.id,
+        var profileId = kind is "modpack" or "server"
+            || (kind == "mod" && SelectedProfile is { loader: "vanilla" or "horizon" })
+            ? null
+            : SelectedProfile?.id;
+        return new SearchSpec(DiscoverQuery.Text.Trim(), kind, profileId,
             (DiscoverSort.SelectedItem as ComboBoxItem)?.Tag as string,
             IsCurseForge || kind == "modpack" ? DiscoverGameVersion.Text.Trim() : null,
             IsCurseForge || kind == "modpack" ? (DiscoverLoader.SelectedItem as ComboBoxItem)?.Tag as string : null, IsCurseForge);
@@ -242,7 +246,10 @@ public sealed partial class MainWindow
         currentOffset = offset;
         discoverOffset = page.next_offset;
         DiscoverResults.ItemsSource = page.hits;
-        FadeIn(DiscoverResults);
+        var hasHits = page.hits.Length > 0;
+        DiscoverResults.Visibility = hasHits ? Visibility.Visible : Visibility.Collapsed;
+        DiscoverEmptyState.Visibility = hasHits ? Visibility.Collapsed : Visibility.Visible;
+        if (hasHits) FadeIn(DiscoverResults);
         var number = offset == 0 ? 1 : (offset - 1) / 20 + 2;
         DiscoverCurrentPage.Text = number.ToString();
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(DiscoverCurrentPage, Tr("Поточна сторінка {0}", number));
@@ -252,10 +259,10 @@ public sealed partial class MainWindow
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(DiscoverMore, Tr("Сторінка {0}", number + 1));
         DiscoverBack.Visibility = offset > 0 ? Visibility.Visible : Visibility.Collapsed;
         DiscoverMore.Visibility = discoverOffset.HasValue ? Visibility.Visible : Visibility.Collapsed;
-        DiscoverPagination.Visibility = offset > 0 || discoverOffset.HasValue || page.hits.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        DiscoverPagination.Visibility = offset > 0 || discoverOffset.HasValue || hasHits ? Visibility.Visible : Visibility.Collapsed;
         DiscoverBack.IsEnabled = offset > 0;
         DiscoverMore.IsEnabled = discoverOffset.HasValue;
-        DiscoverStatus.Text = page.hits.Length == 0 ? Tr("Нічого не знайдено.") : "";
+        DiscoverStatus.Text = "";
     }
 
     private void ClearDiscoverResults()
@@ -263,9 +270,20 @@ public sealed partial class MainWindow
         discoverSearch = null;
         discoverOffset = null;
         DiscoverPagination.Visibility = Visibility.Collapsed;
+        DiscoverEmptyState.Visibility = Visibility.Collapsed;
+        DiscoverResults.Visibility = Visibility.Visible;
         DiscoverResults.ItemsSource = null;
         DiscoverBack.IsEnabled = false;
         DiscoverMore.IsEnabled = false;
+    }
+
+    private async void ResetDiscoverFilters(object sender, RoutedEventArgs e)
+    {
+        DiscoverQuery.Text = "";
+        DiscoverSort.SelectedIndex = 0;
+        DiscoverGameVersion.Text = "";
+        DiscoverLoader.SelectedIndex = 0;
+        await SubmitDiscoverSearch();
     }
 
     private async void SelectDiscoverResult(object sender, ItemClickEventArgs e)
