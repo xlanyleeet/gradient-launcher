@@ -78,7 +78,7 @@ impl LauncherWindow {
             adw::LengthUnit::Px,
         ));
         bp.add_setter(&split_view, "collapsed", Some(&true.to_value()));
-        window.add_breakpoint(bp);
+        window.add_breakpoint(bp.clone());
         toast_overlay.set_child(Some(&split_view));
 
         // Sidebar

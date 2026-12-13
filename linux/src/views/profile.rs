@@ -642,7 +642,8 @@ impl ProfileView {
                     .title(&tr("Виберіть виконуваний файл Java"))
                     .build();
                 let v = v.clone();
-                dlg.open(Some(&v.ctx.window), gio::Cancellable::NONE, move |res| {
+                let parent_win = v.ctx.window.clone();
+                dlg.open(Some(&parent_win), gio::Cancellable::NONE, move |res| {
                     if let Ok(file) = res {
                         if let Some(path) = file.path() {
                             v.cfg_java.set_text(&path.display().to_string());
@@ -3020,6 +3021,7 @@ fn open_screenshot_lightbox(
         let dlg = dlg.clone();
         let prev_btn = prev_btn.clone();
         let next_btn = next_btn.clone();
+        let cache = cache.clone();
         move |new_idx: usize| {
             let clamped = new_idx.min(shots.len() - 1);
             *idx.borrow_mut() = clamped;

@@ -153,41 +153,42 @@ fn inline_markdown_to_pango(text: &str) -> String {
     while !rest.is_empty() {
         let bold_pos = rest.find("**");
         let code_pos = rest.find('`');
-        match (bold_pos, code_pos) {
-            (Some(b), c) if c.is_none_or(|ci| b <= ci) => {
-                let (before, after_start) = rest.split_at(b);
-                out.push_str(&glib::markup_escape_text(before));
-                let inner_start = &after_start[2..];
-                if let Some(end) = inner_start.find("**") {
-                    let (bold, after_end) = inner_start.split_at(end);
-                    out.push_str("<b>");
-                    out.push_str(&glib::markup_escape_text(bold));
-                    out.push_str("</b>");
-                    rest = &after_end[2..];
-                } else {
-                    out.push_str(&glib::markup_escape_text(after_start));
-                    break;
-                }
-            }
-            (_, Some(c)) => {
-                let (before, after_start) = rest.split_at(c);
-                out.push_str(&glib::markup_escape_text(before));
-                let inner_start = &after_start[1..];
-                if let Some(end) = inner_start.find('`') {
-                    let (code, after_end) = inner_start.split_at(end);
-                    out.push_str("<tt>");
-                    out.push_str(&glib::markup_escape_text(code));
-                    out.push_str("</tt>");
-                    rest = &after_end[1..];
-                } else {
-                    out.push_str(&glib::markup_escape_text(after_start));
-                    break;
-                }
-            }
-            (None, None) => {
-                out.push_str(&glib::markup_escape_text(rest));
+        let pick_bold = match (bold_pos, code_pos) {
+            (Some(b), None) => Some(b),
+            (Some(b), Some(c)) if b <= c => Some(b),
+            _ => None,
+        };
+        if let Some(b) = pick_bold {
+            let (before, after_start) = rest.split_at(b);
+            out.push_str(&glib::markup_escape_text(before));
+            let inner_start = &after_start[2..];
+            if let Some(end) = inner_start.find("**") {
+                let (bold, after_end) = inner_start.split_at(end);
+                out.push_str("<b>");
+                out.push_str(&glib::markup_escape_text(bold));
+                out.push_str("</b>");
+                rest = &after_end[2..];
+            } else {
+                out.push_str(&glib::markup_escape_text(after_start));
                 break;
             }
+        } else if let Some(c) = code_pos {
+            let (before, after_start) = rest.split_at(c);
+            out.push_str(&glib::markup_escape_text(before));
+            let inner_start = &after_start[1..];
+            if let Some(end) = inner_start.find('`') {
+                let (code, after_end) = inner_start.split_at(end);
+                out.push_str("<tt>");
+                out.push_str(&glib::markup_escape_text(code));
+                out.push_str("</tt>");
+                rest = &after_end[1..];
+            } else {
+                out.push_str(&glib::markup_escape_text(after_start));
+                break;
+            }
+        } else {
+            out.push_str(&glib::markup_escape_text(rest));
+            break;
         }
     }
     out
