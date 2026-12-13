@@ -1,22 +1,24 @@
-use gtk4::{Align, Orientation, gio, glib};
+use gtk4::{Align, Orientation, glib};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use serde_json::json;
 
+use crate::i18n::tr;
 use crate::models::WhatsNewInfo;
-use crate::views::AppContext;
+use crate::views::{AppContext, attach_escape_close, launch_web_url};
 
 const CHANGELOG_MD: &str = include_str!("../../../CHANGELOG.md");
 
 pub fn open_whats_new_window(ctx: &AppContext) {
     let dlg = adw::Window::builder()
-        .title("Що нового в Gradient")
+        .title(&tr("Що нового в Gradient"))
         .modal(true)
         .transient_for(&ctx.window)
         .default_width(640)
         .default_height(520)
         .build();
+    attach_escape_close(&dlg);
 
     let toolbar = adw::ToolbarView::new();
     let header = adw::HeaderBar::new();
@@ -31,7 +33,7 @@ pub fn open_whats_new_window(ctx: &AppContext) {
     content_box.set_margin_start(20);
     content_box.set_margin_end(20);
 
-    let loading_lbl = gtk4::Label::new(Some("Завантаження приміток до релізу…"));
+    let loading_lbl = gtk4::Label::new(Some(&tr("Завантаження приміток до релізу…")));
     loading_lbl.set_halign(Align::Start);
     loading_lbl.add_css_class("muted-label");
     content_box.append(&loading_lbl);
@@ -86,14 +88,12 @@ pub fn open_whats_new_window(ctx: &AppContext) {
         render_markdown_into(&box_c, &body);
 
         if !url.is_empty() {
-            let win_c = ctx_c.window.clone();
+            let ctx_url = ctx_c.clone();
             github_c.set_visible(true);
             github_c.connect_clicked(move |_| {
-                gtk4::UriLauncher::new(&url).launch(
-                    Some(&win_c),
-                    gio::Cancellable::NONE,
-                    |_| {},
-                );
+                if let Err(err) = launch_web_url(&ctx_url.window, &url) {
+                    ctx_url.show_toast(&err);
+                }
             });
         }
     });
@@ -101,7 +101,7 @@ pub fn open_whats_new_window(ctx: &AppContext) {
     dlg.present();
 }
 
-fn render_markdown_into(container: &gtk4::Box, markdown: &str) {
+pub fn render_markdown_into(container: &gtk4::Box, markdown: &str) {
     for raw_line in markdown.lines() {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
@@ -150,22 +150,45 @@ fn render_markdown_into(container: &gtk4::Box, markdown: &str) {
 fn inline_markdown_to_pango(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
-    while let Some(start) = rest.find("**") {
-        let (before, after_start) = rest.split_at(start);
-        out.push_str(&glib::markup_escape_text(before));
-        let inner_start = &after_start[2..];
-        if let Some(end) = inner_start.find("**") {
-            let (bold, after_end) = inner_start.split_at(end);
-            out.push_str("<b>");
-            out.push_str(&glib::markup_escape_text(bold));
-            out.push_str("</b>");
-            rest = &after_end[2..];
-        } else {
-            out.push_str(&glib::markup_escape_text(after_start));
-            rest = "";
-            break;
+    while !rest.is_empty() {
+        let bold_pos = rest.find("**");
+        let code_pos = rest.find('`');
+        match (bold_pos, code_pos) {
+            (Some(b), c) if c.is_none_or(|ci| b <= ci) => {
+                let (before, after_start) = rest.split_at(b);
+                out.push_str(&glib::markup_escape_text(before));
+                let inner_start = &after_start[2..];
+                if let Some(end) = inner_start.find("**") {
+                    let (bold, after_end) = inner_start.split_at(end);
+                    out.push_str("<b>");
+                    out.push_str(&glib::markup_escape_text(bold));
+                    out.push_str("</b>");
+                    rest = &after_end[2..];
+                } else {
+                    out.push_str(&glib::markup_escape_text(after_start));
+                    break;
+                }
+            }
+            (_, Some(c)) => {
+                let (before, after_start) = rest.split_at(c);
+                out.push_str(&glib::markup_escape_text(before));
+                let inner_start = &after_start[1..];
+                if let Some(end) = inner_start.find('`') {
+                    let (code, after_end) = inner_start.split_at(end);
+                    out.push_str("<tt>");
+                    out.push_str(&glib::markup_escape_text(code));
+                    out.push_str("</tt>");
+                    rest = &after_end[1..];
+                } else {
+                    out.push_str(&glib::markup_escape_text(after_start));
+                    break;
+                }
+            }
+            (None, None) => {
+                out.push_str(&glib::markup_escape_text(rest));
+                break;
+            }
         }
     }
-    out.push_str(&glib::markup_escape_text(rest));
     out
 }

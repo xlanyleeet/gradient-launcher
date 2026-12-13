@@ -11,6 +11,9 @@ actor CoreClient {
     nonisolated let events: AsyncStream<CoreEvent>
     private let eventContinuation: AsyncStream<CoreEvent>.Continuation
 
+    private nonisolated static let ioQueue = DispatchQueue(label: "com.gradient.core.io", attributes: .concurrent)
+    private nonisolated static let maxLineBufferBytes = 8 * 1024 * 1024
+
     private var process: Process?
     private var input: FileHandle?
     private var readerTask: Task<Void, Never>?
@@ -33,15 +36,17 @@ actor CoreClient {
     }
 
     func send<T: Decodable, Request: Encodable>(_ request: Request, as _: T.Type) async throws -> T {
-        guard !isSuspendedForUpdate else { throw CoreError(tr("Дочекайтеся завершення оновлення Gradient.")) }
+        var payloadObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any] ?? [:]
+        let method = payloadObject["method"] as? String
+        guard !isSuspendedForUpdate || method == "prepare_launcher_update" else {
+            throw CoreError(tr("Дочекайтеся завершення оновлення Gradient."))
+        }
         if process?.isRunning != true {
-            try connect()
+            try await connect()
         }
 
         nextRequestID += 1
         let requestID = nextRequestID
-        var payloadObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any] ?? [:]
-        let method = payloadObject["method"] as? String
         payloadObject["req_id"] = requestID
         var line = try JSONSerialization.data(withJSONObject: payloadObject)
         line.append(10)
@@ -86,13 +91,20 @@ actor CoreClient {
     }
 
     func suspendForUpdate() async throws {
-        _ = try await call("prepare_launcher_update", as: EmptyReply.self)
+        guard !isSuspendedForUpdate else { return }
+        isSuspendedForUpdate = true
+        do {
+            _ = try await call("prepare_launcher_update", as: EmptyReply.self)
+        } catch {
+            isSuspendedForUpdate = false
+            throw error
+        }
         guard let child = process else { return }
         readerTask?.cancel()
         readerTask = nil
         stderrTask?.cancel()
         stderrTask = nil
-        try input?.close()
+        try? input?.close()
         let deadline = Date().addingTimeInterval(15)
         while child.isRunning && Date() < deadline {
             try? await Task.sleep(for: .milliseconds(50))
@@ -103,14 +115,30 @@ actor CoreClient {
         failPendingReplies(id: connectionID)
         process = nil
         input = nil
-        isSuspendedForUpdate = true
     }
 
     func resumeAfterUpdate() {
         isSuspendedForUpdate = false
     }
 
-    private func connect() throws {
+    func shutdown() {
+        readerTask?.cancel()
+        readerTask = nil
+        stderrTask?.cancel()
+        stderrTask = nil
+        try? input?.close()
+        input = nil
+        if let child = process {
+            if child.isRunning {
+                child.terminate()
+                child.waitUntilExit()
+            }
+            process = nil
+        }
+        failPendingReplies(id: connectionID)
+    }
+
+    private func connect() async throws {
         let environment = ProcessInfo.processInfo.environment
         let embedded = Bundle.main.executableURL?.deletingLastPathComponent()
             .appendingPathComponent("gradient-core")
@@ -154,8 +182,10 @@ actor CoreClient {
                     }
                     continue
                 }
-                let chunk = errOutput.availableData
-                if chunk.isEmpty { break }
+                guard let chunk = try? await Self.readChunk(from: errOutput), !chunk.isEmpty else { break }
+                if buf.count + chunk.count > Self.maxLineBufferBytes {
+                    buf.removeAll(keepingCapacity: false)
+                }
                 buf.append(chunk)
             }
             if let rest = String(data: buf, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -166,26 +196,39 @@ actor CoreClient {
         }
 
         let output = fromCore.fileHandleForReading
-        var buffer = Data()
+        let buffer: Data
         do {
-            let helloData = try readLineSync(from: output, buffer: &buffer)
-            let hello = try JSONDecoder().decode(Hello.self, from: helloData)
-            guard hello.version == 1 || hello.version == 2 else { throw CoreError(tr("Несумісна версія ядра.")) }
-        } catch {
-            stderrTask?.cancel()
-            stderrTask = nil
-            if let remaining = try? errOutput.readToEnd(),
-               let text = String(data: remaining, encoding: .utf8) {
-                for line in text.split(whereSeparator: \.isNewline) {
-                    let trimmed = String(line).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty { appendStderr(trimmed) }
+            buffer = try await withThrowingTaskGroup(of: Data.self) { group in
+                group.addTask {
+                    var initialBuf = Data()
+                    let helloData = try await Self.readLine(from: output, buffer: &initialBuf)
+                    let hello = try JSONDecoder().decode(Hello.self, from: helloData)
+                    guard hello.version == 1 || hello.version == 2 else { throw CoreError(tr("Несумісна версія ядра.")) }
+                    return initialBuf
                 }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(15))
+                    throw CoreError(tr("Час очікування відповіді ядра вичерпано."))
+                }
+                guard let result = try await group.next() else {
+                    throw CoreError(tr("Ядро завершило роботу. Перевірте каталог даних."))
+                }
+                group.cancelAll()
+                return result
             }
+        } catch {
+            if child.isRunning {
+                child.terminate()
+            }
+            await Task.detached { child.waitUntilExit() }.value
+            await stderrTask?.value
+            stderrTask = nil
             try? input?.close()
+            try? output.close()
             process = nil
             input = nil
             let detail = coreExitedMessage()
-            throw detail != tr("Ядро завершило роботу. Перевірте каталог даних.") ? CoreError(detail) : error
+            throw detail != tr("Ядро завершило роботу. Перевірте каталог даних.") ? CoreError.makeError(detail) : error
         }
 
         connectionID += 1
@@ -206,8 +249,8 @@ actor CoreClient {
                     }
                     continue
                 }
-                let chunk = output.availableData
-                if chunk.isEmpty { break }
+                guard let chunk = try? await Self.readChunk(from: output), !chunk.isEmpty else { break }
+                if buf.count + chunk.count > Self.maxLineBufferBytes { break }
                 buf.append(chunk)
             }
             try? output.close()
@@ -241,22 +284,39 @@ actor CoreClient {
         let message = coreExitedMessage()
         let continuations = pendingReplies.values
         pendingReplies.removeAll()
+        let err = CoreError.makeError(message)
         for continuation in continuations {
-            continuation.resume(throwing: CoreError(message))
+            continuation.resume(throwing: err)
         }
         process = nil
         input = nil
     }
 
-    private nonisolated func readLineSync(from output: FileHandle, buffer: inout Data) throws -> Data {
+    private nonisolated static func readChunk(from handle: FileHandle) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            ioQueue.async {
+                do {
+                    let data = try handle.read(upToCount: 65536) ?? Data()
+                    continuation.resume(returning: data)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private nonisolated static func readLine(from output: FileHandle, buffer: inout Data) async throws -> Data {
         while true {
             if let newline = buffer.firstIndex(of: 10) {
                 let line = Data(buffer[..<newline])
                 buffer.removeSubrange(...newline)
                 return line
             }
-            let data = output.availableData
+            let data = try await readChunk(from: output)
             guard !data.isEmpty else { throw CoreError(tr("Ядро завершило роботу. Перевірте каталог даних.")) }
+            guard buffer.count + data.count <= maxLineBufferBytes else {
+                throw CoreError(tr("Перевищено максимальний розмір повідомлення ядра."))
+            }
             buffer.append(data)
         }
     }
@@ -305,15 +365,39 @@ private struct Reply<T: Decodable>: Decodable {
     }
 
     func value() throws -> T {
-        if let error { throw CoreError(error) }
+        if let error { throw CoreError.makeError(error) }
         guard let result else { throw CoreError(tr("Порожня відповідь ядра.")) }
         return result
+    }
+}
+
+struct CoreLockedError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+
+    static func detect(in raw: String) -> CoreLockedError? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("Error: \"") && text.hasSuffix("\"") && text.count >= 9 {
+            text = String(text.dropFirst(8).dropLast(1))
+        } else if text.hasPrefix("Error:") {
+            text = text.dropFirst(6).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let lower = text.lowercased()
+        guard text.contains("Gradient Core"),
+              lower.contains("уже працює") || lower.contains("already running") else {
+            return nil
+        }
+        return CoreLockedError(text)
     }
 }
 
 struct CoreError: LocalizedError {
     let errorDescription: String?
     init(_ message: String) { errorDescription = message }
+
+    static func makeError(_ message: String) -> Error {
+        CoreLockedError.detect(in: message) ?? CoreError(message)
+    }
 }
 
 struct EmptyReply: Decodable {

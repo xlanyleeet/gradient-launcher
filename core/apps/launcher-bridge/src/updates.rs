@@ -1,5 +1,6 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 const REPOSITORY: &str = "xlanyleeet/gradient-launcher";
@@ -7,6 +8,19 @@ const RELEASE_PREFIX: &str = "native-v";
 const PAGE_SIZE: usize = 20;
 const MAX_PAGES: usize = 5;
 const EMBEDDED_CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
+
+static GITHUB_CLIENT: LazyLock<std::result::Result<reqwest::Client, String>> =
+    LazyLock::new(|| {
+        let installed = option_env!("GRADIENT_NATIVE_VERSION")
+            .unwrap_or(env!("CARGO_PKG_VERSION"));
+        reqwest::Client::builder()
+            .user_agent(format!("Gradient-Native/{installed}"))
+            .https_only(true)
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(12))
+            .build()
+            .map_err(|err| format!("Failed to build HTTP client: {err}"))
+    });
 
 #[derive(Deserialize)]
 struct Release {
@@ -75,11 +89,7 @@ pub(super) async fn check() -> super::Result<Value> {
     let installed_version =
         version(installed).ok_or("Невідома версія Gradient.")?;
     let packages = packages()?;
-    let client = reqwest::Client::builder()
-        .user_agent(format!("Gradient-Native/{installed}"))
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(12))
-        .build()?;
+    let client = GITHUB_CLIENT.as_ref().map_err(|err| err.clone())?;
     let endpoint =
         format!("https://api.github.com/repos/{REPOSITORY}/releases");
     let mut latest = None;
@@ -117,7 +127,7 @@ pub(super) async fn check() -> super::Result<Value> {
                 continue;
             };
             if number > installed_version
-                && latest.as_ref().is_none_or(|(old, _, _)| number > *old)
+                && latest.as_ref().is_none_or(|(old, _, _, _, _)| number > *old)
             {
                 if let Some(&package) = packages.iter().find(|&&package| {
                     entry.assets.iter().any(|asset| {
@@ -126,7 +136,34 @@ pub(super) async fn check() -> super::Result<Value> {
                             && asset.size > 0
                     })
                 }) {
-                    latest = Some((number, entry.tag_name, package));
+                    let sha256_name = format!("{package}.sha256");
+                    let sig_name = format!("{package}.sig");
+                    let has_asset = |name: &str| {
+                        entry.assets.iter().any(|asset| {
+                            asset.name == name
+                                && asset.state == "uploaded"
+                                && asset.size > 0
+                        })
+                    };
+                    let sha256_url = has_asset(&sha256_name).then(|| {
+                        format!(
+                            "https://github.com/{REPOSITORY}/releases/download/{}/{sha256_name}",
+                            entry.tag_name
+                        )
+                    });
+                    let signature_url = has_asset(&sig_name).then(|| {
+                        format!(
+                            "https://github.com/{REPOSITORY}/releases/download/{}/{sig_name}",
+                            entry.tag_name
+                        )
+                    });
+                    latest = Some((
+                        number,
+                        entry.tag_name,
+                        package,
+                        sha256_url,
+                        signature_url,
+                    ));
                 }
             }
         }
@@ -136,25 +173,21 @@ pub(super) async fn check() -> super::Result<Value> {
         page += 1;
     }
 
-    let available = latest.map(|(_, tag, package)| json!({
+    let available = latest.map(|(_, tag, package, sha256_url, signature_url)| json!({
         "version": tag.strip_prefix(RELEASE_PREFIX).unwrap_or(&tag),
         "download_url": format!("https://github.com/{REPOSITORY}/releases/download/{tag}/{package}"),
+        "sha256_url": sha256_url,
+        "signature_url": signature_url,
     }));
     Ok(json!({ "installed": installed, "available": available }))
 }
 
 pub(super) async fn whats_new() -> super::Result<Value> {
-    let installed = option_env!("GRADIENT_NATIVE_VERSION")
-        .unwrap_or(env!("CARGO_PKG_VERSION"));
-    if let Ok(client) = reqwest::Client::builder()
-        .user_agent(format!("Gradient-Native/{installed}"))
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(8))
-        .build()
-    {
+    if let Ok(client) = GITHUB_CLIENT.as_ref() {
         let endpoint = format!("https://api.github.com/repos/{REPOSITORY}/releases");
         if let Ok(response) = client
             .get(&endpoint)
+            .timeout(Duration::from_secs(8))
             .query(&[("per_page", 10usize), ("page", 1usize)])
             .header(reqwest::header::ACCEPT, "application/vnd.github+json")
             .send()
@@ -182,9 +215,14 @@ pub(super) async fn whats_new() -> super::Result<Value> {
                             .and_then(|s| s.get(..10))
                             .map(str::to_owned);
                         let body = entry.body.unwrap_or_default().trim().to_owned();
-                        let url = entry.html_url.unwrap_or_else(|| {
-                            format!("https://github.com/{REPOSITORY}/releases/tag/{}", entry.tag_name)
-                        });
+                        let fallback_url = format!(
+                            "https://github.com/{REPOSITORY}/releases/tag/{}",
+                            entry.tag_name
+                        );
+                        let url = entry
+                            .html_url
+                            .filter(|u| u.starts_with("https://github.com/"))
+                            .unwrap_or(fallback_url);
                         return Ok(json!({
                             "version": ver,
                             "date": date,
@@ -253,8 +291,32 @@ fn parse_latest_changelog(changelog: &str) -> (String, Option<String>, String) {
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
+fn verify_ed25519_signature(
+    payload: &[u8],
+    signature_b64: &str,
+    public_key_b64: &str,
+) -> super::Result<()> {
+    use base64::Engine;
+    let pk = base64::engine::general_purpose::STANDARD
+        .decode(public_key_b64.trim())
+        .map_err(|_| "Некоректний публічний ключ Ed25519.")?;
+    let sig = base64::engine::general_purpose::STANDARD
+        .decode(signature_b64.trim())
+        .map_err(|_| "Некоректний підпис Ed25519.")?;
+    if pk.len() != 32 || sig.len() != 64 {
+        return Err("Некоректна довжина ключа або підпису Ed25519.".into());
+    }
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &pk)
+        .verify(payload, &sig)
+        .map_err(|_| "Криптографічний підпис оновлення недійсний.".into())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
 
     #[test]
     fn parses_latest_changelog_section() {
@@ -268,5 +330,26 @@ mod tests {
         assert!(version(&ver).is_some(), "expected valid semver, got {ver:?}");
         assert!(date.as_deref().is_some_and(|d| !d.is_empty()));
         assert!(!body.is_empty());
+    }
+
+    #[test]
+    fn verifies_ed25519_update_signatures() {
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let key_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let payload = b"gradient-native-release-payload";
+        let sig = key_pair.sign(payload);
+        let pk_b64 = base64::engine::general_purpose::STANDARD.encode(key_pair.public_key().as_ref());
+        let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig.as_ref());
+
+        assert!(verify_ed25519_signature(payload, &sig_b64, &pk_b64).is_ok());
+        assert!(verify_ed25519_signature(b"tampered", &sig_b64, &pk_b64).is_err());
+
+        let other_pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let other_pair = Ed25519KeyPair::from_pkcs8(other_pkcs8.as_ref()).unwrap();
+        let other_pk_b64 =
+            base64::engine::general_purpose::STANDARD.encode(other_pair.public_key().as_ref());
+        assert!(verify_ed25519_signature(payload, &sig_b64, &other_pk_b64).is_err());
+        assert!(verify_ed25519_signature(payload, "not-base64!!!", &pk_b64).is_err());
     }
 }

@@ -7,6 +7,7 @@ struct JobDiagnosticsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var report: String?
     @State private var errorMessage: String?
+    @State private var copied = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -19,17 +20,22 @@ struct JobDiagnosticsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else if let errorMessage {
-                Text(errorMessage)
+                Text(errorMessage).foregroundStyle(.red)
             } else {
                 ProgressView()
             }
             HStack {
                 Spacer()
                 Button(tr("Закрити")) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(tr("Копіювати")) {
+                Button(copied ? tr("Скопійовано") : tr("Копіювати")) {
                     guard let report else { return }
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(report, forType: .string)
+                    copied = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        copied = false
+                    }
                 }
                 .disabled(report == nil)
             }

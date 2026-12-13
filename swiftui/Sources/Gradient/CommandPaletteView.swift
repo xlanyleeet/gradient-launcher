@@ -34,6 +34,28 @@ struct CommandPaletteView: View {
     @State private var query = ""
     @State private var targetProfileID = ""
     @State private var clipboardAddress: String?
+    @State private var selectedIndex = 0
+
+    private enum PaletteAction {
+        case joinAddress(profileID: String, address: String)
+        case openProfile(String)
+        case quickPlay(PaletteQuickItem)
+        case openDiscover
+        case createProfile
+    }
+
+    private var paletteActions: [PaletteAction] {
+        var actions: [PaletteAction] = []
+        if let address = queryAddress ?? clipboardAddress, let target = activeProfile,
+           !target.running && !target.quarantined {
+            actions.append(.joinAddress(profileID: target.id, address: address))
+        }
+        actions.append(contentsOf: filteredProfiles.map { .openProfile($0.id) })
+        actions.append(contentsOf: filteredQuickItems.map { .quickPlay($0) })
+        actions.append(.openDiscover)
+        actions.append(.createProfile)
+        return actions
+    }
 
     private var activeProfile: PaletteProfileItem? {
         profiles.first { $0.id == targetProfileID }
@@ -110,7 +132,13 @@ struct CommandPaletteView: View {
             }
 
             List {
+                let joinCount = (queryAddress ?? clipboardAddress) != nil && activeProfile != nil && !(activeProfile?.running == true || activeProfile?.quarantined == true) ? 1 : 0
+                let profileBase = joinCount
+                let quickBase = profileBase + filteredProfiles.count
+                let actionBase = quickBase + filteredQuickItems.count
+
                 if let address = queryAddress ?? clipboardAddress, let target = activeProfile {
+                    let isSelected = joinCount == 1 && selectedIndex == 0
                     Section(tr("Швидкий вхід на сервер")) {
                         Button {
                             dismiss()
@@ -122,6 +150,10 @@ struct CommandPaletteView: View {
                                     : tr("Вставити й підключитись: {0}", address),
                                 systemImage: "network"
                             )
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 4)
+                            .padding(.horizontal, 6)
+                            .background(isSelected ? Color.accentColor.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                         }
                         .buttonStyle(.plain)
                         .disabled(target.running || target.quarantined)
@@ -130,7 +162,8 @@ struct CommandPaletteView: View {
 
                 if !filteredProfiles.isEmpty {
                     Section(tr("Профілі")) {
-                        ForEach(filteredProfiles) { item in
+                        ForEach(Array(filteredProfiles.enumerated()), id: \.element.id) { idx, item in
+                            let rowIndex = profileBase + idx
                             HStack {
                                 Button {
                                     dismiss()
@@ -155,13 +188,17 @@ struct CommandPaletteView: View {
                                 .controlSize(.small)
                                 .disabled(item.running || item.quarantined)
                             }
+                            .padding(.vertical, 3)
+                            .padding(.horizontal, 6)
+                            .background(selectedIndex == rowIndex ? Color.accentColor.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                         }
                     }
                 }
 
                 if !filteredQuickItems.isEmpty {
                     Section(tr("Швидкий перехід")) {
-                        ForEach(filteredQuickItems) { entry in
+                        ForEach(Array(filteredQuickItems.enumerated()), id: \.element.id) { idx, entry in
+                            let rowIndex = quickBase + idx
                             Button {
                                 dismiss()
                                 onQuickPlay(entry)
@@ -174,6 +211,9 @@ struct CommandPaletteView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 .contentShape(Rectangle())
+                                .padding(.vertical, 3)
+                                .padding(.horizontal, 6)
+                                .background(selectedIndex == rowIndex ? Color.accentColor.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                             }
                             .buttonStyle(.plain)
                         }
@@ -186,6 +226,10 @@ struct CommandPaletteView: View {
                         onOpenDiscover()
                     } label: {
                         Label(tr("Відкрити Каталог"), systemImage: "safari")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 3)
+                            .padding(.horizontal, 6)
+                            .background(selectedIndex == actionBase ? Color.accentColor.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                     }
                     .buttonStyle(.plain)
 
@@ -194,6 +238,10 @@ struct CommandPaletteView: View {
                         onCreateProfile()
                     } label: {
                         Label(tr("Новий профіль"), systemImage: "plus.square")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 3)
+                            .padding(.horizontal, 6)
+                            .background(selectedIndex == actionBase + 1 ? Color.accentColor.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                     }
                     .buttonStyle(.plain)
                 }
@@ -201,7 +249,7 @@ struct CommandPaletteView: View {
             .listStyle(.inset)
 
             HStack {
-                Text("⌘K · Esc")
+                Text("⌘K · ↑↓ · Enter · Esc")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -211,7 +259,21 @@ struct CommandPaletteView: View {
         }
         .padding(16)
         .frame(width: 560, height: 460)
+        .onChange(of: query) { _, _ in selectedIndex = 0 }
+        .onKeyPress(.upArrow) {
+            let count = paletteActions.count
+            guard count > 0 else { return .ignored }
+            selectedIndex = (selectedIndex - 1 + count) % count
+            return .handled
+        }
+        .onKeyPress(.downArrow) {
+            let count = paletteActions.count
+            guard count > 0 else { return .ignored }
+            selectedIndex = (selectedIndex + 1) % count
+            return .handled
+        }
         .onAppear {
+            selectedIndex = 0
             if targetProfileID.isEmpty || !profiles.contains(where: { $0.id == targetProfileID }) {
                 targetProfileID = activeProfile?.id ?? ""
             }
@@ -224,19 +286,20 @@ struct CommandPaletteView: View {
     }
 
     private func submitPrimaryAction() {
-        if let address = queryAddress, let target = activeProfile, !target.running && !target.quarantined {
-            dismiss()
-            onJoinAddress(target.id, address)
-            return
-        }
-        if let firstProfile = filteredProfiles.first {
-            dismiss()
-            onOpenProfile(firstProfile.id)
-            return
-        }
-        if let firstQuick = filteredQuickItems.first {
-            dismiss()
-            onQuickPlay(firstQuick)
+        let actions = paletteActions
+        guard actions.indices.contains(selectedIndex) else { return }
+        dismiss()
+        switch actions[selectedIndex] {
+        case .joinAddress(let profileID, let address):
+            onJoinAddress(profileID, address)
+        case .openProfile(let id):
+            onOpenProfile(id)
+        case .quickPlay(let entry):
+            onQuickPlay(entry)
+        case .openDiscover:
+            onOpenDiscover()
+        case .createProfile:
+            onCreateProfile()
         }
     }
 

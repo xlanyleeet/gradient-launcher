@@ -1,21 +1,25 @@
-use gtk4::{Align, Orientation, gio, glib};
+use std::rc::Rc;
+
+use gtk4::{Align, Orientation, glib};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use serde_json::json;
 
 use crate::core_client::extract_oauth_code;
+use crate::i18n::tr;
 use crate::models::Account;
-use crate::views::AppContext;
+use crate::views::{AppContext, attach_escape_close, confirm_dialog, launch_oauth_url};
 
 pub fn open_accounts_window(ctx: &AppContext) {
     let dialog = adw::Window::builder()
-        .title("Акаунти Minecraft")
+        .title(&tr("Акаунти Minecraft"))
         .modal(true)
         .transient_for(&ctx.window)
         .default_width(480)
         .default_height(420)
         .build();
+    attach_escape_close(&dialog);
 
     let toolbar = adw::ToolbarView::new();
     let header = adw::HeaderBar::new();
@@ -36,9 +40,9 @@ pub fn open_accounts_window(ctx: &AppContext) {
     body.append(&scroll);
 
     let footer = gtk4::Box::new(Orientation::Horizontal, 10);
-    let ms_btn = gtk4::Button::with_label("Увійти в Microsoft");
+    let ms_btn = gtk4::Button::with_label(&tr("Увійти в Microsoft"));
     ms_btn.add_css_class("suggested-action");
-    let offline_btn = gtk4::Button::with_label("Додати офлайн-акаунт");
+    let offline_btn = gtk4::Button::with_label(&tr("Додати офлайн-акаунт"));
     footer.append(&ms_btn);
     footer.append(&offline_btn);
     body.append(&footer);
@@ -46,12 +50,16 @@ pub fn open_accounts_window(ctx: &AppContext) {
     toolbar.set_content(Some(&body));
     dialog.set_content(Some(&toolbar));
 
-    let reload = {
+    let reload_slot: Rc<std::cell::RefCell<Option<Rc<dyn Fn()>>>> =
+        Rc::new(std::cell::RefCell::new(None));
+    let reload: Rc<dyn Fn()> = {
         let ctx = ctx.clone();
         let list_box = list_box.clone();
-        move || {
+        let reload_slot = reload_slot.clone();
+        Rc::new(move || {
             let ctx = ctx.clone();
             let list_box = list_box.clone();
+            let reload_slot = reload_slot.clone();
             glib::spawn_future_local(async move {
                 while let Some(child) = list_box.first_child() {
                     list_box.remove(&child);
@@ -60,24 +68,26 @@ pub fn open_accounts_window(ctx: &AppContext) {
                     Ok(accounts) if !accounts.is_empty() => {
                         for acc in accounts {
                             let subtitle = if acc.needs_reauth {
-                                "Потрібен повторний вхід"
+                                tr("Потрібен повторний вхід")
                             } else if acc.selected {
-                                "Активний акаунт"
+                                tr("Активний акаунт")
                             } else {
-                                "Збережений акаунт"
+                                tr("Збережений акаунт")
                             };
                             let row = adw::ActionRow::builder()
                                 .title(&acc.name)
-                                .subtitle(subtitle)
+                                .subtitle(&subtitle)
                                 .build();
 
                             if !acc.selected {
-                                let use_btn = gtk4::Button::with_label("Обрати");
+                                let use_btn = gtk4::Button::with_label(&tr("Обрати"));
                                 use_btn.set_valign(Align::Center);
                                 let ctx_u = ctx.clone();
                                 let id = acc.id;
+                                let reload_u = reload_slot.clone();
                                 use_btn.connect_clicked(move |_| {
                                     let ctx = ctx_u.clone();
+                                    let reload_u = reload_u.clone();
                                     glib::spawn_future_local(async move {
                                         if let Err(err) = ctx
                                             .core
@@ -90,6 +100,9 @@ pub fn open_accounts_window(ctx: &AppContext) {
                                             ctx.show_toast(&err);
                                         } else {
                                             ctx.refresh_accounts();
+                                            if let Some(cb) = reload_u.borrow().as_ref() {
+                                                cb();
+                                            }
                                         }
                                     });
                                 });
@@ -98,25 +111,43 @@ pub fn open_accounts_window(ctx: &AppContext) {
 
                             let del_btn = gtk4::Button::from_icon_name("user-trash-symbolic");
                             del_btn.add_css_class("flat");
+                            del_btn.set_tooltip_text(Some(&tr("Видалити")));
                             del_btn.set_valign(Align::Center);
                             let ctx_d = ctx.clone();
                             let id = acc.id;
+                            let acc_name = acc.name.clone();
+                            let reload_d = reload_slot.clone();
                             del_btn.connect_clicked(move |_| {
-                                let ctx = ctx_d.clone();
-                                glib::spawn_future_local(async move {
-                                    if let Err(err) = ctx
-                                        .core
-                                        .call::<serde_json::Value>(json!({
-                                            "method": "remove_account",
-                                            "id": id
-                                        }))
-                                        .await
-                                    {
-                                        ctx.show_toast(&err);
-                                    } else {
-                                        ctx.refresh_accounts();
-                                    }
-                                });
+                                let ctx_inner = ctx_d.clone();
+                                let reload_inner = reload_d.clone();
+                                confirm_dialog(
+                                    &ctx_d.window,
+                                    &tr("Видалити акаунт?"),
+                                    &format!("{} «{}»?", tr("Видалити акаунт"), acc_name),
+                                    &tr("Видалити"),
+                                    true,
+                                    move || {
+                                        let ctx = ctx_inner.clone();
+                                        let reload_inner = reload_inner.clone();
+                                        glib::spawn_future_local(async move {
+                                            if let Err(err) = ctx
+                                                .core
+                                                .call::<serde_json::Value>(json!({
+                                                    "method": "remove_account",
+                                                    "id": id
+                                                }))
+                                                .await
+                                            {
+                                                ctx.show_toast(&err);
+                                            } else {
+                                                ctx.refresh_accounts();
+                                                if let Some(cb) = reload_inner.borrow().as_ref() {
+                                                    cb();
+                                                }
+                                            }
+                                        });
+                                    },
+                                );
                             });
                             row.add_suffix(&del_btn);
                             list_box.append(&row);
@@ -124,17 +155,18 @@ pub fn open_accounts_window(ctx: &AppContext) {
                     }
                     Ok(_) => {
                         let empty = adw::ActionRow::builder()
-                            .title("Немає збережених акаунтів")
-                            .subtitle("Увійдіть через Microsoft або створіть офлайн-профіль.")
+                            .title(&tr("Немає збережених акаунтів"))
+                            .subtitle(&tr("Увійдіть через Microsoft або створіть офлайн-профіль."))
                             .build();
                         list_box.append(&empty);
                     }
                     Err(err) => ctx.show_toast(&err),
                 }
             });
-        }
+        })
     };
 
+    *reload_slot.borrow_mut() = Some(reload.clone());
     reload();
 
     let ctx_ms = ctx.clone();
@@ -161,15 +193,18 @@ pub fn open_accounts_window(ctx: &AppContext) {
 pub fn open_offline_login_dialog(ctx: &AppContext) {
     let dialog = adw::MessageDialog::new(
         Some(&ctx.window),
-        Some("Офлайн-акаунт"),
-        Some("Введіть нікнейм гравця для локальної гри."),
+        Some(&tr("Офлайн-акаунт")),
+        Some(&tr("Введіть нікнейм гравця для локальної гри.")),
     );
     let entry = gtk4::Entry::builder()
         .placeholder_text("Steve")
+        .activates_default(true)
         .build();
     dialog.set_extra_child(Some(&entry));
-    dialog.add_response("cancel", "Скасувати");
-    dialog.add_response("add", "Додати");
+    dialog.add_response("cancel", &tr("Скасувати"));
+    dialog.add_response("add", &tr("Додати"));
+    dialog.set_default_response(Some("add"));
+    dialog.set_close_response("cancel");
     dialog.set_response_appearance("add", adw::ResponseAppearance::Suggested);
 
     let ctx = ctx.clone();
@@ -187,7 +222,7 @@ pub fn open_offline_login_dialog(ctx: &AppContext) {
                     .await
                 {
                     Ok(_) => {
-                        ctx.show_toast("Офлайн-акаунт додано.");
+                        ctx.show_toast(&tr("Офлайн-акаунт додано."));
                         ctx.refresh_accounts();
                     }
                     Err(err) => ctx.show_toast(&err),
@@ -213,39 +248,39 @@ pub fn open_microsoft_login_dialog(ctx: &AppContext) {
             }
         };
 
-        gtk4::UriLauncher::new(&auth_url).launch(
-            Some(&ctx_start.window),
-            gio::Cancellable::NONE,
-            |_| {},
-        );
+        if let Err(err) = launch_oauth_url(&ctx_start.window, &auth_url) {
+            ctx_start.show_toast(&err);
+            return;
+        }
 
         let dialog = adw::MessageDialog::new(
             Some(&ctx_start.window),
-            Some("Вхід у Microsoft"),
-            Some("Увійдіть у відкритому вікні браузера. Після перенаправлення на порожню сторінку скопіюйте її повну адресу з адресного рядка та вставте нижче."),
+            Some(&tr("Вхід у Microsoft")),
+            Some(&tr("Увійдіть у відкритому вікні браузера. Після перенаправлення на порожню сторінку скопіюйте її повну адресу з адресного рядка та вставте нижче.")),
         );
 
         let box_extra = gtk4::Box::new(Orientation::Vertical, 8);
         let entry = gtk4::Entry::builder()
             .placeholder_text("https://login.live.com/oauth20_desktop.srf?code=...")
+            .activates_default(true)
             .build();
         box_extra.append(&entry);
 
-        let reopen_btn = gtk4::Button::with_label("Відкрити браузер ще раз");
+        let reopen_btn = gtk4::Button::with_label(&tr("Відкрити браузер ще раз"));
         let url_clone = auth_url.clone();
-        let win_clone = ctx_start.window.clone();
+        let ctx_reopen = ctx_start.clone();
         reopen_btn.connect_clicked(move |_| {
-            gtk4::UriLauncher::new(&url_clone).launch(
-                Some(&win_clone),
-                gio::Cancellable::NONE,
-                |_| {},
-            );
+            if let Err(err) = launch_oauth_url(&ctx_reopen.window, &url_clone) {
+                ctx_reopen.show_toast(&err);
+            }
         });
         box_extra.append(&reopen_btn);
 
         dialog.set_extra_child(Some(&box_extra));
-        dialog.add_response("cancel", "Скасувати");
-        dialog.add_response("finish", "Завершити вхід");
+        dialog.add_response("cancel", &tr("Скасувати"));
+        dialog.add_response("finish", &tr("Завершити вхід"));
+        dialog.set_default_response(Some("finish"));
+        dialog.set_close_response("cancel");
         dialog.set_response_appearance("finish", adw::ResponseAppearance::Suggested);
 
         let ctx_finish = ctx_start.clone();

@@ -76,7 +76,7 @@ struct ProfileTransferView: View {
                 controls(tr("Імпортувати"), disabled: folder.isEmpty) { importProfile() }
             }
             if busy { ProgressView().controlSize(.small) }
-            if !status.isEmpty { Text(status) }
+            if !status.isEmpty { Text(status).foregroundStyle(.red) }
         }
         .padding(24)
         .frame(width: 500)

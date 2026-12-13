@@ -45,7 +45,7 @@ struct ModVersionView: View {
                 Text(tr("Сумісних версій немає."))
             }
             if busy { ProgressView().controlSize(.small) }
-            if !status.isEmpty { Text(status) }
+            if !status.isEmpty { Text(status).foregroundStyle(.red) }
             HStack {
                 Spacer()
                 Button(tr("Закрити")) { dismiss() }

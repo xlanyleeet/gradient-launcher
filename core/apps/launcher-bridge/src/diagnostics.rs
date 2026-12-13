@@ -241,46 +241,125 @@ fn redact_jwt(input: &str) -> String {
 }
 
 fn redact_token_fields(input: &str) -> String {
-    const KEYS: [&[u8]; 4] = [
+    const KEYS: [&[u8]; 12] = [
         b"accessToken",
         b"access_token",
         b"refreshToken",
         b"refresh_token",
+        b"sessionId",
+        b"session_id",
+        b"clientToken",
+        b"client_token",
+        b"x-api-key",
+        b"password",
+        b"cookie",
+        b"authorization",
     ];
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
     let mut last = 0;
     while i < bytes.len() {
-        let matched = KEYS.iter().find(|key| {
-            i + key.len() <= bytes.len()
-                && &bytes[i..i + key.len()] == **key
-                && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
-        });
-        if let Some(key) = matched {
-            let mut j = i + key.len();
-            if j < bytes.len() && bytes[j] == b'"' {
-                j += 1;
-            }
+        if i + 7 <= bytes.len()
+            && bytes[i..i + 6].eq_ignore_ascii_case(b"xbl3.0")
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            let mut j = i + 6;
+            let mut had_space = false;
             while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+                had_space = true;
                 j += 1;
             }
-            if j < bytes.len() && matches!(bytes[j], b':' | b'=') {
+            if had_space && j + 2 <= bytes.len() && bytes[j].eq_ignore_ascii_case(&b'x') {
                 j += 1;
                 while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
                     j += 1;
                 }
-                if j < bytes.len() && bytes[j] == b'"' {
+                if j < bytes.len() && bytes[j] == b'=' {
+                    j += 1;
+                    while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+                        j += 1;
+                    }
+                    if j < bytes.len() && matches!(bytes[j], b'"' | b'\'') {
+                        j += 1;
+                    }
+                    let val_start = j;
+                    while j < bytes.len()
+                        && !matches!(
+                            bytes[j],
+                            b'"' | b'\'' | b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}'
+                        )
+                    {
+                        j += 1;
+                    }
+                    if j > val_start {
+                        out.push_str(&input[last..val_start]);
+                        out.push_str("[REDACTED]");
+                        last = j;
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        let matched = KEYS.iter().find(|key| {
+            i + key.len() <= bytes.len()
+                && bytes[i..i + key.len()].eq_ignore_ascii_case(key)
+                && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        });
+        if let Some(key) = matched {
+            let is_cli_flag = i > 0 && bytes[i - 1] == b'-';
+            let mut j = i + key.len();
+            if j < bytes.len() && matches!(bytes[j], b'"' | b'\'') {
+                j += 1;
+            }
+            let mut had_space = false;
+            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+                had_space = true;
+                j += 1;
+            }
+            let has_sep = j < bytes.len() && matches!(bytes[j], b':' | b'=');
+            if has_sep || (is_cli_flag && had_space) {
+                if has_sep {
+                    j += 1;
+                    while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+                        j += 1;
+                    }
+                }
+                if j < bytes.len() && matches!(bytes[j], b'"' | b'\'') {
                     j += 1;
                 }
                 let val_start = j;
                 while j < bytes.len()
                     && !matches!(
                         bytes[j],
-                        b'"' | b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}'
+                        b'"' | b'\'' | b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}'
                     )
                 {
                     j += 1;
+                }
+                if key.eq_ignore_ascii_case(b"authorization")
+                    && j > val_start
+                    && (input[val_start..j].eq_ignore_ascii_case("basic")
+                        || input[val_start..j].eq_ignore_ascii_case("bearer"))
+                {
+                    let mut k = j;
+                    while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
+                        k += 1;
+                    }
+                    let tok_start = k;
+                    while k < bytes.len()
+                        && !matches!(
+                            bytes[k],
+                            b'"' | b'\'' | b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}'
+                        )
+                    {
+                        k += 1;
+                    }
+                    if k > tok_start {
+                        j = k;
+                    }
                 }
                 if j > val_start {
                     out.push_str(&input[last..val_start]);
@@ -294,6 +373,33 @@ fn redact_token_fields(input: &str) -> String {
         i += 1;
     }
     out.push_str(&input[last..]);
+    out
+}
+
+fn replace_ascii_case_insensitive(
+    haystack: &str,
+    needle: &str,
+    replacement: &str,
+) -> String {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return haystack.to_string();
+    }
+    let h_bytes = haystack.as_bytes();
+    let n_bytes = needle.as_bytes();
+    let mut out = String::with_capacity(haystack.len());
+    let mut i = 0;
+    let mut last = 0;
+    while i + n_bytes.len() <= h_bytes.len() {
+        if h_bytes[i..i + n_bytes.len()].eq_ignore_ascii_case(n_bytes) {
+            out.push_str(&haystack[last..i]);
+            out.push_str(replacement);
+            i += n_bytes.len();
+            last = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&haystack[last..]);
     out
 }
 
@@ -320,10 +426,22 @@ pub(super) fn sanitize_for_upload(
         if let Ok(home) = std::env::var(var) {
             let home = home.trim();
             if home.len() >= 4 {
-                text = text.replace(home, "<HOME>");
+                let escaped = home.replace('\\', "\\\\");
                 let forward = home.replace('\\', "/");
+                let mut variants = vec![escaped, home.to_string()];
                 if forward != home {
-                    text = text.replace(&forward, "<HOME>");
+                    variants.push(forward);
+                }
+                for pattern in variants {
+                    if cfg!(windows) {
+                        text = replace_ascii_case_insensitive(
+                            &text,
+                            &pattern,
+                            "<HOME>",
+                        );
+                    } else {
+                        text = text.replace(&pattern, "<HOME>");
+                    }
                 }
             }
         }
@@ -343,17 +461,28 @@ pub(super) async fn upload_mclogs(
     if content.trim().is_empty() {
         return Err("Лог порожній.".into());
     }
-    let sanitized = sanitize_for_upload(content, extra_secrets);
-    let encoded = url::form_urlencoded::Serializer::new(String::new())
+    let mut sanitized = sanitize_for_upload(content, extra_secrets);
+    let mut encoded = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("content", &sanitized)
         .finish();
-    static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-        reqwest::Client::builder()
-            .https_only(true)
-            .timeout(Duration::from_secs(15))
-            .build()
-            .expect("valid reqwest client")
-    });
+    while encoded.len() > MAX_UPLOAD_BYTES && !sanitized.is_empty() {
+        let excess = encoded.len() - MAX_UPLOAD_BYTES;
+        let step = (excess / 3).max(1).min(sanitized.len());
+        let boundary = sanitized.ceil_char_boundary(step);
+        sanitized = sanitized[boundary..].to_string();
+        encoded = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("content", &sanitized)
+            .finish();
+    }
+    static CLIENT: LazyLock<std::result::Result<reqwest::Client, String>> =
+        LazyLock::new(|| {
+            reqwest::Client::builder()
+                .https_only(true)
+                .timeout(Duration::from_secs(15))
+                .build()
+                .map_err(|err| format!("Failed to build HTTP client: {err}"))
+        });
+    let client = CLIENT.as_ref().map_err(|err| err.clone())?;
 
     #[derive(Deserialize)]
     struct McLogsResponse {
@@ -362,7 +491,7 @@ pub(super) async fn upload_mclogs(
         error: Option<String>,
     }
 
-    let response: McLogsResponse = CLIENT
+    let response: McLogsResponse = client
         .post("https://api.mclo.gs/1/log")
         .header(
             reqwest::header::CONTENT_TYPE,
@@ -427,11 +556,19 @@ mod tests {
 
     #[test]
     fn sanitizes_tokens_and_secrets() {
-        let raw = r#"Authorization: Bearer secret123.abc "accessToken":"my_tok" jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.signature123 MY_API_TOKEN_VALUE"#;
+        let raw = r#"Authorization: Bearer secret123.abc "accessToken":"my_tok" jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.signature123 MY_API_TOKEN_VALUE --accessToken cli_tok_1 --refreshToken 'cli_ref_2' XBL3.0 x=uhs123;xbltok456 SESSIONID='sess_val' x-api-key: cf_key_999 password=hunter2 cookie: sid=abc Authorization: Basic dXNlcjpwYXNz"#;
         let out = sanitize_for_upload(raw, &["MY_API_TOKEN_VALUE".to_string()]);
         assert!(!out.contains("secret123.abc"));
         assert!(!out.contains("my_tok"));
         assert!(!out.contains("signature123"));
         assert!(!out.contains("MY_API_TOKEN_VALUE"));
+        assert!(!out.contains("cli_tok_1"));
+        assert!(!out.contains("cli_ref_2"));
+        assert!(!out.contains("xbltok456"));
+        assert!(!out.contains("sess_val"));
+        assert!(!out.contains("cf_key_999"));
+        assert!(!out.contains("hunter2"));
+        assert!(!out.contains("sid=abc"));
+        assert!(!out.contains("dXNlcjpwYXNz"));
     }
 }

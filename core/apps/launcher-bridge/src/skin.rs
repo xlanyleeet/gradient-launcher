@@ -42,8 +42,12 @@ pub(super) async fn current_preview() -> super::Result<Value> {
             .into_iter()
             .find(|account| account.offline_profile.id == id)
             .map(|account| account.offline_profile.name);
-        let mut value = match offline_skin(id)? {
-            Some((png, slim)) => preview(&png, slim)?,
+        let mut value = match offline_skin_async(id).await? {
+            Some((png, slim)) => {
+                tokio::task::spawn_blocking(move || preview(&png, slim))
+                    .await
+                    .map_err(|err| format!("Skin task failed: {err}"))??
+            }
             None => Box::pin(default_preview()).await?,
         };
         if let Some(obj) = value.as_object_mut() {
@@ -80,12 +84,14 @@ pub(super) async fn current_preview() -> super::Result<Value> {
         }
         return Ok(value);
     };
-    let mut cached = ONLINE_TEXTURE.lock().await;
-    let texture = load_online_texture(&mut cached, &skin.url).await?;
-    let mut value = preview(
-        &texture.png,
-        matches!(skin.variant, MinecraftSkinVariant::Slim),
-    )?;
+    let mut value = {
+        let mut cached = ONLINE_TEXTURE.lock().await;
+        let texture = load_online_texture(&mut cached, &skin.url).await?;
+        preview(
+            &texture.png,
+            matches!(skin.variant, MinecraftSkinVariant::Slim),
+        )?
+    };
     let cape_texture = fetch_equipped_cape_texture().await;
     if let Some(obj) = value.as_object_mut() {
         obj.insert("player_name".to_string(), json!(player_name));
@@ -108,6 +114,18 @@ async fn fetch_equipped_cape_texture() -> Option<String> {
 }
 
 async fn fetch_texture_bytes(source: &Url) -> Option<Vec<u8>> {
+    const MAX_TEXTURE_BYTES: usize = 2 * 1024 * 1024;
+    static TEXTURE_CLIENT: std::sync::LazyLock<
+        std::result::Result<reqwest::Client, String>,
+    > = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(4))
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|err| format!("Failed to build HTTP client: {err}"))
+    });
+
     let mut url = source.clone();
     if url.scheme() == "http" && url.host_str() == Some("textures.minecraft.net") {
         let _ = url.set_scheme("https");
@@ -122,23 +140,41 @@ async fn fetch_texture_bytes(source: &Url) -> Option<Vec<u8>> {
         .ok()
         .map(|b| b.to_vec());
     }
-    let response = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(4))
-        .https_only(true)
-        .build()
-        .ok()?
-        .get(url)
-        .send()
-        .await
-        .ok()?;
+    if url.scheme() != "https"
+        || !matches!(
+            url.host_str(),
+            Some(
+                "textures.minecraft.net"
+                    | "cdn.modrinth.com"
+                    | "sessionserver.mojang.com"
+                    | "api.minecraftservices.com"
+            )
+        )
+    {
+        return None;
+    }
+    let client = TEXTURE_CLIENT.as_ref().ok()?;
+    let mut response = client.get(url).send().await.ok()?;
     if !response.status().is_success() {
         return None;
     }
-    let bytes = response.bytes().await.ok()?;
-    if bytes.len() > 2 * 1024 * 1024 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_TEXTURE_BYTES as u64)
+    {
         return None;
     }
-    Some(bytes.to_vec())
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_TEXTURE_BYTES {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    Some(bytes)
 }
 
 async fn default_preview() -> super::Result<Value> {
@@ -224,6 +260,13 @@ fn decode_texture(bytes: &[u8]) -> super::Result<RgbaImage> {
 
 fn render_preview_png(bytes: &[u8], slim: bool) -> super::Result<String> {
     let atlas = decode_texture(bytes)?;
+    render_preview_from_atlas(&atlas, slim)
+}
+
+fn render_preview_from_atlas(
+    atlas: &RgbaImage,
+    slim: bool,
+) -> super::Result<String> {
     let modern = atlas.height() == 64;
     let arm = if slim && modern { 3 } else { 4 };
     let mut front = RgbaImage::new(16, 32);
@@ -232,7 +275,7 @@ fn render_preview_png(bytes: &[u8], slim: bool) -> super::Result<String> {
                     target: (i64, i64),
                     flip: bool| {
         let mut part =
-            imageops::crop_imm(&atlas, source.0, source.1, size.0, size.1)
+            imageops::crop_imm(atlas, source.0, source.1, size.0, size.1)
                 .to_image();
         if flip {
             imageops::flip_horizontal_in_place(&mut part);
@@ -358,9 +401,9 @@ fn skin_file(id: uuid::Uuid) -> super::Result<PathBuf> {
         .join(id.to_string()))
 }
 
-fn offline_skin(id: uuid::Uuid) -> super::Result<Option<(Vec<u8>, bool)>> {
+async fn offline_skin_async(id: uuid::Uuid) -> super::Result<Option<(Vec<u8>, bool)>> {
     let file = skin_file(id)?;
-    match std::fs::read(file) {
+    match tokio::fs::read(file).await {
         Ok(mut bytes) => {
             let slim = bytes.pop().ok_or("Offline skin is empty")? == 1;
             Ok(Some((bytes, slim)))
@@ -370,7 +413,17 @@ fn offline_skin(id: uuid::Uuid) -> super::Result<Option<(Vec<u8>, bool)>> {
     }
 }
 
-pub(super) fn save_offline(
+pub(super) async fn save_offline(
+    id: uuid::Uuid,
+    bytes: Vec<u8>,
+    slim: bool,
+) -> super::Result<()> {
+    tokio::task::spawn_blocking(move || save_offline_sync(id, &bytes, slim))
+        .await
+        .map_err(|err| format!("Skin task failed: {err}"))?
+}
+
+fn save_offline_sync(
     id: uuid::Uuid,
     bytes: &[u8],
     slim: bool,
@@ -389,19 +442,21 @@ pub(super) fn save_offline(
     Ok(())
 }
 
-pub(super) fn reset_offline(id: uuid::Uuid) -> super::Result<()> {
-    match std::fs::remove_file(skin_file(id)?) {
+pub(super) async fn reset_offline(id: uuid::Uuid) -> super::Result<()> {
+    match tokio::fs::remove_file(skin_file(id)?).await {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
     }
 }
 
-pub(super) fn offline_avatar(id: uuid::Uuid) -> super::Result<Option<String>> {
-    let Some((png, _)) = offline_skin(id)? else {
+pub(super) async fn offline_avatar(id: uuid::Uuid) -> super::Result<Option<String>> {
+    let Some((png, _)) = offline_skin_async(id).await? else {
         return Ok(None);
     };
-    avatar_png(&png).map(Some)
+    tokio::task::spawn_blocking(move || avatar_png(&png).map(Some))
+        .await
+        .map_err(|err| format!("Skin task failed: {err}"))?
 }
 
 fn avatar_png(png: &[u8]) -> super::Result<String> {
@@ -420,63 +475,101 @@ fn avatar_png(png: &[u8]) -> super::Result<String> {
     Ok(STANDARD.encode(output.into_inner()))
 }
 
+fn is_valid_offline_texture_key(texture_key: &str) -> bool {
+    let Some((hex, variant)) = texture_key.split_once('.') else {
+        return false;
+    };
+    !hex.is_empty()
+        && hex.len() <= 64
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        && matches!(variant, "classic" | "slim")
+}
+
+fn offline_saved_skin_path(
+    id: uuid::Uuid,
+    texture_key: &str,
+) -> super::Result<PathBuf> {
+    if !is_valid_offline_texture_key(texture_key) {
+        return Err("Некоректний ключ скіна.".into());
+    }
+    let dir = offline_saved_dir(id)?;
+    let path = dir.join(format!("{texture_key}.png"));
+    if path.parent() != Some(dir.as_path()) {
+        return Err("Некоректний ключ скіна.".into());
+    }
+    Ok(path)
+}
+
 pub(super) async fn library() -> super::Result<Value> {
     if let Some(id) = active_offline_account().await? {
-        let active_key = match offline_skin(id)? {
-            Some((bytes, slim)) => Some(save_offline_copy(id, &bytes, slim)?),
-            None => None,
-        };
-        let dir = offline_saved_dir(id)?;
-        let mut files = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|ext| ext.to_str()) == Some("png") {
-                    let modified = entry
-                        .metadata()
-                        .ok()
-                        .and_then(|meta| meta.modified().ok())
-                        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                    files.push((modified, path));
+        let current = offline_skin_async(id).await?;
+        return tokio::task::spawn_blocking(move || -> super::Result<Value> {
+            let active_key = match current {
+                Some((bytes, slim)) => Some(save_offline_copy(id, &bytes, slim)?),
+                None => None,
+            };
+            let dir = offline_saved_dir(id)?;
+            let mut files = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|ext| ext.to_str()) == Some("png") {
+                        let modified = entry
+                            .metadata()
+                            .ok()
+                            .and_then(|meta| meta.modified().ok())
+                            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                        files.push((modified, path));
+                    }
                 }
             }
-        }
-        files.sort_by(|a, b| b.0.cmp(&a.0));
-        let mut saved_skins = Vec::new();
-        for (_, path) in files {
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            let Ok(bytes) = std::fs::read(&path) else {
-                continue;
-            };
-            if decode_texture(&bytes).is_err() {
-                continue;
+            files.sort_by(|a, b| b.0.cmp(&a.0));
+            let mut saved_skins = Vec::new();
+            for (_, path) in files {
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if !is_valid_offline_texture_key(stem) {
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(&path) else {
+                    continue;
+                };
+                let Ok(atlas) = decode_texture(&bytes) else {
+                    continue;
+                };
+                let slim = stem.ends_with(".slim");
+                let variant = if slim { "slim" } else { "classic" };
+                saved_skins.push(json!({
+                    "texture_key": stem,
+                    "name": Value::Null,
+                    "section": Value::Null,
+                    "variant": variant,
+                    "cape_id": Value::Null,
+                    "source": "custom",
+                    "is_equipped": active_key.as_deref() == Some(stem),
+                    "preview": render_preview_from_atlas(&atlas, slim).ok(),
+                    "texture": STANDARD.encode(&bytes),
+                }));
             }
-            let slim = stem.ends_with(".slim");
-            let variant = if slim { "slim" } else { "classic" };
-            saved_skins.push(json!({
-                "texture_key": stem,
-                "name": Value::Null,
-                "section": Value::Null,
-                "variant": variant,
-                "cape_id": Value::Null,
-                "source": "custom",
-                "is_equipped": active_key.as_deref() == Some(stem),
-                "preview": render_preview_png(&bytes, slim).ok(),
-                "texture": STANDARD.encode(&bytes),
-            }));
-        }
-        return Ok(json!({ "online": false, "skins": saved_skins, "capes": [] }));
+            Ok(json!({ "online": false, "skins": saved_skins, "capes": [] }))
+        })
+        .await
+        .map_err(|err| format!("Offline skin library task failed: {err}"))?;
     }
     let skins = Box::pin(minecraft_skins::get_available_skins()).await?;
     let capes = Box::pin(minecraft_skins::get_available_capes()).await?;
 
+    let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
     let mut skin_set = tokio::task::JoinSet::new();
     for (idx, skin) in skins.iter().enumerate() {
         let url = skin.texture.as_ref().clone();
         let slim = matches!(skin.variant, MinecraftSkinVariant::Slim);
+        let permit_sem = semaphore.clone();
         skin_set.spawn(async move {
+            let Ok(_permit) = permit_sem.acquire_owned().await else {
+                return (idx, None, None);
+            };
             let resolved = tokio::time::timeout(
                 std::time::Duration::from_secs(4),
                 Box::pin(minecraft_skins::normalize_skin_texture(&UrlOrBlob::Url(url))),
@@ -485,11 +578,13 @@ pub(super) async fn library() -> super::Result<Value> {
             .ok()
             .and_then(|res| res.ok());
             let (preview, texture) = match resolved {
-                Some(bytes) => {
+                Some(bytes) => tokio::task::spawn_blocking(move || {
                     let preview_b64 = render_preview_png(&bytes, slim).ok();
                     let tex_b64 = Some(STANDARD.encode(&bytes));
                     (preview_b64, tex_b64)
-                }
+                })
+                .await
+                .unwrap_or((None, None)),
                 None => (None, None),
             };
             (idx, preview, texture)
@@ -505,13 +600,19 @@ pub(super) async fn library() -> super::Result<Value> {
     let mut cape_set = tokio::task::JoinSet::new();
     for (idx, cape) in capes.iter().enumerate() {
         let url = cape.texture.as_ref().clone();
+        let permit_sem = semaphore.clone();
         cape_set.spawn(async move {
+            let Ok(_permit) = permit_sem.acquire_owned().await else {
+                return (idx, None, None);
+            };
             let (preview, texture) = match fetch_texture_bytes(&url).await {
-                Some(bytes) => {
+                Some(bytes) => tokio::task::spawn_blocking(move || {
                     let preview_b64 = render_cape_preview_png(&bytes).ok();
                     let tex_b64 = Some(STANDARD.encode(&bytes));
                     (preview_b64, tex_b64)
-                }
+                })
+                .await
+                .unwrap_or((None, None)),
                 None => (None, None),
             };
             (idx, preview, texture)
@@ -552,16 +653,10 @@ pub(super) async fn equip(
     cape_id: Option<uuid::Uuid>,
 ) -> super::Result<()> {
     if let Some(id) = active_offline_account().await? {
-        if texture_key.is_empty()
-            || texture_key.contains(['/', '\\'])
-            || texture_key.contains("..")
-        {
-            return Err("Некоректний ключ скіна.".into());
-        }
-        let path = offline_saved_dir(id)?.join(format!("{texture_key}.png"));
-        let bytes = std::fs::read(&path).map_err(|_| "Скін не знайдено.")?;
+        let path = offline_saved_skin_path(id, texture_key)?;
+        let bytes = tokio::fs::read(&path).await.map_err(|_| "Скін не знайдено.")?;
         let slim = texture_key.ends_with(".slim");
-        save_offline(id, &bytes, slim)?;
+        save_offline(id, bytes, slim).await?;
         return Ok(());
     }
     let mut skin = Box::pin(minecraft_skins::get_available_skins())
@@ -579,14 +674,8 @@ pub(super) async fn equip(
 
 pub(super) async fn remove(texture_key: &str) -> super::Result<()> {
     if let Some(id) = active_offline_account().await? {
-        if texture_key.is_empty()
-            || texture_key.contains(['/', '\\'])
-            || texture_key.contains("..")
-        {
-            return Err("Некоректний ключ скіна.".into());
-        }
-        let path = offline_saved_dir(id)?.join(format!("{texture_key}.png"));
-        match std::fs::remove_file(path) {
+        let path = offline_saved_skin_path(id, texture_key)?;
+        match tokio::fs::remove_file(path).await {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.into()),

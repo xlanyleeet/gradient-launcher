@@ -9,25 +9,61 @@ final class LauncherBridgeState {
     var showCommandPalette = false
     var launchProfileHandler: ((String) -> Void)?
     var openProfileHandler: ((String) -> Void)?
+    var focusSearchHandler: (() -> Void)?
+    var refreshHandler: (() -> Void)?
+    var newProfileHandler: (() -> Void)?
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var core: CoreClient?
+
+    func applicationWillTerminate(_ notification: Notification) {
+        guard let core else { return }
+        let semaphore = DispatchSemaphore(value: 0)
+        Task.detached {
+            await core.shutdown()
+            semaphore.signal()
+        }
+        _ = semaphore.wait(timeout: .now() + 2)
+    }
 }
 
 @main
 struct GradientApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @Environment(\.openWindow) private var openWindow
     @State private var core = CoreClient()
     @State private var appState = LauncherBridgeState()
     @AppStorage(InterfacePreferences.themeKey) private var theme = "system"
+    @AppStorage(InterfacePreferences.languageKey) private var language = "uk"
 
     var body: some Scene {
         Window("Gradient Launcher", id: "launcher") {
             LauncherView(core: core, appState: appState)
+                .id(language)
                 .frame(minWidth: 760, minHeight: 560)
                 .preferredColorScheme(InterfacePreferences.colorScheme(for: theme))
+                .onAppear { appDelegate.core = core }
         }
         .defaultSize(width: 1120, height: 740)
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
+            CommandGroup(replacing: .newItem) {
+                Button(tr("Новий профіль")) {
+                    appState.newProfileHandler?()
+                }
+                .keyboardShortcut("n", modifiers: .command)
+            }
             CommandGroup(after: .toolbar) {
+                Button(tr("Пошук")) {
+                    appState.focusSearchHandler?()
+                }
+                .keyboardShortcut("f", modifiers: .command)
+                Button(tr("Оновити")) {
+                    appState.refreshHandler?()
+                }
+                .keyboardShortcut("r", modifiers: .command)
                 Button(tr("Командна палітра")) {
                     appState.showCommandPalette = true
                 }
@@ -68,6 +104,7 @@ struct GradientApp: App {
 
         Settings {
             LaunchSettingsView(core: core)
+                .id(language)
                 .preferredColorScheme(InterfacePreferences.colorScheme(for: theme))
         }
     }
@@ -77,10 +114,7 @@ struct LauncherView: View {
     let core: CoreClient
     @Bindable var appState: LauncherBridgeState
     @Environment(\.colorScheme) var colorScheme
-    var tint: Color {
-        colorScheme == .dark ? Color(red: 0.09, green: 0.18, blue: 0.20)
-            : Color(red: 0.66, green: 0.87, blue: 0.84)
-    }
+    var tint: Color { Color(nsColor: .windowBackgroundColor) }
 
     @State var profiles: [Profile] = []
     @State var jobs: [Job] = []
@@ -160,6 +194,7 @@ struct LauncherView: View {
     @State var crashDiagnosis: CrashDiagnosis?
     @State var uploadedLogURL: URL?
     @State var profileSizeBytes: UInt64?
+    @State var processMemoryMiB: UInt64?
     @State var droppedZipURL: URL?
     @State var droppedSkinURL: URL?
     @State var isOffline = false
@@ -171,6 +206,13 @@ struct LauncherView: View {
     @State var showUpdateBanner = false
     @State var appToast = ""
     @State var appToastDismissTask: Task<Void, Never>?
+    @State var isCoreLocked = false
+    @State var coreLockedMessage = ""
+    @State var confirmClearLogs = false
+    @State var networkStatusTask: Task<Void, Never>?
+    @State var accountsRefreshTask: Task<Void, Never>?
+    @State var isDropTargeted = false
+    @FocusState var sidebarSearchFocused: Bool
 
     var profile: Profile? { profiles.first { $0.id == selectedID } }
     var filteredProfiles: [Profile] {
@@ -183,19 +225,23 @@ struct LauncherView: View {
     }
 
     var navigation: some View {
-        NavigationSplitView(columnVisibility: .constant(.all)) {
+        NavigationSplitView {
             sidebar
-                .toolbar(removing: .sidebarToggle)
         } detail: {
             detailView
                 .overlay(alignment: .top) {
-                    updateBannerView
+                    VStack(spacing: 6) {
+                        coreLockedBannerView
+                        updateBannerView
+                    }
                 }
                 .overlay(alignment: .bottom) {
-                    appToastView
+                    VStack(spacing: 8) {
+                        activeJobBannerView
+                        appToastView
+                    }
                 }
         }
-        .toolbar(removing: .sidebarToggle)
         .toolbarBackgroundVisibility(.automatic, for: .windowToolbar)
         .task {
             appState.launchProfileHandler = { id in
@@ -205,6 +251,19 @@ struct LauncherView: View {
                 if let target = profiles.first(where: { $0.id == id }) {
                     openProfile(target)
                 }
+            }
+            appState.focusSearchHandler = {
+                sidebarSearchFocused = true
+            }
+            appState.refreshHandler = {
+                coverKey = nil
+                loadedTab = nil
+                logProfile = nil
+                fileRefresh += 1
+                Task { await perform { try await refresh() } }
+            }
+            appState.newProfileHandler = {
+                beginCreateProfile()
             }
             async let prefs: Void = loadNativePreferences()
             async let updateCheck: Void = checkUpdateOnStartup()
@@ -257,8 +316,25 @@ struct LauncherView: View {
             Task { await perform(loadSelection) }
         }
         .onChange(of: selectedScreenshot) { updateScreenshotPreview() }
-        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleFileDrop(providers)
+        }
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(style: StrokeStyle(lineWidth: 2.5, dash: [8]))
+                    .foregroundStyle(Color.accentColor)
+                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                    .padding(12)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onDisappear {
+            appState.openProfileHandler = nil
+            appState.launchProfileHandler = nil
+            appState.focusSearchHandler = nil
+            appState.refreshHandler = nil
+            appState.newProfileHandler = nil
         }
     }
 
@@ -270,45 +346,28 @@ struct LauncherView: View {
         ), presenting: shortcutProfile) { entry in
             Button(tr("Грати")) {
                 Task {
-                    status = tr("Готуємо Minecraft…")
-                    do {
+                    await perform {
+                        status = tr("Готуємо Minecraft…")
                         _ = try await core.call("play", ["id": entry.id], as: EmptyReply.self)
                         status = ""
-                        await perform { try await refresh() }
-                    } catch { status = error.localizedDescription }
+                        try await refresh()
+                    }
                 }
             }
             Button(tr("Скасувати"), role: .cancel) {}
         } message: { Text($0.name) }
-        .overlay(alignment: .bottom) {
-            if let activeJob = jobs.first(where: { $0.status == "queued" || $0.status == "running" }),
-               !profileSettings,
-               !showDownloads,
-               !(!showLibraryHome && !showDiscover && !skinSettings && selectedID == activeJob.instance_id) {
-                let targetName = activeJob.instance_id.flatMap { id in profiles.first(where: { $0.id == id })?.name } ?? tr("Модпак")
-                HStack(spacing: 12) {
-                    ProgressView().controlSize(.small)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(tr("Завантаження: {0}", targetName))
-                            .font(.callout.weight(.semibold))
-                            .lineLimit(1)
-                        if let progress = activeJob.progress {
-                            ProgressView(value: min(max(progress, 0), 1))
-                        } else {
-                            ProgressView()
-                        }
-                    }
-                    if let id = activeJob.instance_id, let entry = profiles.first(where: { $0.id == id }) {
-                        Button(tr("Відкрити")) { openProfile(entry) }
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .frame(maxWidth: 460)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(.secondary.opacity(0.25), lineWidth: 1))
-                .padding(.bottom, 16)
+        .confirmationDialog(tr("Очистити логи"), isPresented: $confirmClearLogs) {
+            Button(tr("Очистити логи"), role: .destructive) {
+                guard let profile else { return }
+                mutate("clear_logs", ["id": profile.id], message: tr("Логи очищено."))
+                log = ""
+                archivedLogs = []
+                selectedLog = nil
+                displayedLog = nil
+                crashDiagnosis = nil
+                uploadedLogURL = nil
             }
+            Button(tr("Скасувати"), role: .cancel) {}
         }
         .confirmationDialog(tr("Імпортувати модпак?"), isPresented: Binding(
             get: { pendingPack != nil },
@@ -316,11 +375,11 @@ struct LauncherView: View {
         ), presenting: pendingPack) { url in
             Button(tr("Імпортувати")) {
                 Task {
-                    do {
+                    await perform {
                         _ = try await core.call("import", ["path": url.path], as: EmptyReply.self)
                         status = tr("Модпак додано до черги.")
-                        await perform { try await refresh() }
-                    } catch { status = error.localizedDescription }
+                        try await refresh()
+                    }
                 }
             }
             Button(tr("Скасувати"), role: .cancel) {}
@@ -403,6 +462,7 @@ struct LauncherView: View {
                 VStack {
                     MicrosoftWebView(url: loginURL, complete: completeMicrosoft)
                     Button(tr("Скасувати")) { showMicrosoft = false }
+                        .keyboardShortcut(.cancelAction)
                         .padding(.bottom, 12)
                 }
                 .frame(width: 680, height: 550)
@@ -544,6 +604,67 @@ struct LauncherView: View {
         }
     }
 
+    @ViewBuilder var activeJobBannerView: some View {
+        if let activeJob = jobs.first(where: { $0.status == "queued" || $0.status == "running" }),
+           !profileSettings,
+           !showDownloads,
+           !(!showLibraryHome && !showDiscover && !skinSettings && selectedID == activeJob.instance_id) {
+            let targetName = activeJob.instance_id.flatMap { id in profiles.first(where: { $0.id == id })?.name } ?? tr("Модпак")
+            HStack(spacing: 12) {
+                ProgressView().controlSize(.small)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(tr("Завантаження: {0}", targetName))
+                        .font(.callout.weight(.semibold))
+                        .lineLimit(1)
+                    if let progress = activeJob.progress {
+                        ProgressView(value: min(max(progress, 0), 1))
+                    } else {
+                        ProgressView()
+                    }
+                }
+                if let id = activeJob.instance_id, let entry = profiles.first(where: { $0.id == id }) {
+                    Button(tr("Відкрити")) { openProfile(entry) }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: 460)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(.secondary.opacity(0.25), lineWidth: 1))
+            .padding(.bottom, appToast.isEmpty ? 16 : 0)
+        }
+    }
+
+    @ViewBuilder var coreLockedBannerView: some View {
+        if isCoreLocked {
+            HStack(spacing: 12) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.title3)
+                    .foregroundStyle(.orange)
+                Text(coreLockedMessage)
+                    .font(.callout)
+                    .lineLimit(3)
+                Spacer(minLength: 8)
+                Button(tr("Спробувати знову")) {
+                    isCoreLocked = false
+                    coreLockedMessage = ""
+                    Task { await poll() }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(Color.orange.opacity(0.5))
+            )
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+        }
+    }
+
     @ViewBuilder var updateBannerView: some View {
         if showUpdateBanner, let update = availableUpdate {
             HStack(spacing: 12) {
@@ -574,6 +695,7 @@ struct LauncherView: View {
                 }
                 .buttonStyle(.plain)
                 .help(tr("Пізніше"))
+                .accessibilityLabel(Text(tr("Пізніше")))
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -591,6 +713,7 @@ struct LauncherView: View {
     var detailRouteKey: String {
         if showDiscover { return "discover" }
         if skinSettings { return "skins" }
+        if showDownloads { return "downloads" }
         if profileSettings { return "profileSettings-\(selectedID ?? "")" }
         if showLibraryHome { return "library" }
         return "profile-\(selectedID ?? "")"
@@ -647,12 +770,10 @@ struct LauncherView: View {
                     onCreateShortcut: { createProfileShortcut(profile) },
                     onDelete: { profileToRemove = profile },
                     saved: {
-                        profileSettings = false
                         loadedTab = nil
                         Task {
                             await perform {
                                 try await refresh()
-                                showAppToast(tr("Налаштування профілю збережено."))
                             }
                         }
                     }
@@ -673,7 +794,7 @@ struct LauncherView: View {
     @ViewBuilder var statusDetails: some View {
         if !status.isEmpty {
             HStack(spacing: 8) {
-                Text(status).font(.callout)
+                Text(status).font(.callout).foregroundStyle(.red)
                 if nativePreferences?.always_show_copy_details == true {
                     Button(tr("Копіювати"), systemImage: "document.on.document") {
                         NSPasteboard.general.clearContents()

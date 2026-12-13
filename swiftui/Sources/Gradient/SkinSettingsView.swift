@@ -10,6 +10,8 @@ struct SkinSettingsView: View {
 
     @State private var variant = "classic"
     @State private var confirmReset = false
+    @State private var skinToDelete: SkinEntry?
+    @State private var isSkinDropTargeted = false
     @State private var busy = false
     @State private var status = ""
     @State private var statusIsError = false
@@ -81,7 +83,7 @@ struct SkinSettingsView: View {
         var order: [String] = []
         var map: [String: [SkinEntry]] = [:]
         for item in defaults {
-            let key = (item.section?.isEmpty == false ? item.section! : tr("Усталені скіни"))
+            let key = item.section.flatMap { $0.isEmpty ? nil : $0 } ?? tr("Усталені скіни")
             if map[key] == nil { order.append(key) }
             map[key, default: []].append(item)
         }
@@ -102,6 +104,7 @@ struct SkinSettingsView: View {
             ToolbarItem(placement: .navigation) {
                 Button(tr("Назад"), systemImage: "chevron.left", action: back)
                     .labelStyle(.iconOnly)
+                    .accessibilityLabel(Text(tr("Назад")))
             }
         }
         .task { await loadCurrent() }
@@ -114,10 +117,22 @@ struct SkinSettingsView: View {
         } message: {
             Text(tr("Minecraft повернеться до стандартного скіна."))
         }
+        .alert(tr("Видалити скін?"), isPresented: Binding(
+            get: { skinToDelete != nil },
+            set: { if !$0 { skinToDelete = nil } }
+        ), presenting: skinToDelete) { skin in
+            Button(tr("Видалити"), role: .destructive) {
+                Task { await removeSkin(skin) }
+            }
+            Button(tr("Скасувати"), role: .cancel) {}
+        } message: { skin in
+            Text(skin.name ?? tr("Збережений скін"))
+        }
     }
 
     private var leftStage: some View {
-        VStack(spacing: 12) {
+        ScrollView {
+            VStack(spacing: 12) {
             Text(tr("Вибір скіна"))
                 .font(.title2.bold())
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -179,7 +194,8 @@ struct SkinSettingsView: View {
                 .controlSize(.small)
                 .disabled(busy)
 
-            if busy { ProgressView().controlSize(.small) }
+                if busy { ProgressView().controlSize(.small) }
+            }
         }
         .frame(width: 280)
     }
@@ -200,6 +216,7 @@ struct SkinSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(Text(tr("Закрити")))
                 }
             }
             .padding(.horizontal, 14)
@@ -276,22 +293,22 @@ struct SkinSettingsView: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: 158)
-            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
+            .background((isSkinDropTargeted ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.12)), in: RoundedRectangle(cornerRadius: 12))
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [5]))
-                    .foregroundStyle(.secondary.opacity(0.45))
+                    .strokeBorder(style: StrokeStyle(lineWidth: isSkinDropTargeted ? 2 : 1, dash: [5]))
+                    .foregroundStyle(isSkinDropTargeted ? Color.accentColor : .secondary.opacity(0.45))
             )
         }
         .buttonStyle(.plain)
         .disabled(busy)
-        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+        .onDrop(of: [.fileURL], isTargeted: $isSkinDropTargeted) { providers in
             handleSkinDrop(providers)
         }
     }
 
     private func skinCard(_ skin: SkinEntry) -> some View {
-        let title = skin.name?.isEmpty == false ? skin.name! : String(skin.texture_key.prefix(8))
+        let title = skin.name.flatMap { $0.isEmpty ? nil : $0 } ?? String(skin.texture_key.prefix(8))
         return ZStack(alignment: .topTrailing) {
             Button {
                 Task { await equipSkin(skin) }
@@ -328,11 +345,12 @@ struct SkinSettingsView: View {
 
             if skin.is_equipped {
                 Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(.white, Color.accentColor)
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(Color.accentColor)
                     .padding(6)
             } else if skin.source == "custom" {
                 Button {
-                    Task { await removeSkin(skin) }
+                    skinToDelete = skin
                 } label: {
                     Image(systemName: "trash.circle.fill")
                         .foregroundStyle(.white, Color.red)
@@ -341,6 +359,7 @@ struct SkinSettingsView: View {
                 .padding(6)
                 .disabled(busy)
                 .help(tr("Видалити"))
+                .accessibilityLabel(Text(tr("Видалити")))
             }
         }
     }
@@ -374,7 +393,8 @@ struct SkinSettingsView: View {
 
             if equipped {
                 Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(.white, Color.accentColor)
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(Color.accentColor)
                     .padding(6)
             }
         }
@@ -471,6 +491,7 @@ struct SkinSettingsView: View {
     }
 
     @MainActor private func loadCurrent() async {
+        guard !busy else { return }
         busy = true
         defer { busy = false }
         do { try await refreshCurrent() }
@@ -511,7 +532,7 @@ struct SkinSettingsView: View {
     }
 
     @MainActor private func loadDraft() async {
-        guard let draftURL else { return }
+        guard let draftURL, !busy else { return }
         busy = true
         defer { busy = false }
         do {

@@ -35,7 +35,7 @@ struct ProfileGroupsView: View {
             }
             .frame(minHeight: 180)
             TextField(tr("Нова група"), text: $name)
-            if !status.isEmpty { Text(status) }
+            if !status.isEmpty { Text(status).foregroundStyle(.red) }
             HStack {
                 Spacer()
                 Button(tr("Скасувати")) { dismiss() }.keyboardShortcut(.cancelAction)

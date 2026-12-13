@@ -4,13 +4,14 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use serde_json::json;
 
+use crate::i18n::tr;
 use crate::views::settings::open_settings_window;
 use crate::views::whats_new::open_whats_new_window;
 use crate::views::AppContext;
 
 pub fn open_command_palette(ctx: &AppContext) {
     let dlg = adw::Window::builder()
-        .title("Командна палітра")
+        .title(&tr("Командна палітра"))
         .modal(true)
         .transient_for(&ctx.window)
         .default_width(520)
@@ -20,7 +21,7 @@ pub fn open_command_palette(ctx: &AppContext) {
     let toolbar = adw::ToolbarView::new();
     let header = adw::HeaderBar::new();
     let search = gtk4::SearchEntry::builder()
-        .placeholder_text("Пошук профілів, розділів або IP сервера...")
+        .placeholder_text(&tr("Пошук профілів, розділів або IP сервера..."))
         .hexpand(true)
         .build();
     header.set_title_widget(Some(&search));
@@ -32,7 +33,7 @@ pub fn open_command_palette(ctx: &AppContext) {
     list.set_margin_bottom(12);
     list.set_margin_start(14);
     list.set_margin_end(14);
-    list.set_selection_mode(gtk4::SelectionMode::None);
+    list.set_selection_mode(gtk4::SelectionMode::Single);
 
     let scroll = gtk4::ScrolledWindow::new();
     scroll.set_vexpand(true);
@@ -205,6 +206,9 @@ pub fn open_command_palette(ctx: &AppContext) {
                 });
                 list.append(&row);
             }
+            if let Some(first) = list.row_at_index(0) {
+                list.select_row(Some(&first));
+            }
         }
     };
 
@@ -214,17 +218,46 @@ pub fn open_command_palette(ctx: &AppContext) {
         pop_c(&entry.text());
     });
 
-    // Close on Escape
+    let list_act = list.clone();
+    search.connect_activate(move |_| {
+        if let Some(row) = list_act.selected_row().or_else(|| list_act.row_at_index(0)) {
+            row.activate();
+        }
+    });
+
+    // Keyboard navigation (Escape, Up, Down)
     let key_ctrl = gtk4::EventControllerKey::new();
+    key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
     let dlg_esc = dlg.downgrade();
-    key_ctrl.connect_key_pressed(move |_, key, _, _| {
-        if key == gdk::Key::Escape {
+    let list_nav = list.clone();
+    key_ctrl.connect_key_pressed(move |_, key, _, _| match key {
+        gdk::Key::Escape => {
             if let Some(d) = dlg_esc.upgrade() {
                 d.close();
             }
-            return glib::Propagation::Stop;
+            glib::Propagation::Stop
         }
-        glib::Propagation::Proceed
+        gdk::Key::Down | gdk::Key::KP_Down => {
+            let next_idx = list_nav
+                .selected_row()
+                .map(|r| r.index() + 1)
+                .unwrap_or(0);
+            if let Some(row) = list_nav.row_at_index(next_idx) {
+                list_nav.select_row(Some(&row));
+            }
+            glib::Propagation::Stop
+        }
+        gdk::Key::Up | gdk::Key::KP_Up => {
+            let prev_idx = list_nav
+                .selected_row()
+                .map(|r| (r.index() - 1).max(0))
+                .unwrap_or(0);
+            if let Some(row) = list_nav.row_at_index(prev_idx) {
+                list_nav.select_row(Some(&row));
+            }
+            glib::Propagation::Stop
+        }
+        _ => glib::Propagation::Proceed,
     });
     dlg.add_controller(key_ctrl);
 

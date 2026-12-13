@@ -257,7 +257,7 @@ struct DiscoverView: View {
             .animation(reduceMotion ? nil : .default, value: resultsRevision)
             HStack {
                 if busy { ProgressView().controlSize(.small) }
-                if !status.isEmpty { Text(status) }
+                if !status.isEmpty { Text(status).foregroundStyle(.red) }
                 Spacer()
                 pagination
             }
@@ -338,7 +338,7 @@ struct DiscoverView: View {
                         } else {
                             projectReleaseControls(hit)
                         }
-                        if !status.isEmpty { Text(status).font(.callout) }
+                        if !status.isEmpty { Text(status).font(.callout).foregroundStyle(.red) }
                     }
                     .padding(18)
                     .frame(maxWidth: 440, alignment: .leading)
@@ -479,7 +479,7 @@ struct DiscoverView: View {
             VStack(alignment: .leading) {
                 titleWithModrinthLink(hit.name, url: projectDetails?.url, font: .headline, lineLimit: 1)
                 if let author = hit.author { Text(author).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                if !status.isEmpty { Text(status).font(.caption).lineLimit(1) }
+                if !status.isEmpty { Text(status).font(.caption).lineLimit(1).foregroundStyle(.red) }
             }
             Spacer()
             if hit.kind != "modpack" {
@@ -520,9 +520,11 @@ struct DiscoverView: View {
         var body: some View {
             VStack(spacing: 14) {
                 HStack {
-                    Text(tr("{0} із {1}", String(position + 1), String(urls.count)))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                    if urls.indices.contains(position) {
+                        Text(tr("{0} із {1}", String(position + 1), String(urls.count)))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
                     Spacer()
                     Button {
                         dismiss()
@@ -534,18 +536,26 @@ struct DiscoverView: View {
                     .buttonStyle(.plain)
                     .keyboardShortcut(.cancelAction)
                     .help(tr("Закрити"))
+                    .accessibilityLabel(Text(tr("Закрити")))
                 }
 
                 ZStack {
-                    screenshotContent(urls[position])
-                        .id(position)
-                        .transition(.opacity)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    if urls.indices.contains(position) {
+                        screenshotContent(urls[position])
+                            .id(position)
+                            .transition(.opacity)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                    } else {
+                        Text(tr("Не вдалося завантажити скриншот."))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
 
                     HStack {
                         Button {
                             withAnimation(.easeInOut(duration: 0.18)) { position = max(0, position - 1) }
+                            focused = true
                         } label: {
                             Image(systemName: "chevron.left")
                                 .font(.title3.weight(.semibold))
@@ -553,14 +563,16 @@ struct DiscoverView: View {
                                 .background(.regularMaterial, in: Circle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(position == 0)
-                        .opacity(position == 0 ? 0.25 : 0.95)
+                        .disabled(urls.isEmpty || position <= 0)
+                        .opacity(urls.isEmpty || position <= 0 ? 0.25 : 0.95)
                         .help(tr("Попередній скриншот"))
+                        .accessibilityLabel(Text(tr("Попередній скриншот")))
 
                         Spacer()
 
                         Button {
-                            withAnimation(.easeInOut(duration: 0.18)) { position = min(urls.count - 1, position + 1) }
+                            withAnimation(.easeInOut(duration: 0.18)) { position = min(max(0, urls.count - 1), position + 1) }
+                            focused = true
                         } label: {
                             Image(systemName: "chevron.right")
                                 .font(.title3.weight(.semibold))
@@ -568,9 +580,10 @@ struct DiscoverView: View {
                                 .background(.regularMaterial, in: Circle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(position + 1 >= urls.count)
-                        .opacity(position + 1 >= urls.count ? 0.25 : 0.95)
+                        .disabled(urls.isEmpty || position + 1 >= urls.count)
+                        .opacity(urls.isEmpty || position + 1 >= urls.count ? 0.25 : 0.95)
                         .help(tr("Наступний скриншот"))
+                        .accessibilityLabel(Text(tr("Наступний скриншот")))
                     }
                     .padding(.horizontal, 12)
                 }
@@ -583,6 +596,7 @@ struct DiscoverView: View {
                                 ForEach(Array(urls.enumerated()), id: \.offset) { index, url in
                                     Button {
                                         withAnimation(.easeInOut(duration: 0.18)) { position = index }
+                                        focused = true
                                     } label: {
                                         thumbnailView(url)
                                             .frame(width: 88, height: 50)
@@ -625,9 +639,7 @@ struct DiscoverView: View {
         @ViewBuilder
         private func screenshotContent(_ url: URL) -> some View {
             if url.isFileURL {
-                if let img = NSImage(contentsOfFile: url.path) {
-                    Image(nsImage: img).resizable().scaledToFit()
-                } else {
+                CachedFileImage(path: url.path, contentMode: .fit) {
                     Text(tr("Не вдалося завантажити скриншот."))
                 }
             } else {
@@ -646,9 +658,7 @@ struct DiscoverView: View {
         @ViewBuilder
         private func thumbnailView(_ url: URL) -> some View {
             if url.isFileURL {
-                if let img = NSImage(contentsOfFile: url.path) {
-                    Image(nsImage: img).resizable().scaledToFill()
-                } else {
+                CachedFileImage(path: url.path, contentMode: .fill) {
                     Color.secondary.opacity(0.15)
                 }
             } else {
@@ -820,7 +830,7 @@ struct DiscoverView: View {
                     }
                 }
             }
-            if !status.isEmpty { Text(status) }
+            if !status.isEmpty { Text(status).foregroundStyle(.red) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -967,12 +977,8 @@ struct DiscoverView: View {
                 VStack(spacing: 8) {
                     ForEach(sortedProfiles) { targetProfile in
                         HStack(spacing: 12) {
-                            Group {
-                                if let iconPath = targetProfile.icon, let img = NSImage(contentsOfFile: iconPath) {
-                                    Image(nsImage: img).resizable().scaledToFill()
-                                } else {
-                                    Image(systemName: "shippingbox").foregroundStyle(.secondary)
-                                }
+                            CachedFileImage(path: targetProfile.icon, contentMode: .fill) {
+                                Image(systemName: "shippingbox").foregroundStyle(.secondary)
                             }
                             .frame(width: 36, height: 36)
                             .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))

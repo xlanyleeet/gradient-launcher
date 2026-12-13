@@ -52,6 +52,7 @@ public sealed partial class MainWindow : Window
     private string? sizeProfileId;
     private bool busy;
     private readonly SemaphoreSlim coreOperation = new(1);
+    private readonly SemaphoreSlim dialogGate = new(1, 1);
     private bool closed;
     private bool closeWhenIdle;
     private bool forceClose;
@@ -66,9 +67,21 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        BehaviorSection.Expanding += async (_, _) => await LoadBehaviorSettings();
-        AdvancedLaunchSection.Expanding += async (_, _) => await LoadAdvancedLaunchSettings();
-        StorageSection.Expanding += async (_, _) => await LoadStorageSettings();
+        BehaviorSection.Expanding += async (_, _) =>
+        {
+            try { await LoadBehaviorSettings(); }
+            catch (Exception error) { Program.WriteCrashLog("BehaviorSection.Expanding", error); }
+        };
+        AdvancedLaunchSection.Expanding += async (_, _) =>
+        {
+            try { await LoadAdvancedLaunchSettings(); }
+            catch (Exception error) { Program.WriteCrashLog("AdvancedLaunchSection.Expanding", error); }
+        };
+        StorageSection.Expanding += async (_, _) =>
+        {
+            try { await LoadStorageSettings(); }
+            catch (Exception error) { Program.WriteCrashLog("StorageSection.Expanding", error); }
+        };
         Status.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
         {
             LibraryStatus.Text = Status.Text;
@@ -116,6 +129,11 @@ public sealed partial class MainWindow : Window
         Navigation.SelectedItem = LibraryNavigation;
         ready = true;
         AppWindow.Resize(new SizeInt32(1160, 770));
+        if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter)
+        {
+            presenter.PreferredMinimumWidth = 860;
+            presenter.PreferredMinimumHeight = 600;
+        }
         core.EventReceived += OnCoreEvent;
         AppWindow.Closing += (_, args) =>
         {
@@ -139,6 +157,14 @@ public sealed partial class MainWindow : Window
             libraryDebounceCts?.Dispose();
             logDebounceCts?.Cancel();
             logDebounceCts?.Dispose();
+            logSearchDebounceCts?.Cancel();
+            logSearchDebounceCts?.Dispose();
+            appToastCts?.Cancel();
+            appToastCts?.Dispose();
+            skinToastCts?.Cancel();
+            skinToastCts?.Dispose();
+            profileSettingsSaveTimer?.Stop();
+            ProfileIconCache.Clear();
             if (!busy) core.Dispose();
         };
     }
@@ -147,7 +173,7 @@ public sealed partial class MainWindow : Window
     {
         Layout.Loaded -= Start;
         UpdateTitleBar();
-        CleanupStaleOAuthDirs();
+        _ = Task.Run(CleanupStaleOAuthDirs);
         _ = CheckUpdateOnStartupAsync();
         await Run(async () =>
         {
@@ -186,10 +212,10 @@ public sealed partial class MainWindow : Window
 
     private static string FormatBytes(ulong bytes) => bytes switch
     {
-        < 1024 => $"{bytes} Б",
-        < 1024 * 1024 => $"{bytes / 1024.0:0.#} КБ",
-        < 1024UL * 1024 * 1024 => $"{bytes / (1024.0 * 1024.0):0.#} МБ",
-        _ => $"{bytes / (1024.0 * 1024.0 * 1024.0):0.##} ГБ",
+        < 1024 => $"{bytes} {Tr("Б")}",
+        < 1024 * 1024 => $"{bytes / 1024.0:0.#} {Tr("КБ")}",
+        < 1024UL * 1024 * 1024 => $"{bytes / (1024.0 * 1024.0):0.#} {Tr("МБ")}",
+        _ => $"{bytes / (1024.0 * 1024.0 * 1024.0):0.##} {Tr("ГБ")}",
     };
 
     private async Task RefreshNetworkStatusBackgroundAsync()
@@ -208,6 +234,11 @@ public sealed partial class MainWindow : Window
     {
         if (closed) return;
         try { await RefreshAccountAvatar(); }
+        catch (CoreLockedException locked)
+        {
+            if (!closed)
+                ShowCoreLockedBanner(locked.Message);
+        }
         catch (Exception error)
         {
             if (!closed && string.IsNullOrEmpty(Status.Text))
@@ -219,6 +250,11 @@ public sealed partial class MainWindow : Window
     {
         if (closed) return;
         try { await LoadQuickPlay(); }
+        catch (CoreLockedException locked)
+        {
+            if (!closed)
+                ShowCoreLockedBanner(locked.Message);
+        }
         catch (Exception error)
         {
             if (!closed && string.IsNullOrEmpty(Status.Text))
@@ -237,6 +273,7 @@ public sealed partial class MainWindow : Window
             DownloadsPage.Visibility == Visibility.Visible ||
             (LibraryPage.Visibility == Visibility.Visible && SelectedProfile?.id == active.instance_id))
         {
+            GlobalDownloadProgressRing.IsActive = false;
             GlobalDownloadBar.Visibility = Visibility.Collapsed;
             return;
         }
@@ -247,7 +284,7 @@ public sealed partial class MainWindow : Window
             : Tr("Модпак");
         GlobalDownloadTitle.Text = Tr("Завантаження: {0}", targetName);
         var phase = InstallLabel(active.phase);
-        if (active.progress is double p)
+        if (active.progress is double p && double.IsFinite(p))
         {
             var pct = Math.Clamp(p * 100.0, 0.0, 100.0);
             GlobalDownloadProgress.IsIndeterminate = false;
@@ -262,18 +299,27 @@ public sealed partial class MainWindow : Window
         GlobalDownloadOpenButton.Visibility = string.IsNullOrEmpty(globalDownloadProfileId)
             ? Visibility.Collapsed
             : Visibility.Visible;
+        GlobalDownloadProgressRing.IsActive = true;
         GlobalDownloadBar.Visibility = Visibility.Visible;
     }
 
-    private void OpenGlobalDownloadProfile(object sender, RoutedEventArgs e)
+    private async void OpenGlobalDownloadProfile(object sender, RoutedEventArgs e)
     {
-        if (globalDownloadProfileId is { } id && library.FirstOrDefault(p => p.id == id) is { } profile)
-            ShowProfile(profile.id);
+        try
+        {
+            if (globalDownloadProfileId is { } id && library.FirstOrDefault(p => p.id == id) is { } profile)
+                await OpenProfileDetails(profile);
+        }
+        catch (Exception ex)
+        {
+            Program.WriteCrashLog("OpenGlobalDownloadProfile", ex);
+            ShowAppToast(ex.Message, InfoBarSeverity.Error);
+        }
     }
 
     private void OnWindowPointerPressed(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
     {
-        if (e.GetCurrentPoint(Layout).Properties.IsXButton1Pressed)
+        if (e.GetCurrentPoint(Layout).Properties.IsXButton1Pressed && LibraryHome.Visibility != Visibility.Visible)
         {
             e.Handled = true;
             BackToLibrary(this, new RoutedEventArgs());
@@ -284,7 +330,11 @@ public sealed partial class MainWindow : Window
     {
         if (closed) return;
         var clone = ev.Clone();
-        DispatcherQueue.TryEnqueue(() => HandleCoreEvent(clone));
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            try { HandleCoreEvent(clone); }
+            catch (Exception error) { Program.WriteCrashLog("HandleCoreEvent", error); }
+        });
     }
 
     private void HandleCoreEvent(JsonElement ev)
@@ -315,7 +365,7 @@ public sealed partial class MainWindow : Window
                         else if (incoming.status == "failed")
                         {
                             var errMsg = incoming.error ?? Tr("Помилка встановлення.");
-                            ShowAppToast(errMsg);
+                            ShowAppToast(errMsg, InfoBarSeverity.Error);
                             if (!AppWindow.IsVisible)
                                 trayIcon?.ShowNotification(targetName, errMsg, isError: true);
                         }
@@ -380,7 +430,7 @@ public sealed partial class MainWindow : Window
         await Run(async () =>
         {
             var dialog = Editor(Tr("Імпортувати модпак?"), Path.GetFileName(path), Tr("Імпортувати"));
-            if (extraPreferences?.warn_on_unknown_modpacks == false || await dialog.ShowAsync() == ContentDialogResult.Primary)
+            if (extraPreferences?.warn_on_unknown_modpacks == false || await ShowDialogAsync(dialog) == ContentDialogResult.Primary)
                 await ApplyProfileChange(new { method = "import", path = Path.GetFullPath(path) },
                     Tr("Модпак додано до черги."));
         }, waitForCore: true);
@@ -410,7 +460,16 @@ public sealed partial class MainWindow : Window
         }
         busy = true;
         try { await action(); }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (CoreLockedException locked)
+        {
+            Status.Text = "";
+            ShowCoreLockedBanner(locked.Message);
+        }
+        catch (Exception error)
+        {
+            Status.Text = error.Message;
+            ShowAppToast(error.Message, InfoBarSeverity.Error);
+        }
         finally
         {
             busy = false;
@@ -419,9 +478,49 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void ShowCoreLockedBanner(string message)
+    {
+        CoreStatusBanner.Message = message;
+        CoreStatusRetryButton.IsEnabled = true;
+        CoreStatusBanner.Visibility = Visibility.Visible;
+        CoreStatusBanner.IsOpen = true;
+    }
+
+    private void HideCoreLockedBanner()
+    {
+        CoreStatusBanner.IsOpen = false;
+        CoreStatusBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private void CoreStatusBannerClosed(InfoBar sender, InfoBarClosedEventArgs args)
+    {
+        CoreStatusBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private async void RetryCoreConnectionClick(object sender, RoutedEventArgs e)
+    {
+        CoreStatusRetryButton.IsEnabled = false;
+        try
+        {
+            await Run(Update, waitForCore: true);
+            if (!CoreStatusBanner.IsOpen)
+            {
+                _ = RefreshAccountAvatarBackgroundAsync();
+                _ = LoadQuickPlayBackgroundAsync();
+                _ = RefreshNetworkStatusBackgroundAsync();
+            }
+        }
+        finally
+        {
+            if (!closed)
+                CoreStatusRetryButton.IsEnabled = true;
+        }
+    }
+
     private async Task Update()
     {
         var next = await core.Call<Profile[]>(new { method = "library" });
+        HideCoreLockedBanner();
         if (!library.SequenceEqual(next))
         {
             ObserveGameWindows(next);
@@ -630,10 +729,7 @@ public sealed partial class MainWindow : Window
                 Margin = new Thickness(0, 8, 0, 0),
                 Child = emptyStack
             };
-            if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var eBg) && eBg is Brush eBgBrush)
-                emptyCard.Background = eBgBrush;
-            if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var eStroke) && eStroke is Brush eStrokeBrush)
-                emptyCard.BorderBrush = eStrokeBrush;
+            ApplyResourceStyle(emptyCard, "DynamicCardBorderStyle");
             Jobs.Children.Add(emptyCard);
             return;
         }
@@ -663,8 +759,7 @@ public sealed partial class MainWindow : Window
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = new FontIcon { Glyph = "\uE896", FontSize = 16, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
             };
-            if (Application.Current.Resources.TryGetValue("SubtleFillColorSecondaryBrush", out var iconBg) && iconBg is Brush iconBgBrush)
-                iconBox.Background = iconBgBrush;
+            ApplyResourceStyle(iconBox, "DynamicSubtleBorderStyle");
             header.Children.Add(iconBox);
 
             var info = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
@@ -688,8 +783,8 @@ public sealed partial class MainWindow : Window
 
             var content = new StackPanel { Spacing = 8 };
             content.Children.Add(header);
-            if (job.progress is double progress)
-                content.Children.Add(new ProgressBar { Maximum = 1, Value = progress });
+            if (job.progress is double progress && double.IsFinite(progress))
+                content.Children.Add(new ProgressBar { Maximum = 1, Value = Math.Clamp(progress, 0.0, 1.0) });
             if (job.error is { } error)
                 content.Children.Add(new TextBlock { Text = error, TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.85 });
 
@@ -700,11 +795,23 @@ public sealed partial class MainWindow : Window
                 Padding = new Thickness(14, 12, 14, 12),
                 Child = content
             };
-            if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var cardBg) && cardBg is Brush bgBrush)
-                card.Background = bgBrush;
-            if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var cardStroke) && cardStroke is Brush strokeBrush)
-                card.BorderBrush = strokeBrush;
+            ApplyResourceStyle(card, "DynamicCardBorderStyle");
             Jobs.Children.Add(card);
+        }
+    }
+
+    private async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog)
+    {
+        await dialogGate.WaitAsync();
+        try
+        {
+            dialog.RequestedTheme = Layout.ActualTheme;
+            dialog.XamlRoot ??= Layout.XamlRoot;
+            return await dialog.ShowAsync();
+        }
+        finally
+        {
+            dialogGate.Release();
         }
     }
 
@@ -713,7 +820,7 @@ public sealed partial class MainWindow : Window
         var report = await core.Call<string>(new { method = "job_diagnostics", id = job.job_id });
         var output = new TextBlock { Text = report, IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap };
         var dialog = Editor(Tr("Діагностика встановлення"), new ScrollViewer { Content = output, MaxHeight = 420 }, Tr("Копіювати"));
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
         var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
         data.SetText(report);
         Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
@@ -788,124 +895,194 @@ public sealed partial class MainWindow : Window
         });
     }
 
-    private async void Import(object sender, RoutedEventArgs e) => await Run(async () =>
+    private async void Import(object sender, RoutedEventArgs e)
     {
-        ShowLibrary();
-        var picker = new FileOpenPicker();
-        picker.FileTypeFilter.Add(".mrpack");
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-        var file = await picker.PickSingleFileAsync();
-        if (file is null) return;
-        if (extraPreferences?.warn_on_unknown_modpacks != false &&
-            await Editor(Tr("Імпортувати модпак?"), file.Name, Tr("Імпортувати")).ShowAsync() != ContentDialogResult.Primary) return;
-        await core.Call<JsonElement>(new { method = "import", path = file.Path });
-        Status.Text = Tr("Модпак додано до черги.");
-        await Update();
-    });
-
-    private async void Login(object sender, RoutedEventArgs e) => await Run(async () =>
-    {
-        var input = new TextBox { PlaceholderText = Tr("Ім’я гравця") };
-        var dialog = new ContentDialog
-        {
-            RequestedTheme = Layout.ActualTheme,
-            XamlRoot = Layout.XamlRoot, Title = Tr("Офлайн-акаунт"), Content = input,
-            PrimaryButtonText = Tr("Зберегти"), CloseButtonText = Tr("Скасувати")
-        };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-        await core.Call<JsonElement>(new { method = "offline_login", name = input.Text });
-        await RefreshAccountAvatar();
-        Status.Text = Tr("Офлайн-акаунт вибрано.");
-    });
-
-    private async void MicrosoftLogin(object sender, RoutedEventArgs e) => await Run(async () =>
-    {
-        var url = await core.Call<string>(new { method = "begin_login" });
-        var tempDataDir = Path.Combine(Path.GetTempPath(), $"GradientOAuth-{Guid.NewGuid():N}");
-        var rootSize = Layout.XamlRoot.Size;
-        var web = new WebView2
-        {
-            Width = Math.Clamp(rootSize.Width - 120, 420, 680),
-            Height = Math.Clamp(rootSize.Height - 220, 420, 560),
-        };
-        var dialog = new ContentDialog
-        {
-            RequestedTheme = Layout.ActualTheme,
-            XamlRoot = Layout.XamlRoot, Title = Tr("Увійти в Microsoft"), Content = web,
-            CloseButtonText = Tr("Скасувати")
-        };
-        dialog.Resources["ContentDialogMaxWidth"] = 760d;
-        dialog.Resources["ContentDialogMaxHeight"] = 720d;
-        string? code = null;
-        string? oauthError = null;
-        web.NavigationStarting += (_, args) =>
-        {
-            if (!Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri))
-            {
-                args.Cancel = true;
-                return;
-            }
-            if (!IsAllowedOAuthUri(uri))
-            {
-                args.Cancel = true;
-                return;
-            }
-            if (uri.Host != "login.live.com" || uri.AbsolutePath != "/oauth20_desktop.srf")
-                return;
-            args.Cancel = true;
-            if (!string.IsNullOrEmpty(uri.Query))
-            {
-                var query = new Windows.Foundation.WwwFormUrlDecoder(uri.Query);
-                code = query.FirstOrDefault(pair => pair.Name == "code")?.Value;
-                if (code is null)
-                {
-                    oauthError = query.FirstOrDefault(pair => pair.Name == "error_description")?.Value
-                        ?? query.FirstOrDefault(pair => pair.Name == "error")?.Value;
-                }
-            }
-            dialog.Hide();
-        };
-        dialog.Opened += async (_, _) =>
-        {
-            try
-            {
-                var env = await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateWithOptionsAsync(
-                    null, tempDataDir, null);
-                await web.EnsureCoreWebView2Async(env);
-                var settings = web.CoreWebView2.Settings;
-                settings.AreDevToolsEnabled = false;
-                settings.AreDefaultContextMenusEnabled = false;
-                settings.AreHostObjectsAllowed = false;
-                settings.IsStatusBarEnabled = false;
-                web.CoreWebView2.NewWindowRequested += (_, newWindowArgs) => newWindowArgs.Handled = true;
-                web.Source = new Uri(url);
-            }
-            catch (Exception error)
-            {
-                oauthError = error.Message;
-                dialog.Hide();
-            }
-        };
         try
         {
-            await dialog.ShowAsync();
+            ShowLibrary();
+            var picker = new FileOpenPicker();
+            picker.FileTypeFilter.Add(".mrpack");
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+            var file = await picker.PickSingleFileAsync();
+            if (file is null) return;
+            if (extraPreferences?.warn_on_unknown_modpacks != false &&
+                await ShowDialogAsync(Editor(Tr("Імпортувати модпак?"), file.Name, Tr("Імпортувати"))) != ContentDialogResult.Primary) return;
+            await Run(async () =>
+            {
+                await core.Call<JsonElement>(new { method = "import", path = file.Path });
+                Status.Text = Tr("Модпак додано до черги.");
+                ShowAppToast(Tr("Модпак додано до черги."));
+                await Update();
+            }, waitForCore: true);
         }
-        finally
+        catch (Exception error)
         {
-            web.Close();
-            _ = DeleteDirectoryWithRetryAsync(tempDataDir);
-            if (code is null) await core.Call<JsonElement>(new { method = "cancel_login" });
+            Program.WriteCrashLog("Import", error);
+            ShowAppToast(error.Message, InfoBarSeverity.Error);
         }
-        if (code is null)
+    }
+
+    private async void Login(object sender, RoutedEventArgs e)
+    {
+        try
         {
-            if (!string.IsNullOrWhiteSpace(oauthError))
-                Status.Text = oauthError;
-            return;
+            var input = new TextBox { PlaceholderText = Tr("Ім’я гравця") };
+            var dialog = new ContentDialog
+            {
+                RequestedTheme = Layout.ActualTheme,
+                XamlRoot = Layout.XamlRoot, Title = Tr("Офлайн-акаунт"), Content = input,
+                PrimaryButtonText = Tr("Зберегти"), CloseButtonText = Tr("Скасувати"),
+                DefaultButton = ContentDialogButton.Primary,
+                IsPrimaryButtonEnabled = false
+            };
+            input.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(input.Text);
+            if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
+            await Run(async () =>
+            {
+                await core.Call<JsonElement>(new { method = "offline_login", name = input.Text });
+                await RefreshAccountAvatar();
+                Status.Text = Tr("Офлайн-акаунт вибрано.");
+                ShowAppToast(Tr("Офлайн-акаунт вибрано."));
+            }, waitForCore: true);
         }
-        await core.Call<JsonElement>(new { method = "finish_login", code });
-        await RefreshAccountAvatar();
-        Status.Text = Tr("Вхід у Microsoft виконано.");
-    });
+        catch (Exception error)
+        {
+            Program.WriteCrashLog("Login", error);
+            ShowAppToast(error.Message, InfoBarSeverity.Error);
+        }
+    }
+
+    private async void MicrosoftLogin(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string? url = null;
+            await Run(async () =>
+            {
+                url = await core.Call<string>(new { method = "begin_login" });
+            }, waitForCore: true);
+            if (string.IsNullOrEmpty(url)) return;
+
+            var oauthRoot = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "GradientNative", "OAuthTemp");
+            Directory.CreateDirectory(oauthRoot);
+            var tempDataDir = Path.Combine(oauthRoot, $"GradientOAuth-{Guid.NewGuid():N}");
+            var rootSize = Layout.XamlRoot.Size;
+            var web = new WebView2
+            {
+                Width = Math.Clamp(rootSize.Width - 120, 420, 680),
+                Height = Math.Clamp(rootSize.Height - 220, 420, 560),
+            };
+            var loadingRing = new ProgressRing
+            {
+                IsActive = true,
+                Width = 36,
+                Height = 36,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var webHost = new Grid();
+            webHost.Children.Add(web);
+            webHost.Children.Add(loadingRing);
+            var dialog = new ContentDialog
+            {
+                RequestedTheme = Layout.ActualTheme,
+                XamlRoot = Layout.XamlRoot, Title = Tr("Увійти в Microsoft"), Content = webHost,
+                CloseButtonText = Tr("Скасувати")
+            };
+            dialog.Resources["ContentDialogMaxWidth"] = 760d;
+            dialog.Resources["ContentDialogMaxHeight"] = 720d;
+            string? code = null;
+            string? oauthError = null;
+            web.NavigationCompleted += (_, _) => loadingRing.IsActive = false;
+            web.NavigationStarting += (_, args) =>
+            {
+                if (!Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri))
+                {
+                    args.Cancel = true;
+                    return;
+                }
+                if (!IsAllowedOAuthUri(uri))
+                {
+                    args.Cancel = true;
+                    return;
+                }
+                if (uri.Host != "login.live.com" || uri.AbsolutePath != "/oauth20_desktop.srf")
+                    return;
+                args.Cancel = true;
+                if (!string.IsNullOrEmpty(uri.Query))
+                {
+                    var query = new Windows.Foundation.WwwFormUrlDecoder(uri.Query);
+                    code = query.FirstOrDefault(pair => pair.Name == "code")?.Value;
+                    if (code is null)
+                    {
+                        oauthError = query.FirstOrDefault(pair => pair.Name == "error_description")?.Value
+                            ?? query.FirstOrDefault(pair => pair.Name == "error")?.Value;
+                    }
+                }
+                dialog.Hide();
+            };
+            dialog.Opened += async (_, _) =>
+            {
+                try
+                {
+                    var env = await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateWithOptionsAsync(
+                        null, tempDataDir, null);
+                    await web.EnsureCoreWebView2Async(env);
+                    var settings = web.CoreWebView2.Settings;
+                    settings.AreDevToolsEnabled = false;
+                    settings.AreDefaultContextMenusEnabled = false;
+                    settings.AreHostObjectsAllowed = false;
+                    settings.IsStatusBarEnabled = false;
+                    web.CoreWebView2.NewWindowRequested += (_, newWindowArgs) => newWindowArgs.Handled = true;
+                    web.Source = new Uri(url);
+                }
+                catch (Exception error)
+                {
+                    loadingRing.IsActive = false;
+                    oauthError = error.Message;
+                    dialog.Hide();
+                }
+            };
+            try
+            {
+                await ShowDialogAsync(dialog);
+            }
+            finally
+            {
+                loadingRing.IsActive = false;
+                try { web.CoreWebView2?.CookieManager.DeleteAllCookies(); } catch { }
+                web.Close();
+                _ = DeleteDirectoryWithRetryAsync(tempDataDir);
+                if (code is null)
+                {
+                    await Run(async () =>
+                    {
+                        await core.Call<JsonElement>(new { method = "cancel_login" });
+                    }, waitForCore: true);
+                }
+            }
+            if (code is null)
+            {
+                if (!string.IsNullOrWhiteSpace(oauthError))
+                    ShowAppToast(oauthError, InfoBarSeverity.Error);
+                return;
+            }
+            await Run(async () =>
+            {
+                await core.Call<JsonElement>(new { method = "finish_login", code });
+                await RefreshAccountAvatar();
+                Status.Text = Tr("Вхід у Microsoft виконано.");
+                ShowAppToast(Tr("Вхід у Microsoft виконано."));
+            }, waitForCore: true);
+        }
+        catch (Exception error)
+        {
+            Program.WriteCrashLog("MicrosoftLogin", error);
+            ShowAppToast(error.Message, InfoBarSeverity.Error);
+        }
+    }
 
     private static bool IsAllowedOAuthUri(Uri uri)
     {
@@ -923,17 +1100,24 @@ public sealed partial class MainWindow : Window
 
     private static void CleanupStaleOAuthDirs()
     {
-        try
+        var oauthRoot = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "GradientNative", "OAuthTemp");
+        foreach (var root in new[] { oauthRoot, Path.GetTempPath() })
         {
-            foreach (var dir in Directory.EnumerateDirectories(Path.GetTempPath(), "GradientOAuth-*"))
+            if (!Directory.Exists(root)) continue;
+            try
             {
-                try { Directory.Delete(dir, true); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                foreach (var dir in Directory.EnumerateDirectories(root, "GradientOAuth-*"))
+                {
+                    try { Directory.Delete(dir, true); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
             }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
     }
 
     private static async Task DeleteDirectoryWithRetryAsync(string path)
@@ -953,7 +1137,8 @@ public sealed partial class MainWindow : Window
     }
 
     private static string FormatLoaderName(string loader) =>
-        loader.Equals("neoforge", StringComparison.OrdinalIgnoreCase) ? "NeoForge"
+        loader.Equals("horizon", StringComparison.OrdinalIgnoreCase) ? "Horizon (Rust)"
+        : loader.Equals("neoforge", StringComparison.OrdinalIgnoreCase) ? "NeoForge"
         : string.IsNullOrEmpty(loader) ? "—"
         : char.ToUpperInvariant(loader[0]) + loader[1..];
 
@@ -1008,26 +1193,34 @@ public sealed partial class MainWindow : Window
 
     private async void OnWindowDrop(object sender, DragEventArgs e)
     {
-        if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
-        var items = await e.DataView.GetStorageItemsAsync();
-        foreach (var item in items.OfType<Windows.Storage.StorageFile>())
+        try
         {
-            var ext = Path.GetExtension(item.Path).ToLowerInvariant();
-            switch (ext)
+            if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
+            var items = await e.DataView.GetStorageItemsAsync();
+            foreach (var item in items.OfType<Windows.Storage.StorageFile>())
             {
-                case ".mrpack":
-                    await ReceiveModpack(item.Path);
-                    break;
-                case ".jar":
-                    await AddDroppedContentAsync(item.Path, "mod");
-                    break;
-                case ".zip":
-                    await AddDroppedZipAsync(item.Path, item.Name);
-                    break;
-                case ".png":
-                    await ApplyDroppedSkinAsync(item.Path, item.Name);
-                    break;
+                var ext = Path.GetExtension(item.Path).ToLowerInvariant();
+                switch (ext)
+                {
+                    case ".mrpack":
+                        await ReceiveModpack(item.Path);
+                        break;
+                    case ".jar":
+                        await AddDroppedContentAsync(item.Path, "mod");
+                        break;
+                    case ".zip":
+                        await AddDroppedZipAsync(item.Path, item.Name);
+                        break;
+                    case ".png":
+                        await ApplyDroppedSkinAsync(item.Path, item.Name);
+                        break;
+                }
             }
+        }
+        catch (Exception ex)
+        {
+            Program.WriteCrashLog("OnWindowDrop", ex);
+            ShowAppToast(ex.Message, InfoBarSeverity.Error);
         }
     }
 
@@ -1064,7 +1257,7 @@ public sealed partial class MainWindow : Window
                 SelectedIndex = 0,
                 HorizontalAlignment = HorizontalAlignment.Stretch
             };
-            if (await Editor(Tr("Додати .zip у профіль"), picker, Tr("Додати")).ShowAsync() != ContentDialogResult.Primary)
+            if (await ShowDialogAsync(Editor(Tr("Додати .zip у профіль"), picker, Tr("Додати"))) != ContentDialogResult.Primary)
                 return;
             if (picker.SelectedItem is KeyValuePair<string, string> selected)
                 await ApplyProfileChange(new { method = "add_content", id = profile.id, path, kind = selected.Key },
@@ -1078,7 +1271,7 @@ public sealed partial class MainWindow : Window
         var panel = new StackPanel { Spacing = 10 };
         panel.Children.Add(new TextBlock { Text = fileName, TextWrapping = TextWrapping.Wrap });
         panel.Children.Add(model);
-        if (await Editor(Tr("Застосувати скін?"), panel, Tr("Застосувати")).ShowAsync() != ContentDialogResult.Primary)
+        if (await ShowDialogAsync(Editor(Tr("Застосувати скін?"), panel, Tr("Застосувати"))) != ContentDialogResult.Primary)
             return;
         var variant = model.SelectedIndex == 1 ? "slim" : "classic";
         await core.Call<JsonElement>(new { method = "upload_skin", path, variant });
@@ -1089,7 +1282,15 @@ public sealed partial class MainWindow : Window
     private async void OpenCommandPalette(Microsoft.UI.Xaml.Input.KeyboardAccelerator sender, Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
-        await ShowCommandPaletteAsync();
+        try
+        {
+            await ShowCommandPaletteAsync();
+        }
+        catch (Exception ex)
+        {
+            Program.WriteCrashLog("OpenCommandPalette", ex);
+            ShowAppToast(ex.Message, InfoBarSeverity.Error);
+        }
     }
 
     private async Task ShowCommandPaletteAsync()
@@ -1107,15 +1308,18 @@ public sealed partial class MainWindow : Window
         catch { }
 
         var defaultProfile = SelectedProfile ?? library.FirstOrDefault(p => !p.running && !p.quarantined) ?? library.FirstOrDefault();
-        var searchBox = new TextBox { PlaceholderText = Tr("Пошук профілів, світів, серверів або введіть IP…") };
+        var searchBox = new TextBox { PlaceholderText = Tr("Пошук профілів, відкриття каталогу або IP сервера…") };
         var results = new ListView { MaxHeight = 280, SelectionMode = ListViewSelectionMode.Single };
         var dialog = new ContentDialog
         {
             Title = Tr("Командна палітра"),
+            PrimaryButtonText = Tr("Виконати"),
             CloseButtonText = Tr("Закрити"),
-            XamlRoot = Content.XamlRoot,
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Layout.XamlRoot,
         };
         var actions = new List<Func<Task>>();
+        Func<Task>? pendingAction = null;
         void Rebuild(string query)
         {
             var q = query.Trim();
@@ -1139,32 +1343,71 @@ public sealed partial class MainWindow : Window
                 actions.Add(() => OpenProfileDetails(target));
             }
             items.Add(Tr("Відкрити Каталог"));
-            actions.Add(() => { ShowDiscoverPage(); return Task.CompletedTask; });
+            actions.Add(() => OpenDiscover());
             results.ItemsSource = items;
             if (items.Count > 0) results.SelectedIndex = 0;
         }
         searchBox.TextChanged += (_, _) => Rebuild(searchBox.Text);
-        results.DoubleTapped += async (_, _) =>
+        results.DoubleTapped += (_, _) =>
         {
             var idx = results.SelectedIndex;
             if (idx >= 0 && idx < actions.Count)
             {
+                pendingAction = actions[idx];
                 dialog.Hide();
-                await actions[idx]();
             }
         };
-        dialog.PrimaryButtonText = Tr("Виконати");
+        dialog.Opened += (_, _) => searchBox.Focus(FocusState.Programmatic);
         Rebuild("");
         var panel = new StackPanel { Spacing = 10, MinWidth = 460 };
         panel.Children.Add(searchBox);
         panel.Children.Add(results);
         dialog.Content = panel;
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        if (await ShowDialogAsync(dialog) == ContentDialogResult.Primary)
         {
             var idx = results.SelectedIndex;
             if (idx >= 0 && idx < actions.Count)
-                await actions[idx]();
+                pendingAction = actions[idx];
         }
+        if (pendingAction is not null)
+            await pendingAction();
+    }
+
+    private void FocusSearchShortcut(
+        Microsoft.UI.Xaml.Input.KeyboardAccelerator sender,
+        Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        if (DiscoverPage.Visibility == Visibility.Visible)
+            DiscoverQuery.Focus(FocusState.Keyboard);
+        else if (LibraryPage.Visibility == Visibility.Visible)
+        {
+            if (Equals(Details.SelectedItem, LogTab))
+                LogSearchBox.Focus(FocusState.Keyboard);
+            else if (Equals(Details.SelectedItem, FilesTab))
+                FileSearch.Focus(FocusState.Keyboard);
+            else
+                ContentSearch.Focus(FocusState.Keyboard);
+        }
+        else
+            Search.Focus(FocusState.Keyboard);
+    }
+
+    private void RefreshShortcut(
+        Microsoft.UI.Xaml.Input.KeyboardAccelerator sender,
+        Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        Refresh(this, new RoutedEventArgs());
+    }
+
+    private void BackShortcut(
+        Microsoft.UI.Xaml.Input.KeyboardAccelerator sender,
+        Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (LibraryHome.Visibility == Visibility.Visible) return;
+        args.Handled = true;
+        BackToLibrary(this, new RoutedEventArgs());
     }
 
     private static bool LooksLikeServerAddress(string value)

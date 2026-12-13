@@ -15,6 +15,7 @@ namespace Gradient;
 public sealed partial class MainWindow
 {
     private bool skinWebViewReady;
+    private readonly SemaphoreSlim skinWebViewGate = new(1, 1);
     private bool skinsPageLoaded;
     private bool skinsLoading;
     private string? skinDraftPath;
@@ -89,19 +90,45 @@ public sealed partial class MainWindow
     private async Task EnsureSkinWebViewAsync()
     {
         if (skinWebViewReady) return;
-        await Skin3DWebView.EnsureCoreWebView2Async();
-        Skin3DWebView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
-        Skin3DWebView.DefaultBackgroundColor = Windows.UI.Color.FromArgb(0, 0, 0, 0);
-        var loaded = new TaskCompletionSource();
-        void OnDone(Microsoft.Web.WebView2.Core.CoreWebView2 s, Microsoft.Web.WebView2.Core.CoreWebView2NavigationCompletedEventArgs e)
+        await skinWebViewGate.WaitAsync();
+        try
         {
-            Skin3DWebView.CoreWebView2.NavigationCompleted -= OnDone;
-            loaded.TrySetResult();
+            if (skinWebViewReady) return;
+            await Skin3DWebView.EnsureCoreWebView2Async();
+            var settings = Skin3DWebView.CoreWebView2.Settings;
+            settings.AreDefaultContextMenusEnabled = false;
+            settings.AreDevToolsEnabled = false;
+            settings.AreHostObjectsAllowed = false;
+            settings.IsStatusBarEnabled = false;
+            settings.IsWebMessageEnabled = false;
+            Skin3DWebView.CoreWebView2.NewWindowRequested += (_, e) => e.Handled = true;
+            Skin3DWebView.CoreWebView2.NavigationStarting += (_, e) =>
+            {
+                if (!string.Equals(e.Uri, "about:blank", StringComparison.OrdinalIgnoreCase)
+                    && !e.Uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                    e.Cancel = true;
+            };
+            Skin3DWebView.DefaultBackgroundColor = Windows.UI.Color.FromArgb(0, 0, 0, 0);
+            var loaded = new TaskCompletionSource();
+            void OnDone(Microsoft.Web.WebView2.Core.CoreWebView2 s, Microsoft.Web.WebView2.Core.CoreWebView2NavigationCompletedEventArgs e)
+            {
+                Skin3DWebView.CoreWebView2.NavigationCompleted -= OnDone;
+                loaded.TrySetResult();
+            }
+            Skin3DWebView.CoreWebView2.NavigationCompleted += OnDone;
+            Skin3DWebView.NavigateToString(SkinViewerHtml);
+            await loaded.Task;
+            skinWebViewReady = true;
         }
-        Skin3DWebView.CoreWebView2.NavigationCompleted += OnDone;
-        Skin3DWebView.NavigateToString(SkinViewerHtml);
-        await loaded.Task;
-        skinWebViewReady = true;
+        catch (Exception ex)
+        {
+            Program.WriteCrashLog("EnsureSkinWebViewAsync", ex);
+            ShowSkinToast(Tr("Не вдалося ініціалізувати 3D-перегляд скіна: {0}", ex.Message), InfoBarSeverity.Error, autoDismiss: false);
+        }
+        finally
+        {
+            skinWebViewGate.Release();
+        }
     }
 
     private async Task UpdateSkin3DAsync()
@@ -119,7 +146,7 @@ public sealed partial class MainWindow
     {
         if (skinsLoading) return;
         skinsLoading = true;
-        ShowSkinToast("");
+        ShowSkinToast(Tr("Завантаження…"), InfoBarSeverity.Informational, autoDismiss: false);
         SkinChooseButton.IsEnabled = SkinResetButton.IsEnabled = SkinModelPicker.IsEnabled = false;
         try
         {
@@ -140,6 +167,7 @@ public sealed partial class MainWindow
             var lib = await libraryTask;
             RenderSkinSections(lib);
             skinsPageLoaded = true;
+            ShowSkinToast("");
         }
         catch (Exception error)
         {
@@ -237,11 +265,19 @@ public sealed partial class MainWindow
         };
         button.Drop += async (_, args) =>
         {
-            if (!args.DataView.Contains(StandardDataFormats.StorageItems)) return;
-            var items = await args.DataView.GetStorageItemsAsync();
-            var png = items.OfType<StorageFile>()
-                .FirstOrDefault(f => Path.GetExtension(f.Path).Equals(".png", StringComparison.OrdinalIgnoreCase));
-            if (png is not null) await LoadDraftSkinAsync(png.Path);
+            try
+            {
+                if (!args.DataView.Contains(StandardDataFormats.StorageItems)) return;
+                var items = await args.DataView.GetStorageItemsAsync();
+                var png = items.OfType<StorageFile>()
+                    .FirstOrDefault(f => Path.GetExtension(f.Path).Equals(".png", StringComparison.OrdinalIgnoreCase));
+                if (png is not null) await LoadDraftSkinAsync(png.Path);
+            }
+            catch (Exception ex)
+            {
+                Program.WriteCrashLog("SkinDropButton.Drop", ex);
+                ShowSkinToast(ex.Message, InfoBarSeverity.Error);
+            }
         };
 
         return new Border
@@ -309,6 +345,8 @@ public sealed partial class MainWindow
                 VerticalAlignment = VerticalAlignment.Top,
                 Margin = new Thickness(0, 4, 4, 0)
             };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(del, Tr("Видалити"));
+            ToolTipService.SetToolTip(del, Tr("Видалити"));
             del.Click += async (_, _) => await RemoveSkinAsync(skin);
             root.Children.Add(del);
         }
@@ -320,8 +358,8 @@ public sealed partial class MainWindow
             BorderThickness = new Thickness(skin.is_equipped ? 2 : 0),
             Child = root
         };
-        if (skin.is_equipped && Application.Current.Resources.TryGetValue("AccentFillColorDefaultBrush", out var accent) && accent is Brush brush)
-            border.BorderBrush = brush;
+        if (skin.is_equipped)
+            ApplyResourceStyle(border, "DynamicAccentBorderStyle");
         return border;
     }
 
@@ -374,7 +412,7 @@ public sealed partial class MainWindow
         return WrapCapeCard(btn, cape.is_equipped);
     }
 
-    private static Border WrapCapeCard(Button btn, bool equipped)
+    private Border WrapCapeCard(Button btn, bool equipped)
     {
         var root = new Grid();
         root.Children.Add(btn);
@@ -396,17 +434,25 @@ public sealed partial class MainWindow
             BorderThickness = new Thickness(equipped ? 2 : 0),
             Child = root
         };
-        if (equipped && Application.Current.Resources.TryGetValue("AccentFillColorDefaultBrush", out var accent) && accent is Brush brush)
-            border.BorderBrush = brush;
+        if (equipped)
+            ApplyResourceStyle(border, "DynamicAccentBorderStyle");
         return border;
     }
 
     private async void ChooseSkinClick(object sender, RoutedEventArgs e)
     {
-        var picker = new FileOpenPicker { FileTypeFilter = { ".png" } };
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
-        var file = await picker.PickSingleFileAsync();
-        if (file is not null) await LoadDraftSkinAsync(file.Path);
+        try
+        {
+            var picker = new FileOpenPicker { FileTypeFilter = { ".png" } };
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+            var file = await picker.PickSingleFileAsync();
+            if (file is not null) await LoadDraftSkinAsync(file.Path);
+        }
+        catch (Exception ex)
+        {
+            Program.WriteCrashLog("ChooseSkinClick", ex);
+            ShowSkinToast(ex.Message, InfoBarSeverity.Error);
+        }
     }
 
     private async Task LoadDraftSkinAsync(string path)
@@ -431,11 +477,19 @@ public sealed partial class MainWindow
 
     private async void SkinModelChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!ready || SkinsPage.Visibility != Visibility.Visible) return;
-        if (skinDraftPath is not null)
-            await LoadDraftSkinAsync(skinDraftPath);
-        else
-            await UpdateSkin3DAsync();
+        try
+        {
+            if (!ready || SkinsPage.Visibility != Visibility.Visible) return;
+            if (skinDraftPath is not null)
+                await LoadDraftSkinAsync(skinDraftPath);
+            else
+                await UpdateSkin3DAsync();
+        }
+        catch (Exception ex)
+        {
+            Program.WriteCrashLog("SkinModelChanged", ex);
+            ShowSkinToast(ex.Message, InfoBarSeverity.Error);
+        }
     }
 
     private async void ApplyDraftSkinClick(object sender, RoutedEventArgs e)
@@ -455,17 +509,26 @@ public sealed partial class MainWindow
 
     private async void ResetSkinClick(object sender, RoutedEventArgs e)
     {
-        var dialog = Editor(Tr("Скинути скін і плащ?"), Tr("Minecraft повернеться до стандартного скіна."), Tr("Скинути"));
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-        await Run(async () =>
+        try
         {
-            await core.Call<JsonElement>(new { method = "reset_skin" });
-            skinDraftPath = null;
-            SkinApplyButton.Visibility = Visibility.Collapsed;
-            await RefreshSkinsPageAsync();
-            await RefreshAccountAvatar();
-            ShowSkinToast(Tr("Скін Minecraft скинуто."));
-        }, waitForCore: true);
+            var dialog = Editor(Tr("Скинути скін і плащ?"), Tr("Minecraft повернеться до стандартного скіна."), Tr("Скинути"));
+            dialog.DefaultButton = ContentDialogButton.Close;
+            if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
+            await Run(async () =>
+            {
+                await core.Call<JsonElement>(new { method = "reset_skin" });
+                skinDraftPath = null;
+                SkinApplyButton.Visibility = Visibility.Collapsed;
+                await RefreshSkinsPageAsync();
+                await RefreshAccountAvatar();
+                ShowSkinToast(Tr("Скін Minecraft скинуто."));
+            }, waitForCore: true);
+        }
+        catch (Exception ex)
+        {
+            Program.WriteCrashLog("ResetSkinClick", ex);
+            ShowSkinToast(ex.Message, InfoBarSeverity.Error);
+        }
     }
 
     private async Task EquipSkinAsync(SkinEntry skin) => await Run(async () =>
@@ -478,12 +541,19 @@ public sealed partial class MainWindow
         ShowSkinToast(Tr("Скін Minecraft застосовано."));
     }, waitForCore: true);
 
-    private async Task RemoveSkinAsync(SkinEntry skin) => await Run(async () =>
+    private async Task RemoveSkinAsync(SkinEntry skin)
     {
-        await core.Call<JsonElement>(new { method = "remove_skin", texture_key = skin.texture_key });
-        await RefreshSkinsPageAsync();
-        ShowSkinToast(Tr("Скін видалено."));
-    }, waitForCore: true);
+        var title = string.IsNullOrWhiteSpace(skin.name) ? Tr("Видалити скін?") : Tr("Видалити скін «{0}»?", skin.name);
+        var confirm = Editor(title, Tr("Цей скін буде видалено з вашої бібліотеки."), Tr("Видалити"));
+        confirm.DefaultButton = ContentDialogButton.Close;
+        if (await ShowDialogAsync(confirm) != ContentDialogResult.Primary) return;
+        await Run(async () =>
+        {
+            await core.Call<JsonElement>(new { method = "remove_skin", texture_key = skin.texture_key });
+            await RefreshSkinsPageAsync();
+            ShowSkinToast(Tr("Скін видалено."));
+        }, waitForCore: true);
+    }
 
     private async Task EquipCapeAsync(string? capeId) => await Run(async () =>
     {
@@ -636,9 +706,31 @@ function loadTex(url, cb) {
 }
 
 window.setSkin = (skinUrl, slim, capeUrl) => {
-  loadTex(skinUrl, (t, modern) => { skinTex = t; skinMeshes = buildSkinMeshes(slim, modern); draw(); requestAnimationFrame(draw); });
-  if (capeUrl) loadTex(capeUrl, (t) => { capeTex = t; draw(); requestAnimationFrame(draw); });
-  else { capeTex = null; draw(); requestAnimationFrame(draw); }
+  loadTex(skinUrl, (t, modern) => {
+    if (skinTex) gl.deleteTexture(skinTex);
+    skinTex = t;
+    for (const m of skinMeshes) {
+      gl.deleteBuffer(m.pos);
+      gl.deleteBuffer(m.uv);
+      gl.deleteBuffer(m.norm);
+      gl.deleteBuffer(m.idx);
+    }
+    skinMeshes = buildSkinMeshes(slim, modern);
+    draw();
+    requestAnimationFrame(draw);
+  });
+  if (capeUrl) loadTex(capeUrl, (t) => {
+    if (capeTex) gl.deleteTexture(capeTex);
+    capeTex = t;
+    draw();
+    requestAnimationFrame(draw);
+  });
+  else {
+    if (capeTex) gl.deleteTexture(capeTex);
+    capeTex = null;
+    draw();
+    requestAnimationFrame(draw);
+  }
 };
 
 function drawMesh(m, tex) {

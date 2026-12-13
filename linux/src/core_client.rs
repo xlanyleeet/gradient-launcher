@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -25,13 +25,14 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
 }
 
 struct CoreProcess {
-    _child: Child,
-    stdin: Mutex<ChildStdin>,
+    child: Mutex<Option<Child>>,
+    stdin: Mutex<Option<ChildStdin>>,
 }
 
 struct CoreClientInner {
     start_lock: Mutex<()>,
     process: Mutex<Option<Arc<CoreProcess>>>,
+    last_start_error: Mutex<Option<(Instant, String)>>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>,
     stderr_lines: Arc<Mutex<VecDeque<String>>>,
     next_id: AtomicU64,
@@ -45,11 +46,12 @@ pub struct CoreClient {
 
 impl CoreClient {
     pub fn new() -> (Self, async_channel::Receiver<CoreEvent>) {
-        let (event_tx, event_rx) = async_channel::unbounded();
+        let (event_tx, event_rx) = async_channel::bounded(512);
         let client = Self {
             inner: Arc::new(CoreClientInner {
                 start_lock: Mutex::new(()),
                 process: Mutex::new(None),
+                last_start_error: Mutex::new(None),
                 pending: Arc::new(Mutex::new(HashMap::new())),
                 stderr_lines: Arc::new(Mutex::new(VecDeque::with_capacity(50))),
                 next_id: AtomicU64::new(1),
@@ -86,15 +88,19 @@ impl CoreClient {
                 inner.pending.lock().await.insert(id, tx);
 
                 let write_res = {
-                    let mut stdin = proc_handle.stdin.lock().await;
-                    stdin
-                        .write_all(format!("{line}\n").as_bytes())
-                        .await
-                        .and_then(|_| Ok(()))
+                    let mut stdin_guard = proc_handle.stdin.lock().await;
+                    if let Some(stdin) = stdin_guard.as_mut() {
+                        stdin
+                            .write_all(format!("{line}\n").as_bytes())
+                            .await
+                            .map_err(|e| e.to_string())
+                    } else {
+                        Err("stdin ядра закрито".to_owned())
+                    }
                 };
                 if let Err(err) = write_res {
                     inner.pending.lock().await.remove(&id);
-                    *inner.process.lock().await = None;
+                    reap_process(&inner).await;
                     return Err(format!("Не вдалося надіслати команду ядру: {err}"));
                 }
 
@@ -114,11 +120,40 @@ impl CoreClient {
             .map_err(|e| format!("Внутрішня помилка виконання запиту: {e}"))?
     }
 
-    pub fn shutdown(&self) {
+    pub async fn retry_start(&self) -> Result<(), String> {
+        *self.inner.last_start_error.lock().await = None;
         let inner = self.inner.clone();
+        runtime()
+            .spawn(async move { ensure_started(&inner).await.map(|_| ()) })
+            .await
+            .map_err(|e| format!("Внутрішня помилка запуску ядра: {e}"))?
+    }
+
+    pub async fn shutdown_async(&self) {
+        reap_process(&self.inner).await;
+    }
+
+    pub fn shutdown(&self) {
+        let this = self.clone();
         let _ = runtime().block_on(async move {
-            *inner.process.lock().await = None;
+            this.shutdown_async().await;
         });
+    }
+}
+
+async fn reap_process(inner: &Arc<CoreClientInner>) {
+    let proc_opt = inner.process.lock().await.take();
+    if let Some(proc_handle) = proc_opt {
+        let _ = proc_handle.stdin.lock().await.take();
+        if let Some(mut child) = proc_handle.child.lock().await.take() {
+            match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+                Ok(_) => {}
+                Err(_) => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                }
+            }
+        }
     }
 }
 
@@ -131,6 +166,32 @@ async fn ensure_started(inner: &Arc<CoreClientInner>) -> Result<Arc<CoreProcess>
     if let Some(existing) = inner.process.lock().await.clone() {
         return Ok(existing);
     }
+
+    // Coalesce concurrent startup failures within a short window so queued calls
+    // don't repeatedly spawn gradient-core.
+    if let Some((when, err)) = inner.last_start_error.lock().await.as_ref() {
+        if when.elapsed() < Duration::from_secs(2) {
+            return Err(err.clone());
+        }
+    }
+
+    let res = start_core_process(inner).await;
+    match &res {
+        Ok(_) => {
+            *inner.last_start_error.lock().await = None;
+        }
+        Err(err) => {
+            *inner.last_start_error.lock().await = Some((Instant::now(), err.clone()));
+            if is_core_locked_error(err) {
+                let _ = inner.event_tx.try_send(CoreEvent::CoreLocked(err.clone()));
+            }
+        }
+    }
+    res
+}
+
+async fn start_core_process(inner: &Arc<CoreClientInner>) -> Result<Arc<CoreProcess>, String> {
+    inner.stderr_lines.lock().await.clear();
 
     let core_path = resolve_core_binary()?;
     let mut child = Command::new(&core_path)
@@ -146,14 +207,22 @@ async fn ensure_started(inner: &Arc<CoreClientInner>) -> Result<Arc<CoreProcess>
             )
         })?;
 
-    let stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| "Не вдалося відкрити stdin ядра.".to_owned())?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "Не вдалося відкрити stdout ядра.".to_owned())?;
+    let stdin = match child.stdin.take() {
+        Some(s) => s,
+        None => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err("Не вдалося відкрити stdin ядра.".to_owned());
+        }
+    };
+    let stdout = match child.stdout.take() {
+        Some(s) => s,
+        None => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err("Не вдалося відкрити stdout ядра.".to_owned());
+        }
+    };
     let stderr = child.stderr.take();
 
     if let Some(stderr) = stderr {
@@ -171,26 +240,48 @@ async fn ensure_started(inner: &Arc<CoreClientInner>) -> Result<Arc<CoreProcess>
     }
 
     let mut stdout_lines = BufReader::new(stdout).lines();
-    let handshake = tokio::time::timeout(Duration::from_secs(20), stdout_lines.next_line())
-        .await
-        .map_err(|_| "Ядро не відповіло вчасно під час запуску.".to_owned())?
-        .map_err(|e| format!("Помилка читання stdout ядра: {e}"))?;
-
-    let Some(first_line) = handshake else {
-        let diag = format_stderr(&inner.stderr_lines).await;
-        return Err(format!("Процес gradient-core завершився до ініціалізації.{diag}"));
+    let handshake = match tokio::time::timeout(Duration::from_secs(20), stdout_lines.next_line()).await {
+        Ok(Ok(line)) => line,
+        Ok(Err(e)) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(format!("Помилка читання stdout ядра: {e}"));
+        }
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err("Ядро не відповіло вчасно під час запуску.".to_owned());
+        }
     };
 
-    let hello: Value = serde_json::from_str(&first_line)
-        .map_err(|e| format!("Некоректне вітання протоколу ядра: {e}"))?;
+    let Some(first_line) = handshake else {
+        let _ = child.wait().await;
+        let diag = format_stderr(&inner.stderr_lines).await;
+        return Err(if diag.is_empty() {
+            "Процес gradient-core завершився до ініціалізації.".to_owned()
+        } else {
+            format!("Процес gradient-core завершився до ініціалізації.{diag}")
+        });
+    };
+
+    let hello: Value = match serde_json::from_str(&first_line) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(format!("Некоректне вітання протоколу ядра: {e}"));
+        }
+    };
     let protocol = hello.get("protocol").and_then(Value::as_u64).unwrap_or(0);
     if !matches!(protocol, 1 | 2) {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
         return Err(format!("Непідтримувана версія протоколу ядра: {protocol}"));
     }
 
     let proc_handle = Arc::new(CoreProcess {
-        _child: child,
-        stdin: Mutex::new(stdin),
+        child: Mutex::new(Some(child)),
+        stdin: Mutex::new(Some(stdin)),
     });
     *inner.process.lock().await = Some(proc_handle.clone());
 
@@ -215,15 +306,18 @@ async fn ensure_started(inner: &Arc<CoreClientInner>) -> Result<Arc<CoreProcess>
         }
 
         if let Some(inner) = inner_weak.upgrade() {
-            *inner.process.lock().await = None;
+            reap_process(&inner).await;
             let diag = format_stderr(&inner.stderr_lines).await;
+            let msg = format!("Ядро завершило роботу.{diag}");
             let mut pending = inner.pending.lock().await;
             for (_, tx) in pending.drain() {
-                let _ = tx.send(Err(format!("Ядро завершило роботу.{diag}")));
+                let _ = tx.send(Err(msg.clone()));
             }
-            let _ = inner
-                .event_tx
-                .try_send(CoreEvent::CoreExited(format!("Ядро завершило роботу.{diag}")));
+            if is_core_locked_error(&msg) {
+                let _ = inner.event_tx.try_send(CoreEvent::CoreLocked(msg));
+            } else {
+                let _ = inner.event_tx.try_send(CoreEvent::CoreExited(msg));
+            }
         }
     });
 
@@ -235,8 +329,39 @@ async fn format_stderr(lines: &Arc<Mutex<VecDeque<String>>>) -> String {
     if guard.is_empty() {
         return String::new();
     }
-    let tail: Vec<_> = guard.iter().rev().take(5).rev().cloned().collect();
+    let tail: Vec<_> = guard
+        .iter()
+        .rev()
+        .take(5)
+        .rev()
+        .map(|l| clean_core_error(l))
+        .collect();
     format!("\n{}", tail.join("\n"))
+}
+
+pub fn clean_core_error(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("Error:") {
+        let inner = rest.trim();
+        if inner.len() >= 2 && inner.starts_with('"') && inner.ends_with('"') {
+            return inner[1..inner.len() - 1]
+                .replace("\\\"", "\"")
+                .replace("\\n", "\n");
+        }
+        return inner.to_owned();
+    }
+    trimmed.to_owned()
+}
+
+pub fn is_core_locked_error(msg: &str) -> bool {
+    let lower = msg.to_lowercase();
+    lower.contains("already running")
+        || lower.contains("failed to acquire lock")
+        || lower.contains("lock")
+        || lower.contains("resource temporarily unavailable")
+        || lower.contains("зайнято")
+        || lower.contains("інший екземпляр")
+        || lower.contains("another instance")
 }
 
 fn resolve_core_binary() -> Result<PathBuf, String> {
@@ -260,6 +385,7 @@ fn resolve_core_binary() -> Result<PathBuf, String> {
         }
     }
 
+    #[cfg(debug_assertions)]
     for candidate in [
         "../core/target/release/gradient-core",
         "../core/target/debug/gradient-core",
@@ -297,7 +423,7 @@ fn is_long_operation(method: &str) -> bool {
 
 pub fn parse_reply(value: Value) -> Result<Value, String> {
     if let Some(err) = value.get("error").and_then(Value::as_str) {
-        return Err(err.to_owned());
+        return Err(clean_core_error(err));
     }
     Ok(value.get("ok").cloned().unwrap_or(Value::Null))
 }
@@ -339,6 +465,9 @@ pub fn extract_oauth_code(input: &str) -> Result<String, String> {
         return Err("Вставте посилання перенаправлення або код авторизації.".to_owned());
     }
     if let Ok(parsed) = url::Url::parse(trimmed) {
+        if parsed.scheme() != "https" || parsed.host_str() != Some("login.live.com") {
+            return Err("Очікується HTTPS-посилання з домену login.live.com.".to_owned());
+        }
         if let Some((_, err)) = parsed.query_pairs().find(|(k, _)| k == "error") {
             let desc = parsed
                 .query_pairs()
@@ -399,5 +528,7 @@ mod tests {
         assert_eq!(extract_oauth_code(url).unwrap(), "M.C501_BAY.2.U.12345");
         assert_eq!(extract_oauth_code("  RAW_CODE_123  ").unwrap(), "RAW_CODE_123");
         assert!(extract_oauth_code("https://login.live.com/oauth20_desktop.srf?error=access_denied").is_err());
+        assert!(extract_oauth_code("https://evil.example.com/oauth?code=123").is_err());
+        assert!(extract_oauth_code("http://login.live.com/oauth20_desktop.srf?code=123").is_err());
     }
 }

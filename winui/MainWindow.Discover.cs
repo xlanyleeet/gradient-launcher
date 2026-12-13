@@ -15,8 +15,22 @@ public sealed partial class MainWindow
     public sealed record DiscoverHit(string id, string name, string description, string author, string? icon,
         string? address, string? url, ulong? downloads = null, string[]? categories = null)
     {
-        public BitmapImage? IconSource => Uri.TryCreate(icon, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps
-            ? new BitmapImage(uri) { DecodePixelWidth = 128 } : null;
+        private BitmapImage? iconSource;
+        private bool iconSourceInitialized;
+
+        public BitmapImage? IconSource
+        {
+            get
+            {
+                if (!iconSourceInitialized)
+                {
+                    iconSourceInitialized = true;
+                    if (Uri.TryCreate(icon, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps)
+                        iconSource = new BitmapImage(uri) { DecodePixelWidth = 128 };
+                }
+                return iconSource;
+            }
+        }
         public string AuthorLabel => string.IsNullOrWhiteSpace(author) ? "" : Tr("від {0}", author);
         public string DownloadsLabel => downloads is ulong count ? FormatCompactCount(count) : "";
         public Visibility DownloadsVisibility => downloads is not null ? Visibility.Visible : Visibility.Collapsed;
@@ -25,8 +39,8 @@ public sealed partial class MainWindow
 
         private static string FormatCompactCount(ulong count) => count switch
         {
-            >= 1_000_000 => $"{count / 1_000_000.0:0.#}M",
-            >= 1_000 => $"{count / 1_000.0:0.#}K",
+            >= 1_000_000 => $"{count / 1_000_000.0:0.#}{Tr("M")}",
+            >= 1_000 => $"{count / 1_000.0:0.#}{Tr("K")}",
             _ => count.ToString(),
         };
     }
@@ -58,7 +72,7 @@ public sealed partial class MainWindow
 
     private static void FadeIn(UIElement target)
     {
-        if (!new Windows.UI.ViewManagement.UISettings().AnimationsEnabled) return;
+        if (!UiSettings.AnimationsEnabled) return;
         var fade = new Microsoft.UI.Xaml.Media.Animation.FadeInThemeAnimation();
         Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(fade, target);
         var storyboard = new Microsoft.UI.Xaml.Media.Animation.Storyboard();
@@ -342,7 +356,7 @@ public sealed partial class MainWindow
         var input = new TextBox { PlaceholderText = "https://modrinth.com/modpack/…" };
         await DiscoverAction(async () =>
         {
-            if (await Editor(Tr("Відкрити посилання Modrinth"), input, Tr("Відкрити")).ShowAsync() == ContentDialogResult.Primary)
+            if (await ShowDialogAsync(Editor(Tr("Відкрити посилання Modrinth"), input, Tr("Відкрити"))) == ContentDialogResult.Primary)
                 await ResolveAndShowLink(input.Text);
         });
     }
@@ -372,7 +386,7 @@ public sealed partial class MainWindow
         projectHeaderAnimation = null;
         ProjectStickyHeader.IsHitTestVisible = show;
 
-        if (!new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
+        if (!UiSettings.AnimationsEnabled)
         {
             ProjectStickyHeader.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             return;
@@ -630,7 +644,13 @@ public sealed partial class MainWindow
         var gallery = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
         var originals = details.gallery_originals ?? [];
         var galleryItems = (details.gallery_images ?? [])
-            .Select((address, index) => (Thumbnail: address, Original: index < originals.Length ? originals[index] : address))
+            .Select((address, index) => (
+                Thumbnail: address,
+                Original: index < originals.Length
+                    && Uri.TryCreate(originals[index], UriKind.Absolute, out var origUri)
+                    && origUri.Scheme == Uri.UriSchemeHttps
+                    ? originals[index]
+                    : address))
             .Where(item => Uri.TryCreate(item.Thumbnail, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps)
             .ToArray();
         var screenshots = galleryItems.Select(item => item.Original).ToArray();
@@ -642,7 +662,15 @@ public sealed partial class MainWindow
             image.Height = 156;
             var thumbnail = new Button { Content = image, Padding = new Thickness(0) };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(thumbnail, Tr("Відкрити скриншот {0}", position + 1));
-            thumbnail.Click += async (_, _) => await ViewProjectScreenshots(screenshots, position);
+            thumbnail.Click += async (_, _) =>
+            {
+                try { await ViewProjectScreenshots(screenshots, position); }
+                catch (Exception ex)
+                {
+                    Program.WriteCrashLog("ViewProjectScreenshots", ex);
+                    ShowAppToast(ex.Message, InfoBarSeverity.Error);
+                }
+            };
             gallery.Children.Add(thumbnail);
         }
         if (gallery.Children.Count > 0)
@@ -665,9 +693,9 @@ public sealed partial class MainWindow
         var errorText = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
-            Visibility = Visibility.Collapsed,
-            Foreground = new SolidColorBrush(Microsoft.UI.Colors.OrangeRed)
+            Visibility = Visibility.Collapsed
         };
+        ApplyResourceStyle(errorText, "DynamicCriticalTextStyle");
         var rows = new StackPanel { Spacing = 8 };
         foreach (var profile in library.OrderBy(p => p.name, StringComparer.CurrentCultureIgnoreCase))
         {
@@ -683,8 +711,7 @@ public sealed partial class MainWindow
                 CornerRadius = new CornerRadius(8),
                 VerticalAlignment = VerticalAlignment.Center
             };
-            if (Application.Current.Resources.TryGetValue("SubtleFillColorSecondaryBrush", out var iconBg) && iconBg is Brush iconBgBrush)
-                iconBox.Background = iconBgBrush;
+            ApplyResourceStyle(iconBox, "DynamicSubtleBorderStyle");
             iconBox.Child = profile.IconSource is { } img
                 ? new Image { Source = img, Stretch = Stretch.UniformToFill }
                 : new FontIcon { Glyph = "\uE74C", FontSize = 16, Opacity = 0.75 };
@@ -768,10 +795,7 @@ public sealed partial class MainWindow
                 Padding = new Thickness(12, 10, 12, 10),
                 Child = grid
             };
-            if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var cardBg) && cardBg is Brush bgBrush)
-                card.Background = bgBrush;
-            if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var cardStroke) && cardStroke is Brush strokeBrush)
-                card.BorderBrush = strokeBrush;
+            ApplyResourceStyle(card, "DynamicCardBorderStyle");
             rows.Children.Add(card);
         }
 
@@ -787,19 +811,24 @@ public sealed partial class MainWindow
             Content = container,
             CloseButtonText = Tr("Закрити"),
         };
-        await dialog.ShowAsync();
+        await ShowDialogAsync(dialog);
     }
 
     private async Task ViewProjectScreenshots(string[] screenshots, int position)
     {
-        if (screenshots.Length == 0) return;
-        position = Math.Clamp(position, 0, screenshots.Length - 1);
+        var validScreenshots = screenshots
+            .Select(path => Uri.TryCreate(path, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps ? uri : null)
+            .Where(uri => uri is not null)
+            .Select(uri => uri!)
+            .ToArray();
+        if (validScreenshots.Length == 0) return;
+        position = Math.Clamp(position, 0, validScreenshots.Length - 1);
         var root = Layout.XamlRoot;
         var flipView = new FlipView
         {
-            ItemsSource = screenshots.Select(path => new Image
+            ItemsSource = validScreenshots.Select(uri => new Image
             {
-                Source = new BitmapImage(new Uri(path)),
+                Source = new BitmapImage(uri),
                 Stretch = Stretch.Uniform
             }).ToArray(),
             SelectedIndex = position
@@ -807,13 +836,13 @@ public sealed partial class MainWindow
 
         var count = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.75 };
         var thumbRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var thumbBorders = new List<Border>(screenshots.Length);
-        for (var i = 0; i < screenshots.Length; i++)
+        var thumbBorders = new List<Border>(validScreenshots.Length);
+        for (var i = 0; i < validScreenshots.Length; i++)
         {
             var idx = i;
             var thumbImg = new Image
             {
-                Source = new BitmapImage(new Uri(screenshots[idx])) { DecodePixelWidth = 220 },
+                Source = new BitmapImage(validScreenshots[idx]) { DecodePixelWidth = 220 },
                 Stretch = Stretch.UniformToFill
             };
             var thumbBtn = new Button
@@ -876,13 +905,15 @@ public sealed partial class MainWindow
         {
             var idx = Math.Clamp(flipView.SelectedIndex, 0, screenshots.Length - 1);
             count.Text = Tr("{0} із {1}", idx + 1, screenshots.Length);
-            var accent = Application.Current.Resources.TryGetValue("AccentFillColorDefaultBrush", out var brush) && brush is Brush accentBrush
-                ? accentBrush
-                : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 160, 120, 255));
-            var transparent = new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
             for (var i = 0; i < thumbBorders.Count; i++)
             {
-                thumbBorders[i].BorderBrush = i == idx ? accent : transparent;
+                if (i == idx)
+                    ApplyResourceStyle(thumbBorders[i], "DynamicAccentBorderStyle");
+                else
+                {
+                    thumbBorders[i].Style = null;
+                    thumbBorders[i].BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
+                }
                 thumbBorders[i].Opacity = i == idx ? 1.0 : 0.65;
             }
         }
@@ -892,7 +923,7 @@ public sealed partial class MainWindow
         UpdateSelection();
         FitViewport();
         root.Changed += OnRootChanged;
-        try { await dialog.ShowAsync(); }
+        try { await ShowDialogAsync(dialog); }
         finally { root.Changed -= OnRootChanged; }
     }
 }

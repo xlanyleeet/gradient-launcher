@@ -66,26 +66,33 @@ extension LauncherView {
         VStack(alignment: .leading, spacing: 16) {
             if sheet == .accounts {
                 Text(tr("Акаунти Minecraft")).font(.title2.bold())
-                if accounts.isEmpty { Text(tr("Увійдіть у Microsoft або додайте офлайн-акаунт.")) }
-                ForEach(accounts) { account in
-                    HStack {
-                        Text(account.name)
-                        if account.needs_reauth == true {
-                            Text(tr("Потрібен вхід")).font(.caption).foregroundStyle(.orange)
-                        }
-                        Spacer()
-                        if account.selected {
-                            Label(tr("Основний"), systemImage: "checkmark")
-                        } else {
-                            Button(tr("Зробити основним")) {
-                                librarySheet = nil
-                                mutate("use_account", ["id": account.id], message: tr("Основний акаунт · {0}", String(describing: account.name)))
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if accounts.isEmpty { Text(tr("Увійдіть у Microsoft або додайте офлайн-акаунт.")) }
+                        ForEach(accounts) { account in
+                            HStack {
+                                Text(account.name)
+                                if account.needs_reauth == true {
+                                    Text(tr("Потрібен вхід")).font(.caption).foregroundStyle(.orange)
+                                }
+                                Spacer()
+                                if account.selected {
+                                    Label(tr("Основний"), systemImage: "checkmark")
+                                } else {
+                                    Button(tr("Зробити основним")) {
+                                        librarySheet = nil
+                                        mutate("use_account", ["id": account.id], message: tr("Основний акаунт · {0}", String(describing: account.name)))
+                                    }
+                                }
+                                Button(tr("Видалити")) { accountToRemove = account }
                             }
                         }
-                        Button(tr("Видалити")) { accountToRemove = account }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Button(tr("Готово")) { librarySheet = nil }.keyboardShortcut(.defaultAction)
+                .frame(maxHeight: 280)
+                Button(tr("Готово")) { librarySheet = nil }
+                    .keyboardShortcut(.cancelAction)
             } else {
                 Text(sheet == .create ? tr("Новий профіль") : tr("Перейменувати профіль")).font(.title2.bold())
                 Form {
@@ -104,6 +111,7 @@ extension LauncherView {
                             Text("Forge").tag("forge")
                             Text("NeoForge").tag("neoforge")
                             Text("Quilt").tag("quilt")
+                            Text("Horizon (Rust)").tag("horizon")
                         }
                         .onChange(of: loader) { _, _ in reloadLoaderVersions() }
                         if loader != "vanilla" {
@@ -190,6 +198,15 @@ extension LauncherView {
         }
     }
 
+    @MainActor func handleError(_ error: Error) {
+        if error is CoreLockedError {
+            isCoreLocked = true
+            coreLockedMessage = error.localizedDescription
+        } else {
+            status = error.localizedDescription
+        }
+    }
+
     @MainActor func poll() async {
         guard !(await core.isSuspendedForUpdate) else { return }
         if busy {
@@ -201,12 +218,14 @@ extension LauncherView {
         defer { startingLibrary = false }
         do { try await refresh(pollRevision: revision) }
         catch {
-            if actionRevision == revision && !Task.isCancelled { status = error.localizedDescription }
+            if actionRevision == revision && !Task.isCancelled { handleError(error) }
         }
     }
 
     @MainActor func refresh(pollRevision: Int? = nil) async throws {
         let nextProfiles = try await core.call("library", as: [Profile].self)
+        isCoreLocked = false
+        coreLockedMessage = ""
         guard !Task.isCancelled, pollRevision == nil || pollRevision == actionRevision else { return }
         let wasPlaying = profiles.contains(where: \.running)
         let isPlaying = nextProfiles.contains(where: \.running)
@@ -252,23 +271,27 @@ extension LauncherView {
         if SparkleUpdates.shared.isConfigured {
             Task {
                 do { try await SparkleUpdates.shared.check(using: core) }
-                catch { status = error.localizedDescription }
+                catch { handleError(error) }
             }
-        } else {
+        } else if SafeURL.isAllowedExternal(update.download_url) {
             NSWorkspace.shared.open(update.download_url)
         }
     }
 
     func refreshNetworkStatusInBackground() {
-        Task {
-            guard let status = try? await core.call("network_status", as: NetworkStatus.self) else { return }
+        networkStatusTask?.cancel()
+        networkStatusTask = Task {
+            guard let status = try? await core.call("network_status", as: NetworkStatus.self),
+                  !Task.isCancelled else { return }
             await MainActor.run { isOffline = !status.online }
         }
     }
 
     func refreshAccountsInBackground() {
-        Task {
-            guard let nextAccounts = try? await core.call("accounts", as: [Account].self) else { return }
+        accountsRefreshTask?.cancel()
+        accountsRefreshTask = Task {
+            guard let nextAccounts = try? await core.call("accounts", as: [Account].self),
+                  !Task.isCancelled else { return }
             await MainActor.run {
                 if accounts != nextAccounts { accounts = nextAccounts }
                 if nextAccounts.first(where: \.selected)?.needs_reauth == true && status.isEmpty {
@@ -432,41 +455,52 @@ extension LauncherView {
     }
 
     func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
-        var handled = false
-        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-            handled = true
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                let url: URL? = if let data = item as? Data {
-                    URL(dataRepresentation: data, relativeTo: nil)
-                } else {
-                    item as? URL
-                }
-                guard let url else { return }
-                Task { @MainActor in
-                    switch url.pathExtension.lowercased() {
-                    case "mrpack":
-                        requestPackImport(url)
-                    case "jar":
-                        if let profile, !profile.running && !profile.quarantined {
-                            mutate("add_content", ["id": profile.id, "path": url.path, "kind": "mod"], message: tr("Файл додано до профілю."))
+        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !fileProviders.isEmpty else { return false }
+        Task { @MainActor in
+            for provider in fileProviders {
+                let url: URL? = await withCheckedContinuation { continuation in
+                    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                        let resolved: URL? = if let data = item as? Data {
+                            URL(dataRepresentation: data, relativeTo: nil)
                         } else {
-                            status = tr("Виберіть зупинений профіль, щоб додати файл.")
+                            item as? URL
                         }
-                    case "zip":
-                        if let profile, !profile.running && !profile.quarantined {
-                            droppedZipURL = url
-                        } else {
-                            status = tr("Виберіть зупинений профіль, щоб додати файл.")
-                        }
-                    case "png":
-                        droppedSkinURL = url
-                    default:
-                        break
+                        continuation.resume(returning: resolved)
                     }
+                }
+                guard let url else { continue }
+                switch url.pathExtension.lowercased() {
+                case "mrpack":
+                    requestPackImport(url)
+                case "jar":
+                    if let profile, !profile.running && !profile.quarantined {
+                        await perform {
+                            _ = try await core.call(
+                                "add_content",
+                                ["id": profile.id, "path": url.path, "kind": "mod"],
+                                as: EmptyReply.self
+                            )
+                            try await refresh()
+                            showAppToast(tr("Файл додано до профілю."))
+                        }
+                    } else {
+                        status = tr("Виберіть зупинений профіль, щоб додати файл.")
+                    }
+                case "zip":
+                    if let profile, !profile.running && !profile.quarantined {
+                        droppedZipURL = url
+                    } else {
+                        status = tr("Виберіть зупинений профіль, щоб додати файл.")
+                    }
+                case "png":
+                    droppedSkinURL = url
+                default:
+                    break
                 }
             }
         }
-        return handled
+        return true
     }
 
     @MainActor func perform(_ action: () async throws -> Void) async {
@@ -480,7 +514,7 @@ extension LauncherView {
                 Task { await poll() }
             }
         }
-        do { try await action() } catch { status = error.localizedDescription }
+        do { try await action() } catch { handleError(error) }
     }
 
     func mutate(_ method: String, _ values: [String: String], message: String = "") {

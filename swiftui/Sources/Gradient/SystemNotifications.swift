@@ -5,6 +5,8 @@ import Foundation
 @MainActor
 enum SystemNotifications {
     private static var requestedAuth = false
+    private static var isAuthorizing = false
+    private static var pendingNotifications: [(title: String, body: String)] = []
 
     private static var isAppBundle: Bool {
         Bundle.main.bundleURL.pathExtension.lowercased() == "app"
@@ -15,12 +17,23 @@ enum SystemNotifications {
         let center = UNUserNotificationCenter.current()
         if !requestedAuth {
             requestedAuth = true
+            isAuthorizing = true
+            pendingNotifications.append((title, body))
             center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
-                guard granted else { return }
                 Task { @MainActor in
-                    post(title: title, body: body)
+                    isAuthorizing = false
+                    let queued = pendingNotifications
+                    pendingNotifications.removeAll()
+                    guard granted else { return }
+                    for item in queued {
+                        post(title: item.title, body: item.body)
+                    }
                 }
             }
+            return
+        }
+        if isAuthorizing {
+            pendingNotifications.append((title, body))
             return
         }
         center.getNotificationSettings { settings in

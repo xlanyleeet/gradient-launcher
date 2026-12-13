@@ -59,6 +59,7 @@ struct ProfileFilesView: View {
                     Image(systemName: "arrow.up")
                 }
                 .help(tr("На рівень вище"))
+                .accessibilityLabel(Text(tr("На рівень вище")))
                 .disabled(directory.isEmpty || busy)
 
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -83,6 +84,7 @@ struct ProfileFilesView: View {
                     Image(systemName: "folder")
                 }
                 .help(tr("Відкрити папку профілю"))
+                .accessibilityLabel(Text(tr("Відкрити папку профілю")))
 
                 Button {
                     Task { await load(directory) }
@@ -90,11 +92,12 @@ struct ProfileFilesView: View {
                     Image(systemName: "arrow.clockwise")
                 }
                 .help(tr("Оновити"))
+                .accessibilityLabel(Text(tr("Оновити")))
                 .disabled(busy)
             }
 
             if busy { ProgressView().controlSize(.small) }
-            if !status.isEmpty { Text(status).foregroundStyle(.secondary) }
+            if !status.isEmpty { Text(status).foregroundStyle(.red) }
 
             if visibleEntries.isEmpty && !busy {
                 emptyStateCard
@@ -113,16 +116,16 @@ struct ProfileFilesView: View {
                 if original != nil && !entry.readOnly && editableProfile {
                     TextEditor(text: $preview)
                         .font(.system(.body, design: .monospaced))
-                        .frame(height: 260)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .accessibilityLabel(Text(tr("Вміст файлу")))
                 } else {
                     ScrollView {
                         Text(preview).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(minHeight: 200, maxHeight: 380)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                if !editStatus.isEmpty { Text(editStatus) }
+                if !editStatus.isEmpty { Text(editStatus).foregroundStyle(.red) }
                 HStack {
                     Spacer()
                     Button(tr("Закрити")) { selected = nil }.keyboardShortcut(.cancelAction)
@@ -135,7 +138,7 @@ struct ProfileFilesView: View {
                 }
             }
             .padding(24)
-            .frame(width: 540)
+            .frame(minWidth: 520, idealWidth: 680, minHeight: 380, idealHeight: 500)
         }
     }
 
@@ -257,16 +260,13 @@ struct ProfileFilesView: View {
     }
 
     private func formatBytes(_ bytes: UInt64) -> String {
-        if bytes < 1024 { return "\(bytes) Б" }
-        if bytes < 1024 * 1024 { return String(format: "%.1f КБ", Double(bytes) / 1024.0) }
-        if bytes < 1024 * 1024 * 1024 { return String(format: "%.1f МБ", Double(bytes) / (1024.0 * 1024.0)) }
-        return String(format: "%.2f ГБ", Double(bytes) / (1024.0 * 1024.0 * 1024.0))
+        ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
     }
 
     @MainActor private func openProfileFolder() async {
         do {
             let path = try await core.call("profile_folder", ["id": profileID], as: String.self)
-            if !NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true)) {
+            if !SafeURL.openDirectory(path) {
                 status = tr("Не вдалося відкрити папку профілю.")
             }
         } catch {
@@ -304,10 +304,12 @@ struct ProfileFilesView: View {
     }
 
     private func save(_ entry: Entry) {
+        guard !busy else { return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = entry.name
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         Task {
+            guard !busy else { return }
             busy = true
             defer { busy = false }
             do {
@@ -320,7 +322,9 @@ struct ProfileFilesView: View {
     }
 
     private func saveText(_ entry: Entry, before: String) {
+        guard !busy else { return }
         Task {
+            guard !busy else { return }
             busy = true
             defer { busy = false }
             do {

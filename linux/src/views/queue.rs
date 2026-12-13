@@ -7,6 +7,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use serde_json::json;
 
+use crate::i18n::tr;
 use crate::models::InstallJob;
 use crate::views::AppContext;
 
@@ -30,13 +31,14 @@ impl QueueView {
         root.set_margin_end(24);
 
         let header = gtk4::Box::new(Orientation::Horizontal, 12);
-        let title = gtk4::Label::new(Some("Черга завантажень"));
+        let title = gtk4::Label::new(Some(&tr("Черга завантажень")));
         title.add_css_class("title-2");
         title.set_halign(Align::Start);
         title.set_hexpand(true);
         header.append(&title);
 
         let refresh_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
+        refresh_btn.set_tooltip_text(Some(&tr("Оновити")));
         header.append(&refresh_btn);
         root.append(&header);
 
@@ -50,8 +52,8 @@ impl QueueView {
 
         let empty_state = adw::StatusPage::builder()
             .icon_name("folder-download-symbolic")
-            .title("Черга порожня")
-            .description("Активні завантаження модпаків, модів і Java відображатимуться тут.")
+            .title(&tr("Черга порожня"))
+            .description(&tr("Активні завантаження модпаків, модів і Java відображатимуться тут."))
             .build();
         empty_state.set_vexpand(true);
         empty_state.set_visible(true);
@@ -132,11 +134,20 @@ impl QueueView {
             row_box.set_margin_end(14);
 
             let top = gtk4::Box::new(Orientation::Horizontal, 10);
+            let profiles = self.ctx.profiles.borrow();
             let title = job
                 .instance_id
                 .as_deref()
-                .unwrap_or("Завдання встановлення");
-            let title_lbl = gtk4::Label::new(Some(title));
+                .map(|id| {
+                    profiles
+                        .iter()
+                        .find(|p| p.id == id)
+                        .map(|p| p.name.as_str())
+                        .unwrap_or(id)
+                })
+                .map(str::to_owned)
+                .unwrap_or_else(|| tr("Завдання встановлення"));
+            let title_lbl = gtk4::Label::new(Some(&title));
             title_lbl.add_css_class("heading");
             title_lbl.set_halign(Align::Start);
             title_lbl.set_hexpand(true);

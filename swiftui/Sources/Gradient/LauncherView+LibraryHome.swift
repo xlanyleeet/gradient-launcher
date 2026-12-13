@@ -64,38 +64,59 @@ extension LauncherView {
                 statusDetails
                 if startingLibrary {
                     ProgressView(tr("Завантажуємо бібліотеку…")).controlSize(.small)
-                }
-                LazyVGrid(columns: nativePreferences?.compact_instance_cards == true
-                          ? [GridItem(.flexible())]
-                          : [GridItem(.adaptive(minimum: 132, maximum: 165), spacing: 12)], spacing: 12) {
-                    ForEach(filteredProfiles) { entry in
-                        Button { openProfile(entry) } label: {
-                            libraryCard(entry)
+                } else if filteredProfiles.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: profiles.isEmpty ? "square.grid.2x2" : "magnifyingglass")
+                            .font(.system(size: 28))
+                            .foregroundStyle(.secondary)
+                        Text(profiles.isEmpty ? tr("Виберіть профіль або імпортуйте модпак.") : tr("Нічого не знайдено."))
+                            .font(.headline)
+                        if profiles.isEmpty {
+                            Button(tr("Додати профіль")) { showAddProfileSheet = true }
+                                .buttonStyle(.borderedProminent)
+                        } else {
+                            Button(tr("Скинути фільтри")) { search = "" }
                         }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button(entry.running ? tr("Зупинити") : tr("Грати"),
-                                   systemImage: entry.running ? "stop.fill" : "play.fill") {
-                                mutate(entry.running ? "stop" : "play", ["id": entry.id])
+                    }
+                    .padding(.vertical, 32)
+                    .padding(.horizontal, 20)
+                    .frame(maxWidth: .infinity)
+                    .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+                } else {
+                    LazyVGrid(columns: nativePreferences?.compact_instance_cards == true
+                              ? [GridItem(.flexible())]
+                              : [GridItem(.adaptive(minimum: 132, maximum: 165), spacing: 12)], spacing: 12) {
+                        ForEach(filteredProfiles) { entry in
+                            Button { openProfile(entry) } label: {
+                                libraryCard(entry)
                             }
-                            .disabled(busy || entry.quarantined)
-                            Button(tr("Відкрити папку профілю"), systemImage: "folder") {
-                                Task {
-                                    await perform {
-                                        let folder = try await core.call("profile_folder", ["id": entry.id], as: String.self)
-                                        NSWorkspace.shared.open(URL(fileURLWithPath: folder))
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(entry.running ? tr("Зупинити") : tr("Грати"),
+                                       systemImage: entry.running ? "stop.fill" : "play.fill") {
+                                    mutate(entry.running ? "stop" : "play", ["id": entry.id])
+                                }
+                                .disabled(busy || entry.quarantined)
+                                Button(tr("Відкрити папку профілю"), systemImage: "folder") {
+                                    Task {
+                                        await perform {
+                                            let folder = try await core.call("profile_folder", ["id": entry.id], as: String.self)
+                                            if !SafeURL.openDirectory(folder) {
+                                                status = tr("Не вдалося відкрити папку профілю.")
+                                            }
+                                        }
                                     }
                                 }
+                                Button(tr("Дублювати"), systemImage: "doc.on.doc") {
+                                    mutate("duplicate_profile", ["id": entry.id], message: tr("Дублювання додано до черги."))
+                                }
+                                .disabled(busy || entry.running)
+                                Divider()
+                                Button(tr("Видалити профіль"), systemImage: "trash", role: .destructive) {
+                                    profileToRemove = entry
+                                }
+                                .disabled(busy || entry.running)
                             }
-                            Button(tr("Дублювати"), systemImage: "doc.on.doc") {
-                                mutate("duplicate_profile", ["id": entry.id], message: tr("Дублювання додано до черги."))
-                            }
-                            .disabled(busy || entry.running)
-                            Divider()
-                            Button(tr("Видалити профіль"), systemImage: "trash", role: .destructive) {
-                                profileToRemove = entry
-                            }
-                            .disabled(busy || entry.running)
                         }
                     }
                 }
@@ -136,10 +157,11 @@ extension LauncherView {
                     .resizable()
                     .interpolation(.none)
                     .scaledToFill()
-            } else if !entry.server, let path = entry.icon_path, let image = NSImage(contentsOfFile: path) {
-                Image(nsImage: image)
-                    .resizable()
-                    .scaledToFill()
+            } else if !entry.server, let path = entry.icon_path {
+                CachedFileImage(path: path, contentMode: .fill) {
+                    Image(systemName: "globe.americas.fill")
+                        .font(.system(size: 16))
+                }
             } else {
                 Image(systemName: entry.server ? "network" : "globe.americas.fill")
                     .font(.system(size: 16))
@@ -168,17 +190,28 @@ extension LauncherView {
         let layout = compact ? AnyLayout(HStackLayout(spacing: 12))
                              : AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
         return layout {
-            Group {
-                if let icon = entry.icon, let image = NSImage(contentsOfFile: icon) {
-                    Image(nsImage: image).resizable().scaledToFit()
-                } else {
-                    Image(systemName: "cube").font(compact ? .title2 : .largeTitle)
-                }
+            CachedFileImage(path: entry.icon, contentMode: .fit) {
+                Image(systemName: "cube").font(compact ? .title2 : .largeTitle)
             }
             .frame(maxWidth: compact ? 32 : .infinity)
             .frame(height: compact ? 32 : 103)
             VStack(alignment: .leading, spacing: 4) {
-                Text(entry.name).font(.headline).lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(entry.name).font(.headline).lineLimit(1)
+                    if entry.running {
+                        Circle()
+                            .fill(.green)
+                            .frame(width: 7, height: 7)
+                            .help(tr("Запущено"))
+                            .accessibilityLabel(Text(tr("Запущено")))
+                    } else if entry.quarantined {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .help(tr("Проблемний профіль"))
+                            .accessibilityLabel(Text(tr("Проблемний профіль")))
+                    }
+                }
                 Text("\(entry.loader) \(entry.version)").font(.caption).foregroundStyle(.secondary)
                 if nativePreferences?.show_play_time == true {
                     Text(tr("Час гри: {0} хв", String((entry.play_seconds ?? 0) / 60)))

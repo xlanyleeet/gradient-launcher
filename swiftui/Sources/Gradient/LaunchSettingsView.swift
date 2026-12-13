@@ -52,11 +52,14 @@ struct LaunchSettingsView: View {
     @State private var updateError: String?
     @State private var checkingUpdate = false
     @State private var whatsNew: WhatsNewInfo?
+    @State private var whatsNewError: String?
+    @State private var loadingWhatsNew = false
     @State private var discordPresence: Bool?
     @State private var savingDiscordPresence = false
     @State private var discordError: String?
     @State private var systemMemoryMib: UInt64?
     @State private var recommendedMemoryMib: UInt32?
+    @State private var copiedAddress = false
 
     private struct SetDiscordPresence: Encodable {
         let method = "set_discord_presence"
@@ -110,10 +113,6 @@ struct LaunchSettingsView: View {
                     Text(verbatim: "Українська").tag("uk")
                     Text(verbatim: "English").tag("en")
                 }
-                if language != InterfacePreferences.language {
-                    Text(tr("Перезапустіть Gradient, щоб змінити мову."))
-                        .foregroundStyle(.secondary)
-                }
             }
         }
         .formStyle(.grouped)
@@ -160,7 +159,7 @@ struct LaunchSettingsView: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(!loaded || busy || values == nil)
             }
-            if !status.isEmpty { Text(status) }
+            if !status.isEmpty { Text(status).foregroundStyle(.red) }
         }
         .formStyle(.grouped)
     }
@@ -207,7 +206,8 @@ struct LaunchSettingsView: View {
                     HStack(spacing: 10) {
                         Button(tr("Перевірити оновлення")) { Task { await checkForUpdate() } }
                             .disabled(checkingUpdate)
-                        if let repoURL = URL(string: "https://github.com/xlanyleeet/gradient-launcher") {
+                        if let repoURL = URL(string: "https://github.com/xlanyleeet/gradient-launcher"),
+                           SafeURL.isAllowedExternal(repoURL) {
                             Link(tr("Репозиторій GitHub"), destination: repoURL)
                         }
                         Spacer()
@@ -219,9 +219,10 @@ struct LaunchSettingsView: View {
                         Text(tr("Встановлено {0}.", String(describing: updateInfo.installed)))
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        if let release = updateInfo.available {
+                        if let release = updateInfo.available,
+                           SafeURL.isAllowedExternal(release.download_url) {
                             Link(tr("Завантажити {0}", String(describing: release.version)), destination: release.download_url)
-                        } else {
+                        } else if updateInfo.available == nil {
                             Text(tr("Новішого релізу для цієї платформи немає."))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -265,11 +266,17 @@ struct LaunchSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button(tr("Копіювати IP")) {
+                    Button(copiedAddress ? tr("Скопійовано") : tr("Копіювати IP")) {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString("gg.gradient-mc.com", forType: .string)
+                        copiedAddress = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(2))
+                            copiedAddress = false
+                        }
                     }
-                    if let site = URL(string: "https://gradient-mc.com/") {
+                    if let site = URL(string: "https://gradient-mc.com/"),
+                       SafeURL.isAllowedExternal(site) {
                         Link(tr("Сайт"), destination: site)
                     }
                 }
@@ -290,7 +297,8 @@ struct LaunchSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if let site = URL(string: "https://monitoring.gradient-mc.com/") {
+                    if let site = URL(string: "https://monitoring.gradient-mc.com/"),
+                       SafeURL.isAllowedExternal(site) {
                         Link(tr("Відкрити"), destination: site)
                     }
                 }
@@ -304,11 +312,24 @@ struct LaunchSettingsView: View {
                             Text("· \(date)").foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if let releaseURL = whatsNew.url {
+                        if let releaseURL = whatsNew.url,
+                           SafeURL.isAllowedExternal(releaseURL) {
                             Link(tr("Релізи на GitHub"), destination: releaseURL)
                         }
                     }
                     ProjectDescription(whatsNew.body)
+                } else if loadingWhatsNew {
+                    ProgressView().controlSize(.small)
+                } else if let whatsNewError {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(whatsNewError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                        Button(tr("Спробувати знову")) {
+                            Task { await loadWhatsNew() }
+                        }
+                        .controlSize(.small)
+                    }
                 } else {
                     ProgressView().controlSize(.small)
                 }
@@ -316,16 +337,27 @@ struct LaunchSettingsView: View {
         }
         .formStyle(.grouped)
         .task {
-            if whatsNew == nil {
-                whatsNew = try? await core.call("whats_new", as: WhatsNewInfo.self)
+            if whatsNew == nil && !loadingWhatsNew {
+                await loadWhatsNew()
             }
         }
     }
 
+    @MainActor private func loadWhatsNew() async {
+        guard !loadingWhatsNew else { return }
+        loadingWhatsNew = true
+        whatsNewError = nil
+        defer { loadingWhatsNew = false }
+        do {
+            whatsNew = try await core.call("whats_new", as: WhatsNewInfo.self)
+        } catch {
+            whatsNewError = error.localizedDescription
+        }
+    }
+
     private func bundledImage(_ name: String) -> NSImage? {
-        let url = Bundle.main.url(forResource: name, withExtension: "png")
-            ?? (Bundle.main.bundlePath.hasSuffix(".app") ? nil : Bundle.module.url(forResource: name, withExtension: "png"))
-        return url.flatMap { NSImage(contentsOf: $0) }
+        Bundle.appResourceURL(forResource: name, withExtension: "png")
+            .flatMap { NSImage(contentsOf: $0) }
     }
 
     @MainActor private func checkForUpdate() async {

@@ -173,7 +173,18 @@ public sealed partial class MainWindow
             var catalog = new Button { Content = Tr("Відкрити Каталог") };
             if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accentStyle) && accentStyle is Style accent)
                 catalog.Style = accent;
-            catalog.Click += async (_, _) => await Run(OpenDiscover);
+            catalog.Click += async (_, _) =>
+            {
+                try
+                {
+                    await OpenDiscover();
+                }
+                catch (Exception ex)
+                {
+                    Program.WriteCrashLog("BuildContentEmptyState.Catalog", ex);
+                    ShowAppToast(ex.Message, InfoBarSeverity.Error);
+                }
+            };
             var addFile = new Button
             {
                 Content = Tr("Додати файл"),
@@ -208,10 +219,7 @@ public sealed partial class MainWindow
             Margin = new Thickness(0, 8, 0, 0),
             Child = stack
         };
-        if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var cardBg) && cardBg is Brush bgBrush)
-            border.Background = bgBrush;
-        if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var cardStroke) && cardStroke is Brush strokeBrush)
-            border.BorderBrush = strokeBrush;
+        ApplyResourceStyle(border, "DynamicCardBorderStyle");
         return border;
     }
 
@@ -273,10 +281,7 @@ public sealed partial class MainWindow
             Margin = new Thickness(0, 8, 0, 0),
             Child = stack
         };
-        if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var cardBg) && cardBg is Brush bgBrush)
-            border.Background = bgBrush;
-        if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var cardStroke) && cardStroke is Brush strokeBrush)
-            border.BorderBrush = strokeBrush;
+        ApplyResourceStyle(border, "DynamicCardBorderStyle");
         return border;
     }
 
@@ -302,8 +307,7 @@ public sealed partial class MainWindow
             VerticalAlignment = VerticalAlignment.Center,
             Child = new FontIcon { Glyph = glyph, FontSize = 16, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
         };
-        if (Application.Current.Resources.TryGetValue("SubtleFillColorSecondaryBrush", out var iconBg) && iconBg is Brush iconBgBrush)
-            iconBorder.Background = iconBgBrush;
+        ApplyResourceStyle(iconBorder, "DynamicSubtleBorderStyle");
         grid.Children.Add(iconBorder);
 
         var info = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
@@ -311,7 +315,7 @@ public sealed partial class MainWindow
         info.Children.Add(new TextBlock { Text = entry.file, FontSize = 12, Opacity = 0.65, TextTrimming = TextTrimming.CharacterEllipsis });
 
         var badges = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(0, 2, 0, 0) };
-        badges.Children.Add(MakeContentPill(entry.kind));
+        badges.Children.Add(MakeContentPill(FormatContentKind(entry.kind)));
         if (!string.IsNullOrWhiteSpace(entry.version))
             badges.Children.Add(MakeContentPill(entry.version!));
         if (entry.locked || entry.synced)
@@ -343,8 +347,9 @@ public sealed partial class MainWindow
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
             BorderThickness = new Thickness(0)
         };
-        if (canUpdate && Application.Current.Resources.TryGetValue("AccentTextFillColorPrimaryBrush", out var accFg) && accFg is Brush accBrush)
-            updateBtn.Foreground = accBrush;
+        if (canUpdate)
+            ApplyResourceStyle(updateBtn, "DynamicAccentIconButtonStyle");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(updateBtn, Tr("Оновити"));
         ToolTipService.SetToolTip(updateBtn, canUpdate
             ? Tr("Оновити до сумісної версії")
             : (lockTip ?? Tr("Немає сумісного оновлення для цієї версії Minecraft.")));
@@ -391,6 +396,7 @@ public sealed partial class MainWindow
             MinWidth = 0,
             VerticalAlignment = VerticalAlignment.Center
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, entry.name);
         if (lockTip is not null) ToolTipService.SetToolTip(toggle, lockTip);
         toggle.Toggled += async (_, _) =>
         {
@@ -434,6 +440,7 @@ public sealed partial class MainWindow
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
             BorderThickness = new Thickness(0)
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, Tr("Видалити"));
         ToolTipService.SetToolTip(remove, lockTip ?? Tr("Видалити"));
         remove.Click += async (_, _) => await Run(async () =>
         {
@@ -445,9 +452,10 @@ public sealed partial class MainWindow
                 Title = Tr("Видалити контент?"),
                 Content = current.name,
                 PrimaryButtonText = Tr("Видалити"),
-                CloseButtonText = Tr("Скасувати")
+                CloseButtonText = Tr("Скасувати"),
+                DefaultButton = ContentDialogButton.Close
             };
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
             remove.IsEnabled = false;
             try
             {
@@ -475,14 +483,11 @@ public sealed partial class MainWindow
             Padding = new Thickness(14, 10, 14, 10),
             Child = grid
         };
-        if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var cardBg) && cardBg is Brush bgBrush)
-            card.Background = bgBrush;
-        if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var cardStroke) && cardStroke is Brush strokeBrush)
-            card.BorderBrush = strokeBrush;
+        ApplyResourceStyle(card, "DynamicCardBorderStyle");
         return card;
     }
 
-    private static Border MakeContentPill(string text, bool accent = false)
+    private Border MakeContentPill(string text, bool accent = false)
     {
         var pill = new Border
         {
@@ -490,9 +495,7 @@ public sealed partial class MainWindow
             Padding = new Thickness(7, 2, 7, 2),
             Child = new TextBlock { Text = text, FontSize = 11 }
         };
-        var key = accent ? "SystemFillColorAttentionBackgroundBrush" : "SubtleFillColorSecondaryBrush";
-        if (Application.Current.Resources.TryGetValue(key, out var bg) && bg is Brush brush)
-            pill.Background = brush;
+        ApplyResourceStyle(pill, accent ? "DynamicAttentionBorderStyle" : "DynamicSubtleBorderStyle");
         return pill;
     }
 
@@ -517,7 +520,7 @@ public sealed partial class MainWindow
             picker.SelectedItem is DiscoverVersion version && version.id != versions.current_id;
         picker.SelectionChanged += (_, _) => Validate();
         Validate();
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary && picker.SelectedItem is DiscoverVersion selected)
+        if (await ShowDialogAsync(dialog) == ContentDialogResult.Primary && picker.SelectedItem is DiscoverVersion selected)
             await ApplyProfileChange(new { method = "switch_mod_version", id = profile.id, path = entry.path,
                 version = selected.id }, Tr("Встановлено версію {0}.", selected.name));
     }, waitForCore: true);
@@ -543,8 +546,7 @@ public sealed partial class MainWindow
                 VerticalAlignment = VerticalAlignment.Center
             }
         };
-        if (Application.Current.Resources.TryGetValue("SubtleFillColorSecondaryBrush", out var iconBg) && iconBg is Brush iconBgBrush)
-            iconBorder.Background = iconBgBrush;
+        ApplyResourceStyle(iconBorder, "DynamicSubtleBorderStyle");
         grid.Children.Add(iconBorder);
 
         var info = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
@@ -595,10 +597,7 @@ public sealed partial class MainWindow
             Padding = new Thickness(12, 10, 12, 10),
             Child = grid
         };
-        if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var cardBg) && cardBg is Brush bgBrush)
-            border.Background = bgBrush;
-        if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var cardStroke) && cardStroke is Brush strokeBrush)
-            border.BorderBrush = strokeBrush;
+        ApplyResourceStyle(border, "DynamicCardBorderStyle");
         return border;
     }
 
@@ -651,10 +650,20 @@ public sealed partial class MainWindow
             picker.SelectedItem is DiscoverVersion version && version.id != versions.current_id;
         picker.SelectionChanged += (_, _) => Validate();
         Validate();
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary && picker.SelectedItem is DiscoverVersion selected)
+        if (await ShowDialogAsync(dialog) == ContentDialogResult.Primary && picker.SelectedItem is DiscoverVersion selected)
             await ApplyProfileChange(new { method = "update_modpack", id = profile.id, version = selected.id },
                 Tr("Оновлення модпаку додано до черги."));
     }, waitForCore: true);
+
+    private static string FormatContentKind(string kind) => kind.ToLowerInvariant() switch
+    {
+        "mod" => Tr("Мод"),
+        "modpack" => Tr("Модпак"),
+        "resourcepack" => Tr("Ресурспак"),
+        "shader" => Tr("Шейдер"),
+        "datapack" => Tr("Датапак"),
+        _ => kind
+    };
 
     private Task MutateProfile(Profile profile, object request, string message = "") => Run(async () =>
     {

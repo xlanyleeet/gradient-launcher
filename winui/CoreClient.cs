@@ -8,6 +8,8 @@ using static Gradient.InterfaceText;
 
 namespace Gradient;
 
+internal sealed class CoreLockedException(string message) : IOException(message);
+
 internal sealed class CoreClient : IDisposable
 {
     private readonly SemaphoreSlim startLock = new(1, 1);
@@ -15,8 +17,9 @@ internal sealed class CoreClient : IDisposable
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> pendingReplies = new();
     private readonly object stderrGate = new();
     private readonly Queue<string> stderrLines = new();
+    private readonly object processGate = new();
     private long nextRequestId;
-    private Process? process;
+    private volatile Process? process;
 
     public event Action<JsonElement>? EventReceived;
 
@@ -115,20 +118,30 @@ internal sealed class CoreClient : IDisposable
 
             var child = Process.Start(info) ?? throw new IOException(Tr("Не вдалося запустити ядро."));
             process = child;
-            _ = Task.Run(() => DrainStderrAsync(child));
+            var drainTask = Task.Run(() => DrainStderrAsync(child));
 
             try
             {
-                var line = await child.StandardOutput.ReadLineAsync()
-                    ?? throw new IOException(CoreExitedMessage());
+                using var handshakeTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                var line = await child.StandardOutput.ReadLineAsync(handshakeTimeout.Token);
+                if (line is null)
+                {
+                    await Task.WhenAny(drainTask, Task.Delay(500));
+                    throw CreateCoreExitedException();
+                }
                 using var doc = JsonDocument.Parse(line);
                 var protocol = doc.RootElement.GetProperty("protocol").GetInt32();
                 if (protocol is not (1 or 2))
                     throw new IOException(Tr("Несумісна версія ядра."));
             }
+            catch (OperationCanceledException)
+            {
+                ResetProcess(child);
+                throw new TimeoutException(Tr("Час очікування відповіді ядра вичерпано."));
+            }
             catch
             {
-                ResetProcess();
+                ResetProcess(child);
                 throw;
             }
             _ = Task.Run(() => ReadLoopAsync(child));
@@ -181,17 +194,36 @@ internal sealed class CoreClient : IDisposable
         catch (UnauthorizedAccessException) { }
     }
 
+    private static string CleanCoreErrorMessage(string raw)
+    {
+        var text = raw.Trim();
+        if (text.StartsWith("Error:", StringComparison.OrdinalIgnoreCase))
+            text = text["Error:".Length..].Trim();
+        if (text.Length >= 2 && text.StartsWith('"') && text.EndsWith('"'))
+            text = text[1..^1].Replace("\\\"", "\"");
+        return text.Trim();
+    }
+
     private string CoreExitedMessage()
     {
         string? detail = null;
         lock (stderrGate)
         {
             if (stderrLines.Count > 0)
-                detail = string.Join(" ", stderrLines.TakeLast(3));
+                detail = CleanCoreErrorMessage(string.Join(" ", stderrLines.TakeLast(3)));
         }
         return string.IsNullOrWhiteSpace(detail)
             ? Tr("Ядро завершило роботу. Перевірте каталог даних.")
             : detail;
+    }
+
+    private IOException CreateCoreExitedException()
+    {
+        var message = CoreExitedMessage();
+        var isLocked = message.Contains("Gradient Core", StringComparison.OrdinalIgnoreCase) &&
+            (message.Contains("уже працює", StringComparison.OrdinalIgnoreCase) ||
+             message.Contains("already running", StringComparison.OrdinalIgnoreCase));
+        return isLocked ? new CoreLockedException(message) : new IOException(message);
     }
 
     private async Task ReadLoopAsync(Process child)
@@ -223,7 +255,11 @@ internal sealed class CoreClient : IDisposable
             FailAllPendingReplies(error);
             return;
         }
-        FailAllPendingReplies(new IOException(CoreExitedMessage()));
+        finally
+        {
+            ResetProcess(child);
+        }
+        FailAllPendingReplies(CreateCoreExitedException());
     }
 
     private void FailAllPendingReplies(Exception error)
@@ -249,18 +285,34 @@ internal sealed class CoreClient : IDisposable
                     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
                     await child.WaitForExitAsync(timeout.Token);
                 }
-                finally { ResetProcess(); }
+                catch (OperationCanceledException) { }
+                finally { ResetProcess(child); }
             }
         }
         finally { startLock.Release(); }
     }
 
-    private void ResetProcess()
+    private void ResetProcess(Process? expected = null)
     {
-        FailAllPendingReplies(new IOException(CoreExitedMessage()));
-        try { process?.StandardInput.Dispose(); } catch { }
-        process?.Dispose();
-        process = null;
+        Process? current;
+        lock (processGate)
+        {
+            if (expected is not null && !ReferenceEquals(process, expected))
+                return;
+            current = process;
+            process = null;
+        }
+        FailAllPendingReplies(CreateCoreExitedException());
+        if (current is null)
+            return;
+        try { current.StandardInput.Dispose(); } catch { }
+        try
+        {
+            if (!current.HasExited)
+                current.Kill(entireProcessTree: true);
+        }
+        catch { }
+        try { current.Dispose(); } catch { }
     }
 
     public void Dispose() => ResetProcess();

@@ -6,6 +6,32 @@ use theseus::{cache, process, settings};
 
 use crate::Result;
 
+const MAX_CUSTOM_ENV_VARS: usize = 64;
+const MAX_ENV_KEY_LEN: usize = 256;
+const MAX_ENV_VALUE_LEN: usize = 4096;
+const MAX_HOOK_LEN: usize = 4096;
+const BLOCKED_ENV_VARS: [&str; 8] = [
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH",
+    "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+];
+
+static MOVE_DIR_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn validate_hook(hook: Option<&str>) -> Result<()> {
+    if let Some(value) = hook {
+        if value.contains('\0') || value.len() > MAX_HOOK_LEN {
+            return Err("Invalid launch hook command".into());
+        }
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Request {
@@ -74,16 +100,26 @@ pub async fn handle(request: Request) -> Result<Value> {
         Request::Save { values: v } => {
             if !(1..=128).contains(&v.max_concurrent_downloads)
                 || !(1..=128).contains(&v.max_concurrent_writes)
+                || v.custom_env_vars.len() > MAX_CUSTOM_ENV_VARS
                 || v.custom_env_vars.iter().any(|(key, value)| {
-                    key.is_empty()
+                    let trimmed_key = key.trim();
+                    trimmed_key.is_empty()
+                        || key.len() > MAX_ENV_KEY_LEN
+                        || value.len() > MAX_ENV_VALUE_LEN
                         || key.contains(['=', '\0'])
                         || value.contains('\0')
+                        || BLOCKED_ENV_VARS
+                            .iter()
+                            .any(|blocked| trimmed_key.eq_ignore_ascii_case(blocked))
                 })
             {
                 return Err(
                     "Invalid resource limits or environment variables".into()
                 );
             }
+            validate_hook(v.hooks.pre_launch.as_deref())?;
+            validate_hook(v.hooks.wrapper.as_deref())?;
+            validate_hook(v.hooks.post_exit.as_deref())?;
             let mut s = settings::get().await?;
             s.compact_instance_cards = v.compact_instance_cards;
             s.show_play_time = v.show_play_time;
@@ -121,11 +157,12 @@ pub async fn handle(request: Request) -> Result<Value> {
         Request::Locations => {
             let d = theseus::State::get().await?.directories.clone();
             let backups = theseus::prelude::app_db_backup_dir()?;
-            std::fs::create_dir_all(&backups)?;
+            tokio::fs::create_dir_all(&backups).await?;
             Ok(json!({ "data": d.config_dir, "backups": backups }))
         }
         Request::MoveDirectory { path } => {
-            let path = std::fs::canonicalize(path)?;
+            let _move_guard = MOVE_DIR_LOCK.lock().await;
+            let path = tokio::fs::canonicalize(path).await?;
             if !path.is_dir() {
                 return Err("Select an existing directory".into());
             }
@@ -141,7 +178,7 @@ pub async fn handle(request: Request) -> Result<Value> {
                 return Err("Close Minecraft and finish or cancel queued installations first".into());
             }
             let d = theseus::State::get().await?.directories.clone();
-            let source = std::fs::canonicalize(&d.config_dir)?;
+            let source = tokio::fs::canonicalize(&d.config_dir).await?;
             if path == source {
                 return Ok(json!(false));
             }

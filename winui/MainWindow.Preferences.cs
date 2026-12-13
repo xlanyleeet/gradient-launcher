@@ -192,6 +192,8 @@ public sealed partial class MainWindow
         var pre = Input("Перед запуском", values.hooks.pre_launch);
         var wrapper = Input("Команда-обгортка", values.hooks.wrapper);
         var post = Input("Після виходу", values.hooks.post_exit);
+        pre.Width = wrapper.Width = post.Width = double.NaN;
+        pre.MinWidth = wrapper.MinWidth = post.MinWidth = 240;
         Heading("Ліміти завантажень");
         var downloads = Input("Одночасні завантаження", values.max_concurrent_downloads.ToString());
         var writes = Input("Одночасні записи", values.max_concurrent_writes.ToString());
@@ -205,9 +207,11 @@ public sealed partial class MainWindow
             {
                 var variables = env.Text.Split(new[] { "\r\n", "\n", "\r" }, StringSplitOptions.RemoveEmptyEntries)
                     .Select(line => line.Split('=', 2)).ToArray();
-                if (variables.Any(pair => pair.Length != 2) ||
-                    !int.TryParse(downloads.Text, out var downloadValue) || !int.TryParse(writes.Text, out var writeValue))
-                    throw new FormatException(Tr("Змінні середовища · NAME=VALUE"));
+                if (variables.Any(pair => pair.Length != 2))
+                    throw new FormatException(Tr("Змінні середовища мають бути у форматі NAME=VALUE."));
+                if (!int.TryParse(downloads.Text, out var downloadValue) || downloadValue < 1 ||
+                    !int.TryParse(writes.Text, out var writeValue) || writeValue < 1)
+                    throw new FormatException(Tr("Ліміти завантажень мають бути цілими числами ≥ 1."));
                 static string? Command(string text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
                 var current = extraPreferences ?? values;
                 var next = current with
@@ -243,7 +247,7 @@ public sealed partial class MainWindow
             Tr("Унікальний контент · {0} МіБ", value.unique_bytes >> 20),
             Tr("Спільний контент · {0} МіБ", value.shared_bytes >> 20),
             Tr("Невикористано · {0} МіБ", value.unused_cache_bytes >> 20));
-        void AddAction(string label, Func<Task> action, bool refreshUsage = false)
+        void AddAction(string label, Func<Task<bool>> action, bool refreshUsage = false)
         {
             var button = new Button { Content = Tr(label), HorizontalAlignment = HorizontalAlignment.Right };
             button.Click += async (_, _) =>
@@ -255,18 +259,19 @@ public sealed partial class MainWindow
                 form.IsHitTestVisible = false;
                 button.IsEnabled = false;
                 status.Text = "";
+                var completed = false;
                 try
                 {
                     await Run(async () =>
                     {
                         try
                         {
-                            await action();
-                            if (refreshUsage) ShowUsage(await PreferenceCall<StorageUsage>(new { action = "store_usage" }));
+                            completed = await action();
+                            if (completed && refreshUsage) ShowUsage(await PreferenceCall<StorageUsage>(new { action = "store_usage" }));
                         }
                         catch (Exception error) { status.Text = error.Message; }
                     }, waitForCore: true);
-                    if (status.Text.Length == 0) status.Text = Tr("Дію виконано.");
+                    if (completed && status.Text.Length == 0) status.Text = Tr("Дію виконано.");
                 }
                 catch (Exception error) { status.Text = error.Message; }
                 finally
@@ -280,19 +285,7 @@ public sealed partial class MainWindow
             };
             form.Children.Add(button);
         }
-        var path = new TextBlock { Text = locations.data, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
-        form.Children.Add(path);
-        AddAction("Відкрити папку даних", () => OpenLocation(locations.data));
-        AddAction("Змінити папку даних…", async () =>
-        {
-            var picker = new FolderPicker();
-            picker.FileTypeFilter.Add("*");
-            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-            var folder = await picker.PickSingleFolderAsync();
-            if (folder != null && await PreferenceCall<bool>(new { action = "move_directory", path = folder.Path }))
-                status.Text = Tr("Нова папка застосовується після перезапуску Gradient.");
-        });
-        AddAction("Резервні копії бази", () => OpenLocation(locations.backups));
+        AddAction("Резервні копії бази", async () => { await OpenLocation(locations.backups); return true; });
         ShowUsage(usage);
         form.Children.Add(space);
         var limit = new NumberBox { Width = 144, Minimum = 0, Maximum = 1048576,
@@ -302,14 +295,16 @@ public sealed partial class MainWindow
         {
             if (!double.IsFinite(limit.Value)) throw new FormatException(Tr("Ліміт кешу (ГіБ)"));
             await PreferenceCall<JsonElement>(new { action = "store_limit", bytes = (ulong)(limit.Value * (1UL << 30)) });
+            return true;
         }, true);
-        AddAction("Очистити невикористаний контент", async () => { await PreferenceCall<ulong>(new { action = "store_cleanup" }); }, true);
+        AddAction("Очистити невикористаний контент", async () => { await PreferenceCall<ulong>(new { action = "store_cleanup" }); return true; }, true);
         AddAction("Перевірити й відновити файли", async () =>
         {
             var result = await PreferenceCall<StorageRepair>(new { action = "store_repair" });
             status.Text = Tr("Помилок під час перевірки: {0}", result.issues.Length);
+            return true;
         }, true);
-        AddAction("Очистити кеш каталогу", async () => { await PreferenceCall<JsonElement>(new { action = "clear_cache" }); });
+        AddAction("Очистити кеш каталогу", async () => { await PreferenceCall<JsonElement>(new { action = "clear_cache" }); return true; });
         form.Children.Add(new TextBlock { Text = Tr("Архів містить логи лаунчера й Minecraft."), TextWrapping = TextWrapping.Wrap });
         AddAction("Експорт діагностики…", async () =>
         {
@@ -317,7 +312,9 @@ public sealed partial class MainWindow
             picker.FileTypeChoices.Add("ZIP", new[] { ".zip" });
             InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
             var file = await picker.PickSaveFileAsync();
-            if (file != null) await PreferenceCall<bool>(new { action = "export_debug", path = file.Path });
+            if (file is null) return false;
+            await PreferenceCall<bool>(new { action = "export_debug", path = file.Path });
+            return true;
         });
         form.Children.Add(progress);
         form.Children.Add(status);

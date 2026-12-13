@@ -36,8 +36,10 @@ public sealed partial class MainWindow
         AddServerButton.IsEnabled = false;
         RefreshServersButton.IsEnabled = false;
         ServerRows.Children.Clear();
+        ServerRows.Children.Add(new ProgressRing { IsActive = true, Width = 24, Height = 24, HorizontalAlignment = HorizontalAlignment.Left });
         var servers = await core.Call<ServerEntry[]>(new { method = "servers", id = profile.id });
         if (SelectedProfile?.id != profile.id || !Equals(Details.SelectedItem, ServersTab)) return;
+        ServerRows.Children.Clear();
         loadedServers = servers;
         AddServerButton.IsEnabled = !profile.running && !profile.quarantined;
         RefreshServersButton.IsEnabled = servers.Length > 0;
@@ -71,9 +73,9 @@ public sealed partial class MainWindow
                 Height = 48,
                 CornerRadius = new CornerRadius(8),
                 Child = iconContainer,
-                Background = new SolidColorBrush(Color.FromArgb(24, 255, 255, 255)),
                 VerticalAlignment = VerticalAlignment.Center
             };
+            ApplyResourceStyle(iconFrame, "DynamicSubtleBorderStyle");
 
             var infoStack = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
             infoStack.Children.Add(new TextBlock
@@ -186,7 +188,7 @@ public sealed partial class MainWindow
                 {
                     var dialog = Editor(Tr("Видалити сервер?"), server.name, Tr("Видалити"));
                     dialog.DefaultButton = ContentDialogButton.Close;
-                    if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+                    if (await ShowDialogAsync(dialog) == ContentDialogResult.Primary)
                         await SaveServerChange(new { method = "remove_server", id = profile.id, server = server.id });
                 });
                 menu.Items.Add(editItem);
@@ -197,6 +199,7 @@ public sealed partial class MainWindow
                 Content = new FontIcon { Glyph = "\uE712", FontSize = 14 },
                 Flyout = menu
             };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(moreButton, Tr("Дії"));
             ToolTipService.SetToolTip(moreButton, Tr("Дії"));
             actions.Children.Add(moreButton);
 
@@ -228,10 +231,7 @@ public sealed partial class MainWindow
                 Margin = new Thickness(0, 0, 0, 4),
                 Child = cardGrid
             };
-            if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var cardBg) && cardBg is Brush bgBrush)
-                card.Background = bgBrush;
-            if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var cardStroke) && cardStroke is Brush strokeBrush)
-                card.BorderBrush = strokeBrush;
+            ApplyResourceStyle(card, "DynamicCardBorderStyle");
 
             ServerRows.Children.Add(card);
 
@@ -291,8 +291,12 @@ public sealed partial class MainWindow
             : Tr("Онлайн");
         if (result.ping is long ms)
         {
-            pingText.Text = $"· {ms} мс";
-            pingText.Foreground = new SolidColorBrush(color);
+            pingText.Text = $"· {ms} {Tr("мс")}";
+            ApplyResourceStyle(pingText, ms < 60
+                ? "DynamicSuccessTextStyle"
+                : ms < 150
+                    ? "DynamicCautionTextStyle"
+                    : "DynamicCriticalTextStyle");
             pingText.Visibility = Visibility.Visible;
         }
         else
@@ -378,7 +382,7 @@ public sealed partial class MainWindow
         name.TextChanged += (_, _) => Validate();
         address.TextChanged += (_, _) => Validate();
         Validate();
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        if (await ShowDialogAsync(dialog) == ContentDialogResult.Primary)
             await SaveServerChange(new { method = "save_server", id = profile.id, server = server?.id, name = name.Text, address = address.Text });
     }
 

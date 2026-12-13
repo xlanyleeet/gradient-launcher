@@ -4558,19 +4558,25 @@ dependencies = [
 
 [[package]]
 name = "gradient-core"
-version = "0.6.1"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
+ "flate2",
  "image",
  "reqwest 0.12.24",
+ "ring",
  "serde",
  "serde_json",
+ "sha2",
+ "sysinfo",
+ "tar",
  "tempfile",
  "theseus",
  "tokio",
  "tokio-util",
  "url",
  "uuid 1.23.3",
+ "zip 6.0.0",
 ]
 
 [[package]]

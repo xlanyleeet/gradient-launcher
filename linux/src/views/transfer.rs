@@ -9,17 +9,19 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use serde_json::json;
 
+use crate::i18n::tr;
 use crate::models::{ExportCandidate, ProfileGroup};
-use crate::views::AppContext;
+use crate::views::{AppContext, attach_escape_close};
 
 pub fn open_export_profile_dialog(ctx: &AppContext, profile_id: &str) {
     let dialog = adw::Window::builder()
-        .title("Експорт профілю (.mrpack)")
+        .title(&tr("Експорт профілю (.mrpack)"))
         .modal(true)
         .transient_for(&ctx.window)
         .default_width(480)
         .default_height(460)
         .build();
+    attach_escape_close(&dialog);
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
@@ -142,12 +144,13 @@ pub fn open_export_profile_dialog(ctx: &AppContext, profile_id: &str) {
 
 pub fn open_import_launcher_dialog(ctx: &AppContext) {
     let dialog = adw::Window::builder()
-        .title("Імпорт з іншого лаунчера")
+        .title(&tr("Імпорт з іншого лаунчера"))
         .modal(true)
         .transient_for(&ctx.window)
         .default_width(480)
         .default_height(420)
         .build();
+    attach_escape_close(&dialog);
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
@@ -185,78 +188,95 @@ pub fn open_import_launcher_dialog(ctx: &AppContext) {
     group.add(&instance_row);
     body.append(&group);
 
-    let import_btn = gtk4::Button::with_label("Імпортувати");
+    let import_btn = gtk4::Button::with_label(&tr("Імпортувати"));
     import_btn.add_css_class("suggested-action");
     import_btn.add_css_class("pill");
     import_btn.set_halign(Align::End);
     import_btn.set_sensitive(false);
     body.append(&import_btn);
 
-    toolbar.set_content(Some(&body));
+    let scroll = gtk4::ScrolledWindow::new();
+    scroll.set_vexpand(true);
+    scroll.set_child(Some(&body));
+    toolbar.set_content(Some(&scroll));
     dialog.set_content(Some(&toolbar));
 
     let chosen_base: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
 
+    let load_sources = {
+        let ctx = ctx.clone();
+        let chosen_base = chosen_base.clone();
+        let launcher_row = launcher_row.clone();
+        let instance_model = instance_model.clone();
+        let instance_row = instance_row.clone();
+        let import_btn = import_btn.clone();
+        move || {
+            let Some(path) = chosen_base.borrow().clone() else {
+                return;
+            };
+            let launcher = launchers
+                .get(launcher_row.selected() as usize)
+                .copied()
+                .unwrap_or("PrismLauncher")
+                .to_owned();
+            let ctx = ctx.clone();
+            let instance_model = instance_model.clone();
+            let instance_row = instance_row.clone();
+            let import_btn = import_btn.clone();
+            glib::spawn_future_local(async move {
+                match ctx
+                    .core
+                    .call::<Vec<String>>(json!({
+                        "method": "import_sources",
+                        "launcher": launcher,
+                        "base": path
+                    }))
+                    .await
+                {
+                    Ok(folders) if !folders.is_empty() => {
+                        let refs: Vec<&str> = folders.iter().map(String::as_str).collect();
+                        instance_model.splice(0, instance_model.n_items(), &refs);
+                        instance_row.set_sensitive(true);
+                        import_btn.set_sensitive(true);
+                    }
+                    Ok(_) => {
+                        let empty_msg = tr("Профілі не знайдено");
+                        instance_model.splice(
+                            0,
+                            instance_model.n_items(),
+                            &[empty_msg.as_str()],
+                        );
+                        instance_row.set_sensitive(false);
+                        import_btn.set_sensitive(false);
+                    }
+                    Err(err) => ctx.show_toast(&err),
+                }
+            });
+        }
+    };
+
+    {
+        let load_sources = load_sources.clone();
+        launcher_row.connect_selected_notify(move |_| load_sources());
+    }
+
     let ctx_pick = ctx.clone();
     let chosen_base_pick = chosen_base.clone();
     let folder_row_pick = folder_row.clone();
-    let launcher_row_pick = launcher_row.clone();
-    let instance_model_pick = instance_model.clone();
-    let instance_row_pick = instance_row.clone();
-    let import_btn_pick = import_btn.clone();
+    let load_sources_pick = load_sources.clone();
     pick_btn.connect_clicked(move |_| {
         let dlg = gtk4::FileDialog::builder()
-            .title("Виберіть папку лаунчера")
+            .title(&tr("Виберіть папку лаунчера"))
             .build();
-        let ctx = ctx_pick.clone();
         let chosen_base = chosen_base_pick.clone();
         let folder_row = folder_row_pick.clone();
-        let launcher_row = launcher_row_pick.clone();
-        let instance_model = instance_model_pick.clone();
-        let instance_row = instance_row_pick.clone();
-        let import_btn = import_btn_pick.clone();
+        let load_sources = load_sources_pick.clone();
         dlg.select_folder(Some(&ctx_pick.window), gio::Cancellable::NONE, move |res| {
             if let Ok(file) = res {
                 if let Some(path) = file.path() {
                     folder_row.set_subtitle(&path.display().to_string());
-                    *chosen_base.borrow_mut() = Some(path.clone());
-                    let launcher = launchers
-                        .get(launcher_row.selected() as usize)
-                        .copied()
-                        .unwrap_or("PrismLauncher")
-                        .to_owned();
-                    let ctx = ctx.clone();
-                    let instance_model = instance_model.clone();
-                    let instance_row = instance_row.clone();
-                    let import_btn = import_btn.clone();
-                    glib::spawn_future_local(async move {
-                        match ctx
-                            .core
-                            .call::<Vec<String>>(json!({
-                                "method": "import_sources",
-                                "launcher": launcher,
-                                "base": path
-                            }))
-                            .await
-                        {
-                            Ok(folders) if !folders.is_empty() => {
-                                let refs: Vec<&str> = folders.iter().map(String::as_str).collect();
-                                instance_model.splice(0, instance_model.n_items(), &refs);
-                                instance_row.set_sensitive(true);
-                                import_btn.set_sensitive(true);
-                            }
-                            Ok(_) => {
-                                instance_model.splice(
-                                    0,
-                                    instance_model.n_items(),
-                                    &["Профілі не знайдено"],
-                                );
-                                instance_row.set_sensitive(false);
-                                import_btn.set_sensitive(false);
-                            }
-                            Err(err) => ctx.show_toast(&err),
-                        }
-                    });
+                    *chosen_base.borrow_mut() = Some(path);
+                    load_sources();
                 }
             }
         });
@@ -281,6 +301,7 @@ pub fn open_import_launcher_dialog(ctx: &AppContext) {
             return;
         };
         btn.set_sensitive(false);
+        let btn_c = btn.clone();
         let ctx = ctx_imp.clone();
         let dialog_weak = dialog_weak.clone();
         glib::spawn_future_local(async move {
@@ -295,13 +316,16 @@ pub fn open_import_launcher_dialog(ctx: &AppContext) {
                 .await
             {
                 Ok(_) => {
-                    ctx.show_toast("Профіль імпортовано.");
+                    ctx.show_toast(&tr("Профіль імпортовано."));
                     ctx.refresh_library();
                     if let Some(d) = dialog_weak.upgrade() {
                         d.close();
                     }
                 }
-                Err(err) => ctx.show_toast(&err),
+                Err(err) => {
+                    btn_c.set_sensitive(true);
+                    ctx.show_toast(&err);
+                }
             }
         });
     });
@@ -311,12 +335,13 @@ pub fn open_import_launcher_dialog(ctx: &AppContext) {
 
 pub fn open_groups_dialog(ctx: &AppContext, profile_id: &str) {
     let dialog = adw::Window::builder()
-        .title("Групи профілю")
+        .title(&tr("Групи профілю"))
         .modal(true)
         .transient_for(&ctx.window)
         .default_width(400)
         .default_height(380)
         .build();
+    attach_escape_close(&dialog);
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());

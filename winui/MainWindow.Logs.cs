@@ -26,6 +26,7 @@ public sealed partial class MainWindow
     private string? crashActionKind;
     private string? crashModHint;
     private string rawLog = "";
+    private CancellationTokenSource? logSearchDebounceCts;
 
     private async void LogChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -58,7 +59,7 @@ public sealed partial class MainWindow
         {
             rawLog = output ?? "";
             var hasContent = !string.IsNullOrWhiteSpace(rawLog);
-            RenderFilteredLog();
+            RenderFilteredLog(autoScroll: source == liveLog);
             AnalyzeCrashButton.IsEnabled = hasContent;
             UploadLogButton.IsEnabled = hasContent;
             ClearLogsButton.IsEnabled = !profile.running;
@@ -70,17 +71,27 @@ public sealed partial class MainWindow
         }
     }
 
-    private void LogSearchChanged(object sender, TextChangedEventArgs e)
+    private async void LogSearchChanged(object sender, TextChangedEventArgs e)
     {
-        if (ready) RenderFilteredLog();
+        if (!ready) return;
+        logSearchDebounceCts?.Cancel();
+        logSearchDebounceCts?.Dispose();
+        var cts = logSearchDebounceCts = new CancellationTokenSource();
+        try
+        {
+            await Task.Delay(150, cts.Token);
+            if (!closed && !cts.Token.IsCancellationRequested)
+                RenderFilteredLog(autoScroll: false);
+        }
+        catch (OperationCanceledException) { }
     }
 
     private void LogLevelChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (ready) RenderFilteredLog();
+        if (ready) RenderFilteredLog(autoScroll: false);
     }
 
-    private void RenderFilteredLog()
+    private void RenderFilteredLog(bool autoScroll = false)
     {
         if (GameLog is null || LogSearchBox is null || LogLevelPicker is null) return;
         if (string.IsNullOrWhiteSpace(rawLog))
@@ -113,19 +124,27 @@ public sealed partial class MainWindow
             var filtered = string.Join("\n", lines);
             GameLog.Text = string.IsNullOrWhiteSpace(filtered) ? Tr("Нічого не знайдено.") : filtered;
         }
-        if (LogAutoScrollToggle.IsChecked == true && Equals(Details.SelectedItem, LogTab))
+        if (autoScroll && LogAutoScrollToggle.IsChecked == true && Equals(Details.SelectedItem, LogTab))
             LibraryPage.ChangeView(null, LibraryPage.ScrollableHeight, null, true);
     }
 
     private async void ClearLogsClick(object sender, RoutedEventArgs e)
     {
-        if (SelectedProfile is not { running: false } profile) return;
-        await ApplyProfileChange(new { method = "clear_logs", id = profile.id }, Tr("Логи очищено."));
-        rawLog = "";
-        logProfileId = null;
-        displayedLog = null;
-        CrashDoctorPanel.Visibility = Visibility.Collapsed;
-        RenderFilteredLog();
+        try
+        {
+            if (SelectedProfile is not { running: false } profile) return;
+            await ApplyProfileChange(new { method = "clear_logs", id = profile.id }, Tr("Логи очищено."));
+            rawLog = "";
+            logProfileId = null;
+            displayedLog = null;
+            CrashDoctorPanel.Visibility = Visibility.Collapsed;
+            RenderFilteredLog(autoScroll: false);
+        }
+        catch (Exception ex)
+        {
+            Program.WriteCrashLog("ClearLogsClick", ex);
+            ShowAppToast(ex.Message, InfoBarSeverity.Error);
+        }
     }
 
     private async void AnalyzeCrashClick(object sender, RoutedEventArgs e)
@@ -173,15 +192,23 @@ public sealed partial class MainWindow
 
     private async void CrashDoctorActionClick(object sender, RoutedEventArgs e)
     {
-        if (crashActionKind == "memory")
-            await OpenSettings();
-        else if (crashActionKind == "java")
-            ManageJava(sender, e);
-        else if (crashActionKind is "mod" or "dependency")
+        try
         {
-            if (!string.IsNullOrWhiteSpace(crashModHint))
-                ContentSearch.Text = crashModHint;
-            Details.SelectedItem = ContentTab;
+            if (crashActionKind == "memory")
+                await OpenSettings();
+            else if (crashActionKind == "java")
+                ManageJava(sender, e);
+            else if (crashActionKind is "mod" or "dependency")
+            {
+                if (!string.IsNullOrWhiteSpace(crashModHint))
+                    ContentSearch.Text = crashModHint;
+                Details.SelectedItem = ContentTab;
+            }
+        }
+        catch (Exception ex)
+        {
+            Program.WriteCrashLog("CrashDoctorActionClick", ex);
+            ShowAppToast(ex.Message, InfoBarSeverity.Error);
         }
     }
 

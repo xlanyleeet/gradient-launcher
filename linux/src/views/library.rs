@@ -1,4 +1,5 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gtk4::{Align, Orientation, gdk, gio, glib};
@@ -7,9 +8,10 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use serde_json::json;
 
-use crate::models::{Profile, QuickPlayItem};
+use crate::i18n::tr;
+use crate::models::{PreferencesValues, Profile, ProfileGroup, QuickPlayItem};
 use crate::views::transfer::open_import_launcher_dialog;
-use crate::views::{AppContext, loader_display_name, texture_from_path};
+use crate::views::{AppContext, attach_escape_close, loader_display_name, texture_from_path};
 
 #[derive(Clone)]
 pub struct LibraryView {
@@ -19,11 +21,23 @@ pub struct LibraryView {
     quick_box: gtk4::Box,
     flow_box: gtk4::FlowBox,
     list_box: gtk4::ListBox,
-    compact_mode: Rc<std::cell::Cell<bool>>,
+    cards_btn: gtk4::ToggleButton,
+    list_btn: gtk4::ToggleButton,
+    compact_mode: Rc<Cell<bool>>,
+    show_jump_in: Rc<Cell<bool>>,
+    show_play_time: Rc<Cell<bool>>,
+    last_quick_items: Rc<RefCell<Vec<QuickPlayItem>>>,
     empty_state: adw::StatusPage,
+    no_results_state: adw::StatusPage,
     scroll: gtk4::ScrolledWindow,
     filter: Rc<RefCell<String>>,
+    group_drop: gtk4::DropDown,
+    group_model: gtk4::StringList,
+    groups: Rc<RefCell<Vec<ProfileGroup>>>,
+    selected_group_id: Rc<RefCell<Option<String>>>,
     all_profiles: Rc<RefCell<Vec<Profile>>>,
+    cover_cache: Rc<RefCell<HashMap<String, Option<gdk::Texture>>>>,
+    icon_cache: Rc<RefCell<HashMap<String, gdk::Texture>>>,
 }
 
 impl LibraryView {
@@ -39,7 +53,7 @@ impl LibraryView {
         // Quick Play section
         let quick_section = gtk4::Box::new(Orientation::Vertical, 10);
         quick_section.set_visible(false);
-        let quick_title = gtk4::Label::new(Some("Швидкий перехід"));
+        let quick_title = gtk4::Label::new(Some(&tr("Швидкий перехід")));
         quick_title.add_css_class("title-4");
         quick_title.set_halign(Align::Start);
         quick_section.append(&quick_title);
@@ -53,19 +67,26 @@ impl LibraryView {
 
         // Profiles header
         let profiles_header = gtk4::Box::new(Orientation::Horizontal, 12);
-        let profiles_title = gtk4::Label::new(Some("Профілі"));
+        let profiles_title = gtk4::Label::new(Some(&tr("Профілі")));
         profiles_title.add_css_class("title-3");
         profiles_title.set_halign(Align::Start);
         profiles_title.set_hexpand(true);
         profiles_header.append(&profiles_title);
 
+        let group_model = gtk4::StringList::new(&[&tr("Усі групи")]);
+        let group_drop = gtk4::DropDown::builder()
+            .model(&group_model)
+            .visible(false)
+            .build();
+        profiles_header.append(&group_drop);
+
         let cards_btn = gtk4::ToggleButton::new();
         cards_btn.set_icon_name("view-grid-symbolic");
-        cards_btn.set_tooltip_text(Some("Картками"));
+        cards_btn.set_tooltip_text(Some(&tr("Картками")));
         cards_btn.set_active(true);
         let list_btn = gtk4::ToggleButton::new();
         list_btn.set_icon_name("view-list-symbolic");
-        list_btn.set_tooltip_text(Some("Списком"));
+        list_btn.set_tooltip_text(Some(&tr("Списком")));
         list_btn.set_group(Some(&cards_btn));
 
         let view_toggle_box = gtk4::Box::new(Orientation::Horizontal, 0);
@@ -100,26 +121,34 @@ impl LibraryView {
         // Empty state
         let empty_state = adw::StatusPage::builder()
             .icon_name("applications-games-symbolic")
-            .title("Бібліотека порожня")
-            .description("Створіть новий профіль Minecraft або імпортуйте модпак .mrpack.")
+            .title(&tr("Бібліотека порожня"))
+            .description(&tr("Створіть новий профіль Minecraft або імпортуйте модпак .mrpack."))
             .build();
         empty_state.set_vexpand(true);
         empty_state.set_visible(false);
 
+        let no_results_state = adw::StatusPage::builder()
+            .icon_name("system-search-symbolic")
+            .title(&tr("Нічого не знайдено"))
+            .description(&tr("Спробуйте змінити пошуковий запит."))
+            .build();
+        no_results_state.set_vexpand(true);
+        no_results_state.set_visible(false);
+
         let empty_actions = gtk4::Box::new(Orientation::Horizontal, 12);
         empty_actions.set_halign(Align::Center);
-        let empty_new = gtk4::Button::with_label("Створити профіль");
+        let empty_new = gtk4::Button::with_label(&tr("Створити профіль"));
         empty_new.add_css_class("suggested-action");
         empty_new.add_css_class("pill");
         let ctx_empty_new = ctx.clone();
         empty_new.connect_clicked(move |_| open_create_profile_dialog(&ctx_empty_new));
 
-        let empty_import = gtk4::Button::with_label("Імпортувати .mrpack");
+        let empty_import = gtk4::Button::with_label(&tr("Імпортувати .mrpack"));
         empty_import.add_css_class("pill");
         let ctx_empty_imp = ctx.clone();
         empty_import.connect_clicked(move |_| open_import_mrpack_dialog(&ctx_empty_imp));
 
-        let empty_launcher = gtk4::Button::with_label("Імпорт з лаунчера");
+        let empty_launcher = gtk4::Button::with_label(&tr("Імпорт з лаунчера"));
         empty_launcher.add_css_class("pill");
         let ctx_empty_lnch = ctx.clone();
         empty_launcher.connect_clicked(move |_| open_import_launcher_dialog(&ctx_empty_lnch));
@@ -131,8 +160,9 @@ impl LibraryView {
 
         root.append(&scroll);
         root.append(&empty_state);
+        root.append(&no_results_state);
 
-        let compact_mode = Rc::new(std::cell::Cell::new(false));
+        let compact_mode = Rc::new(Cell::new(false));
         let view = Self {
             root,
             ctx,
@@ -140,12 +170,40 @@ impl LibraryView {
             quick_box,
             flow_box,
             list_box,
+            cards_btn: cards_btn.clone(),
+            list_btn: list_btn.clone(),
             compact_mode,
+            show_jump_in: Rc::new(Cell::new(true)),
+            show_play_time: Rc::new(Cell::new(true)),
+            last_quick_items: Rc::new(RefCell::new(Vec::new())),
             empty_state,
+            no_results_state,
             scroll,
             filter: Rc::new(RefCell::new(String::new())),
+            group_drop: group_drop.clone(),
+            group_model,
+            groups: Rc::new(RefCell::new(Vec::new())),
+            selected_group_id: Rc::new(RefCell::new(None)),
             all_profiles: Rc::new(RefCell::new(Vec::new())),
+            cover_cache: Rc::new(RefCell::new(HashMap::new())),
+            icon_cache: Rc::new(RefCell::new(HashMap::new())),
         };
+        {
+            let v = view.clone();
+            group_drop.connect_selected_notify(move |drop| {
+                let sel = drop.selected();
+                let next_id = if sel == 0 {
+                    None
+                } else {
+                    v.groups
+                        .borrow()
+                        .get((sel - 1) as usize)
+                        .map(|g| g.id.clone())
+                };
+                *v.selected_group_id.borrow_mut() = next_id;
+                v.render_profiles();
+            });
+        }
         {
             let v = view.clone();
             cards_btn.connect_toggled(move |btn| {
@@ -176,7 +234,25 @@ impl LibraryView {
         self.render_profiles();
     }
 
+    pub fn apply_preferences(&self, prefs: &PreferencesValues) {
+        self.show_jump_in.set(prefs.show_jump_in);
+        let has_quick = !self.last_quick_items.borrow().is_empty();
+        self.quick_section.set_visible(prefs.show_jump_in && has_quick);
+        self.show_play_time.set(prefs.show_play_time);
+        if prefs.compact_instance_cards != self.compact_mode.get() {
+            if prefs.compact_instance_cards {
+                self.list_btn.set_active(true);
+            } else {
+                self.cards_btn.set_active(true);
+            }
+        } else {
+            self.render_profiles();
+        }
+    }
+
     pub fn refresh(&self) {
+        self.cover_cache.borrow_mut().clear();
+        self.icon_cache.borrow_mut().clear();
         let this = self.clone();
         glib::spawn_future_local(async move {
             let profiles_res = this.ctx.core.call::<Vec<Profile>>(json!({ "method": "library" })).await;
@@ -187,6 +263,33 @@ impl LibraryView {
                     this.render_profiles();
                 }
                 Err(err) => this.ctx.show_toast(&err),
+            }
+
+            if let Ok(groups) = this
+                .ctx
+                .core
+                .call::<Vec<ProfileGroup>>(json!({ "method": "groups" }))
+                .await
+            {
+                let prev_id = this.selected_group_id.borrow().clone();
+                let mut labels = vec![tr("Усі групи")];
+                for g in &groups {
+                    labels.push(g.name.clone());
+                }
+                let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                this.group_model.splice(0, this.group_model.n_items(), &refs);
+                this.group_drop.set_visible(!groups.is_empty());
+                let next_idx = prev_id
+                    .as_deref()
+                    .and_then(|pid| groups.iter().position(|g| g.id == pid))
+                    .map(|i| (i + 1) as u32)
+                    .unwrap_or(0);
+                *this.groups.borrow_mut() = groups;
+                if next_idx == 0 {
+                    *this.selected_group_id.borrow_mut() = None;
+                }
+                this.group_drop.set_selected(next_idx);
+                this.render_profiles();
             }
 
             if let Ok(quick) = this
@@ -201,14 +304,18 @@ impl LibraryView {
     }
 
     fn render_quick_play(&self, items: &[QuickPlayItem]) {
+        *self.last_quick_items.borrow_mut() = items.to_vec();
         while let Some(child) = self.quick_box.first_child() {
             self.quick_box.remove(&child);
         }
-        if items.is_empty() {
+        if items.is_empty() || !self.show_jump_in.get() {
             self.quick_section.set_visible(false);
-            return;
+            if items.is_empty() {
+                return;
+            }
+        } else {
+            self.quick_section.set_visible(true);
         }
-        self.quick_section.set_visible(true);
         for item in items {
             let btn = gtk4::Button::new();
             btn.add_css_class("flat");
@@ -272,21 +379,28 @@ impl LibraryView {
         }
 
         let query = self.filter.borrow().clone();
+        let selected_group = self.selected_group_id.borrow().clone();
         let profiles = self.all_profiles.borrow();
         let filtered: Vec<_> = profiles
             .iter()
             .filter(|p| {
-                query.is_empty()
+                let match_group = selected_group
+                    .as_deref()
+                    .is_none_or(|gid| p.group_ids.iter().any(|g| g == gid));
+                let match_query = query.is_empty()
                     || p.name.to_lowercase().contains(&query)
                     || p.version.to_lowercase().contains(&query)
-                    || p.loader.to_lowercase().contains(&query)
+                    || p.loader.to_lowercase().contains(&query);
+                match_group && match_query
             })
             .cloned()
             .collect();
 
         let is_completely_empty = profiles.is_empty();
-        self.scroll.set_visible(!is_completely_empty);
+        let no_matches = !is_completely_empty && filtered.is_empty();
+        self.scroll.set_visible(!is_completely_empty && !no_matches);
         self.empty_state.set_visible(is_completely_empty);
+        self.no_results_state.set_visible(no_matches);
 
         if self.compact_mode.get() {
             for profile in filtered {
@@ -301,6 +415,17 @@ impl LibraryView {
         }
     }
 
+    fn cached_icon_texture(&self, path: &str) -> Option<gdk::Texture> {
+        if let Some(tex) = self.icon_cache.borrow().get(path) {
+            return Some(tex.clone());
+        }
+        let tex = texture_from_path(path)?;
+        self.icon_cache
+            .borrow_mut()
+            .insert(path.to_owned(), tex.clone());
+        Some(tex)
+    }
+
     fn build_profile_list_row(&self, profile: Profile) -> adw::ActionRow {
         let subtitle = format!("Minecraft {} · {}", profile.version, loader_display_name(&profile.loader));
         let row = adw::ActionRow::builder()
@@ -308,7 +433,11 @@ impl LibraryView {
             .subtitle(&subtitle)
             .activatable(true)
             .build();
-        if let Some(tex) = profile.icon.as_deref().and_then(texture_from_path) {
+        if let Some(tex) = profile
+            .icon
+            .as_deref()
+            .and_then(|p| self.cached_icon_texture(p))
+        {
             let pic = gtk4::Picture::for_paintable(&tex);
             pic.set_size_request(32, 32);
             pic.set_content_fit(gtk4::ContentFit::Cover);
@@ -319,19 +448,36 @@ impl LibraryView {
         }
 
         if profile.running {
-            let running_pill = gtk4::Label::new(Some("Запущено"));
+            let running_pill = gtk4::Label::new(Some(&tr("Запущено")));
             running_pill.add_css_class("pill-badge");
             running_pill.add_css_class("badge-running");
             running_pill.set_valign(Align::Center);
             row.add_suffix(&running_pill);
         } else if let Some(last) = &profile.last_played {
             let formatted = crate::views::format_relative_date(last);
-            let last_lbl = gtk4::Label::new(Some(&formatted));
+            let display = if self.show_play_time.get() {
+                profile
+                    .play_seconds
+                    .filter(|&s| s >= 60)
+                    .map(|s| format!("{formatted} · {}", format_play_time(s)))
+                    .unwrap_or(formatted)
+            } else {
+                formatted
+            };
+            let last_lbl = gtk4::Label::new(Some(&display));
             last_lbl.set_tooltip_text(Some(last));
             last_lbl.add_css_class("caption");
             last_lbl.add_css_class("muted-label");
             last_lbl.set_valign(Align::Center);
             row.add_suffix(&last_lbl);
+        } else if self.show_play_time.get() {
+            if let Some(secs) = profile.play_seconds.filter(|&s| s >= 60) {
+                let pt_lbl = gtk4::Label::new(Some(&format_play_time(secs)));
+                pt_lbl.add_css_class("caption");
+                pt_lbl.add_css_class("muted-label");
+                pt_lbl.set_valign(Align::Center);
+                row.add_suffix(&pt_lbl);
+            }
         }
 
         let ctx_open = self.ctx.clone();
@@ -354,26 +500,43 @@ impl LibraryView {
         cover_pic.set_visible(false);
         card.append(&cover_pic);
 
-        {
-            let ctx_cov = self.ctx.clone();
-            let pid_cov = profile.id.clone();
-            let pic_c = cover_pic.clone();
-            glib::spawn_future_local(async move {
-                if let Ok(Some(path)) = ctx_cov
-                    .core
-                    .call::<Option<String>>(json!({ "method": "cover", "id": pid_cov }))
-                    .await
-                {
-                    if let Some(tex) = texture_from_path(&path) {
-                        pic_c.set_paintable(Some(&tex));
+        let cached_cover = self.cover_cache.borrow().get(&profile.id).cloned();
+        match cached_cover {
+            Some(Some(tex)) => {
+                cover_pic.set_paintable(Some(&tex));
+                cover_pic.set_visible(true);
+            }
+            Some(None) => {}
+            None => {
+                let ctx_cov = self.ctx.clone();
+                let pid_cov = profile.id.clone();
+                let pic_c = cover_pic.clone();
+                let cache_c = self.cover_cache.clone();
+                glib::spawn_future_local(async move {
+                    let tex_opt = if let Ok(Some(path)) = ctx_cov
+                        .core
+                        .call::<Option<String>>(json!({ "method": "cover", "id": pid_cov }))
+                        .await
+                    {
+                        texture_from_path(&path)
+                    } else {
+                        None
+                    };
+                    if let Some(ref tex) = tex_opt {
+                        pic_c.set_paintable(Some(tex));
                         pic_c.set_visible(true);
                     }
-                }
-            });
+                    cache_c.borrow_mut().insert(pid_cov, tex_opt);
+                });
+            }
         }
 
         let top = gtk4::Box::new(Orientation::Horizontal, 10);
-        if let Some(tex) = profile.icon.as_deref().and_then(texture_from_path) {
+        if let Some(tex) = profile
+            .icon
+            .as_deref()
+            .and_then(|p| self.cached_icon_texture(p))
+        {
             let pic = gtk4::Picture::for_paintable(&tex);
             pic.set_size_request(36, 36);
             pic.set_content_fit(gtk4::ContentFit::Cover);
@@ -407,7 +570,7 @@ impl LibraryView {
 
         let badges = gtk4::Box::new(Orientation::Horizontal, 6);
         if profile.running {
-            let running_pill = gtk4::Label::new(Some("Запущено"));
+            let running_pill = gtk4::Label::new(Some(&tr("Запущено")));
             running_pill.add_css_class("pill-badge");
             running_pill.add_css_class("badge-running");
             badges.append(&running_pill);
@@ -418,16 +581,32 @@ impl LibraryView {
             badges.append(&q_pill);
         } else if let Some(last) = &profile.last_played {
             let formatted = crate::views::format_relative_date(last);
-            let last_lbl = gtk4::Label::new(Some(&formatted));
+            let display = if self.show_play_time.get() {
+                profile
+                    .play_seconds
+                    .filter(|&s| s >= 60)
+                    .map(|s| format!("{formatted} · {}", format_play_time(s)))
+                    .unwrap_or(formatted)
+            } else {
+                formatted
+            };
+            let last_lbl = gtk4::Label::new(Some(&display));
             last_lbl.set_tooltip_text(Some(last));
             last_lbl.add_css_class("caption");
             last_lbl.add_css_class("muted-label");
             badges.append(&last_lbl);
+        } else if self.show_play_time.get() {
+            if let Some(secs) = profile.play_seconds.filter(|&s| s >= 60) {
+                let pt_lbl = gtk4::Label::new(Some(&format_play_time(secs)));
+                pt_lbl.add_css_class("caption");
+                pt_lbl.add_css_class("muted-label");
+                badges.append(&pt_lbl);
+            }
         }
         card.append(&badges);
 
         let actions = gtk4::Box::new(Orientation::Horizontal, 8);
-        let open_btn = gtk4::Button::with_label("Відкрити");
+        let open_btn = gtk4::Button::with_label(&tr("Відкрити"));
         open_btn.set_hexpand(true);
         let ctx_open = self.ctx.clone();
         let prof_open = profile.clone();
@@ -436,7 +615,11 @@ impl LibraryView {
         });
         actions.append(&open_btn);
 
-        let play_btn = gtk4::Button::with_label(if profile.running { "Зупинити" } else { "Грати" });
+        let play_btn = gtk4::Button::with_label(&if profile.running {
+            tr("Зупинити")
+        } else {
+            tr("Грати")
+        });
         if profile.running {
             play_btn.add_css_class("destructive-action");
         } else {
@@ -469,14 +652,30 @@ impl LibraryView {
     }
 }
 
+fn format_play_time(secs: u64) -> String {
+    let mins = secs / 60;
+    let hours = mins / 60;
+    let rem_mins = mins % 60;
+    if hours > 0 {
+        if rem_mins > 0 {
+            format!("{hours} {} {rem_mins} {}", tr("год"), tr("хв"))
+        } else {
+            format!("{hours} {}", tr("год"))
+        }
+    } else {
+        format!("{mins} {}", tr("хв"))
+    }
+}
+
 pub fn open_create_profile_dialog(ctx: &AppContext) {
     let dialog = adw::Window::builder()
-        .title("Новий профіль")
+        .title(&tr("Новий профіль"))
         .modal(true)
         .transient_for(&ctx.window)
         .default_width(440)
         .default_height(380)
         .build();
+    attach_escape_close(&dialog);
 
     let toolbar = adw::ToolbarView::new();
     let header = adw::HeaderBar::new();
@@ -504,8 +703,8 @@ pub fn open_create_profile_dialog(ctx: &AppContext) {
         .build();
     group.add(&version_row);
 
-    let loaders = ["vanilla", "fabric", "forge", "neoforge", "quilt"];
-    let loader_labels = ["Vanilla", "Fabric", "Forge", "NeoForge", "Quilt"];
+    let loaders = ["vanilla", "fabric", "forge", "neoforge", "quilt", "horizon"];
+    let loader_labels = ["Vanilla", "Fabric", "Forge", "NeoForge", "Quilt", "Horizon (Rust)"];
     let loader_model = gtk4::StringList::new(&loader_labels);
     let loader_row = adw::ComboRow::builder()
         .title("Завантажувач")
@@ -523,13 +722,16 @@ pub fn open_create_profile_dialog(ctx: &AppContext) {
 
     body.append(&group);
 
-    let create_btn = gtk4::Button::with_label("Створити профіль");
+    let create_btn = gtk4::Button::with_label(&tr("Створити профіль"));
     create_btn.add_css_class("suggested-action");
     create_btn.add_css_class("pill");
     create_btn.set_halign(Align::End);
     body.append(&create_btn);
 
-    toolbar.set_content(Some(&body));
+    let scroll = gtk4::ScrolledWindow::new();
+    scroll.set_vexpand(true);
+    scroll.set_child(Some(&body));
+    toolbar.set_content(Some(&scroll));
     dialog.set_content(Some(&toolbar));
 
     let load_versions = {
@@ -729,11 +931,12 @@ pub fn open_import_mrpack_dialog(ctx: &AppContext) {
 
 pub fn open_add_profile_window(ctx: &AppContext) {
     let win = adw::Window::builder()
-        .title("Додати профіль")
+        .title(&tr("Додати профіль"))
         .modal(true)
         .transient_for(&ctx.window)
         .default_width(470)
         .build();
+    attach_escape_close(&win);
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
@@ -844,7 +1047,10 @@ pub fn open_add_profile_window(ctx: &AppContext) {
     });
     body.add_controller(drop_target);
 
-    toolbar.set_content(Some(&body));
+    let scroll = gtk4::ScrolledWindow::new();
+    scroll.set_vexpand(true);
+    scroll.set_child(Some(&body));
+    toolbar.set_content(Some(&scroll));
     win.set_content(Some(&toolbar));
     win.present();
 }

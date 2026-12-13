@@ -2,8 +2,48 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:Gradient"
         xmlns:animated="using:Microsoft.UI.Xaml.Controls.AnimatedVisuals" Title="Gradient Launcher">
     <Grid x:Name="Layout" Loaded="Start" AllowDrop="True" DragOver="OnWindowDragOver" Drop="OnWindowDrop" KeyboardAcceleratorPlacementMode="Hidden">
+        <Grid.Resources>
+            <Style x:Key="DynamicCardBorderStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
+            </Style>
+            <Style x:Key="DynamicSubtleBorderStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}"/>
+            </Style>
+            <Style x:Key="DynamicCardButtonStyle" TargetType="Button">
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
+            </Style>
+            <Style x:Key="DynamicAccentBorderStyle" TargetType="Border">
+                <Setter Property="BorderBrush" Value="{ThemeResource AccentFillColorDefaultBrush}"/>
+            </Style>
+            <Style x:Key="DynamicAccentFillBorderStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource AccentFillColorDefaultBrush}"/>
+            </Style>
+            <Style x:Key="DynamicAccentTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+            </Style>
+            <Style x:Key="DynamicAccentIconButtonStyle" TargetType="Button">
+                <Setter Property="Foreground" Value="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+            </Style>
+            <Style x:Key="DynamicAttentionBorderStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource SystemFillColorAttentionBackgroundBrush}"/>
+            </Style>
+            <Style x:Key="DynamicCriticalTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCriticalBrush}"/>
+            </Style>
+            <Style x:Key="DynamicSuccessTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorSuccessBrush}"/>
+            </Style>
+            <Style x:Key="DynamicCautionTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCautionBrush}"/>
+            </Style>
+        </Grid.Resources>
         <Grid.KeyboardAccelerators>
             <KeyboardAccelerator Key="K" Modifiers="Control" Invoked="OpenCommandPalette"/>
+            <KeyboardAccelerator Key="F" Modifiers="Control" Invoked="FocusSearchShortcut"/>
+            <KeyboardAccelerator Key="F5" Invoked="RefreshShortcut"/>
+            <KeyboardAccelerator Key="Left" Modifiers="Menu" Invoked="BackShortcut"/>
         </Grid.KeyboardAccelerators>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -73,14 +113,24 @@
                     </Button>
                 </StackPanel>
         </Grid>
-        <InfoBar x:Name="UpdateBanner" Grid.Row="1" IsOpen="False" Visibility="Collapsed" Closed="UpdateBannerClosed"
-                 IsClosable="True" Severity="Informational"
-                 Margin="12,0,12,8" Title="{local:Translate Key='Доступно оновлення Gradient'}">
-            <InfoBar.ActionButton>
-                <Button x:Name="UpdateBannerButton" Content="{local:Translate Key='Оновити'}"
-                        Style="{StaticResource AccentButtonStyle}" Click="InstallPendingUpdateClick"/>
-            </InfoBar.ActionButton>
-        </InfoBar>
+        <StackPanel Grid.Row="1">
+            <InfoBar x:Name="CoreStatusBanner" IsOpen="False" Visibility="Collapsed" Closed="CoreStatusBannerClosed"
+                     IsClosable="True" Severity="Warning"
+                     Margin="12,0,12,8" Title="{local:Translate Key='Інший процес Gradient уже працює'}">
+                <InfoBar.ActionButton>
+                    <Button x:Name="CoreStatusRetryButton" Content="{local:Translate Key='Спробувати знову'}"
+                            Style="{StaticResource AccentButtonStyle}" Click="RetryCoreConnectionClick"/>
+                </InfoBar.ActionButton>
+            </InfoBar>
+            <InfoBar x:Name="UpdateBanner" IsOpen="False" Visibility="Collapsed" Closed="UpdateBannerClosed"
+                     IsClosable="True" Severity="Informational"
+                     Margin="12,0,12,8" Title="{local:Translate Key='Доступно оновлення Gradient'}">
+                <InfoBar.ActionButton>
+                    <Button x:Name="UpdateBannerButton" Content="{local:Translate Key='Оновити'}"
+                            Style="{StaticResource AccentButtonStyle}" Click="InstallPendingUpdateClick"/>
+                </InfoBar.ActionButton>
+            </InfoBar>
+        </StackPanel>
         <NavigationView x:Name="Navigation" Grid.Row="2"
                         PaneDisplayMode="LeftCompact" IsPaneOpen="False" CompactPaneLength="56" OpenPaneLength="240"
                         IsBackButtonVisible="Collapsed" IsPaneToggleButtonVisible="False"
@@ -139,8 +189,12 @@
                                     ToolTipService.ToolTip="{local:Translate Key='Налаштування'}"/>
             </NavigationView.FooterMenuItems>
             <Grid x:Name="LibrarySurface">
-                <ScrollViewer x:Name="LibraryHome" VerticalScrollBarVisibility="Auto" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
-                    <StackPanel Padding="24" Spacing="16">
+                <Grid x:Name="LibraryHome" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <StackPanel Padding="24,24,24,14" Spacing="14">
                         <StackPanel x:Name="QuickSection" Spacing="10" Visibility="Collapsed">
                             <TextBlock Text="{local:Translate Key='Швидкий перехід'}" Style="{StaticResource SubtitleTextBlockStyle}"/>
                             <GridView x:Name="QuickPlayCards" SelectionMode="None" IsItemClickEnabled="True" ItemClick="OpenQuickPlay"
@@ -168,15 +222,17 @@
                                                               Visibility="{Binding PlaceholderVisibility}"
                                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                                     <Image Source="{Binding IconSource}" Stretch="UniformToFill"
-                                                           Visibility="{Binding IconVisibility}"/>
+                                                           Visibility="{Binding IconVisibility}"
+                                                           AutomationProperties.AccessibilityView="Raw"/>
                                                 </Grid>
                                             </Border>
                                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                                 <TextBlock Text="{Binding name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                                                 <TextBlock Text="{Binding Subtitle}" Style="{StaticResource CaptionTextBlockStyle}"
-                                                           Opacity="0.72" TextTrimming="CharacterEllipsis"/>
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
                                             </StackPanel>
-                                            <FontIcon Grid.Column="2" Glyph="&#xE768;" FontSize="12" Opacity="0.65"
+                                            <FontIcon Grid.Column="2" Glyph="&#xE768;" FontSize="12"
+                                                      Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                                       VerticalAlignment="Center"/>
                                         </Grid>
                                     </Border>
@@ -205,41 +261,43 @@
                         </Grid>
                         <ProgressBar x:Name="StartupProgress" IsIndeterminate="True"
                                      AutomationProperties.Name="{local:Translate Key='Завантажуємо бібліотеку…'}"/>
-                        <GridView x:Name="LibraryCards" SelectionMode="None" IsItemClickEnabled="True" ItemClick="OpenLibraryProfile">
-                            <GridView.ItemTemplate>
-                                <DataTemplate>
-                                    <StackPanel Width="144" Padding="10" Spacing="7" CornerRadius="12"
-                                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                                RightTapped="LibraryProfileRightTapped">
-                                        <Grid Height="108">
-                                            <SymbolIcon Symbol="Library"/>
-                                            <Image Source="{Binding IconSource}" Stretch="Uniform"/>
-                                        </Grid>
-                                        <TextBlock Text="{Binding name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock Text="{Binding GameLabel}" Style="{StaticResource CaptionTextBlockStyle}"/>
-                                    </StackPanel>
-                                </DataTemplate>
-                            </GridView.ItemTemplate>
-                        </GridView>
-                        <ListView x:Name="CompactLibrary" Visibility="Collapsed" SelectionMode="None"
-                                  IsItemClickEnabled="True" ItemClick="OpenLibraryProfile">
-                            <ListView.ItemTemplate>
-                                <DataTemplate>
-                                    <StackPanel Orientation="Horizontal" Spacing="12" Padding="6"
-                                                RightTapped="LibraryProfileRightTapped">
-                                        <Image Width="32" Height="32" Source="{Binding IconSource}"/>
-                                        <StackPanel>
-                                            <TextBlock Text="{Binding name}" FontWeight="SemiBold"/>
-                                            <TextBlock Text="{Binding GameLabel}" Style="{StaticResource CaptionTextBlockStyle}"/>
-                                        </StackPanel>
-                                    </StackPanel>
-                                </DataTemplate>
-                            </ListView.ItemTemplate>
-                        </ListView>
                         <TextBlock x:Name="LibraryStatus" TextWrapping="Wrap"/>
                         <Button x:Name="CopyLibraryDetails" Visibility="Collapsed" Content="{local:Translate Key='Копіювати'}" Click="CopyStatusDetails"/>
                     </StackPanel>
-                </ScrollViewer>
+                    <GridView x:Name="LibraryCards" Grid.Row="1" Padding="24,0,24,24" SelectionMode="None" IsItemClickEnabled="True" ItemClick="OpenLibraryProfile">
+                        <GridView.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Width="144" Padding="10" Spacing="7" CornerRadius="12"
+                                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                            RightTapped="LibraryProfileRightTapped">
+                                    <Grid Height="108">
+                                        <SymbolIcon Symbol="Library"/>
+                                        <Image Source="{Binding IconSource}" Stretch="Uniform"
+                                               AutomationProperties.AccessibilityView="Raw"/>
+                                    </Grid>
+                                    <TextBlock Text="{Binding name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Text="{Binding GameLabel}" Style="{StaticResource CaptionTextBlockStyle}"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </GridView.ItemTemplate>
+                    </GridView>
+                    <ListView x:Name="CompactLibrary" Grid.Row="1" Padding="24,0,24,24" Visibility="Collapsed" SelectionMode="None"
+                              IsItemClickEnabled="True" ItemClick="OpenLibraryProfile">
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Orientation="Horizontal" Spacing="12" Padding="6"
+                                            RightTapped="LibraryProfileRightTapped">
+                                    <Image Width="32" Height="32" Source="{Binding IconSource}"
+                                           AutomationProperties.AccessibilityView="Raw"/>
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding name}" FontWeight="SemiBold"/>
+                                        <TextBlock Text="{Binding GameLabel}" Style="{StaticResource CaptionTextBlockStyle}"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                </Grid>
                 <ScrollViewer x:Name="LibraryPage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                     <StackPanel>
                         <Grid Height="350">
@@ -258,7 +316,7 @@
                                 <TextBlock x:Name="Heading" Text="{local:Translate Key='Бібліотека'}" FontSize="42" FontWeight="Bold" TextWrapping="Wrap"/>
                                 <TextBlock x:Name="HeroSubtitle" FontSize="13" FontWeight="SemiBold" Opacity="0.82"/>
                                 <StackPanel Orientation="Horizontal" Spacing="10">
-                                    <Button x:Name="PlayButton" Background="#112C2B" Foreground="White" Content="{local:Translate Key='▶  Грати'}"
+                                    <Button x:Name="PlayButton" Style="{StaticResource AccentButtonStyle}" Content="{local:Translate Key='▶  Грати'}"
                                             Click="Play" IsEnabled="False" Height="40" Padding="28,0" CornerRadius="20" FontWeight="SemiBold"/>
                                     <Button x:Name="ProfileFolderButton" Width="40" Height="40" Padding="0" CornerRadius="20"
                                             Click="OpenProfileFolder" IsEnabled="False"
@@ -300,24 +358,24 @@
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Spacing="3">
-                                        <TextBlock Text="MINECRAFT" FontSize="10" CharacterSpacing="60" Opacity="0.58" FontWeight="SemiBold"/>
-                                        <TextBlock x:Name="StatVersion" FontSize="16" FontWeight="SemiBold" Text="—"/>
+                                        <TextBlock Text="MINECRAFT" FontSize="10" CharacterSpacing="60" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="StatVersion" FontSize="16" FontWeight="SemiBold" Text="—" TextTrimming="CharacterEllipsis"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Spacing="3">
-                                        <TextBlock Text="{local:Translate Key='ЗАВАНТАЖУВАЧ'}" FontSize="10" CharacterSpacing="60" Opacity="0.58" FontWeight="SemiBold"/>
-                                        <TextBlock x:Name="StatLoader" FontSize="16" FontWeight="SemiBold" Text="—"/>
+                                        <TextBlock Text="{local:Translate Key='ЗАВАНТАЖУВАЧ'}" FontSize="10" CharacterSpacing="60" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="StatLoader" FontSize="16" FontWeight="SemiBold" Text="—" TextTrimming="CharacterEllipsis"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="2" Spacing="3">
-                                        <TextBlock Text="{local:Translate Key='ЧАС ГРИ'}" FontSize="10" CharacterSpacing="60" Opacity="0.58" FontWeight="SemiBold"/>
-                                        <TextBlock x:Name="StatPlaytime" FontSize="16" FontWeight="SemiBold" Text="—"/>
+                                        <TextBlock Text="{local:Translate Key='ЧАС ГРИ'}" FontSize="10" CharacterSpacing="60" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="StatPlaytime" FontSize="16" FontWeight="SemiBold" Text="—" TextTrimming="CharacterEllipsis"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="3" Spacing="3">
-                                        <TextBlock Text="{local:Translate Key='ОСТАННІЙ ЗАПУСК'}" FontSize="10" CharacterSpacing="60" Opacity="0.58" FontWeight="SemiBold"/>
-                                        <TextBlock x:Name="StatLastPlayed" FontSize="16" FontWeight="SemiBold" Text="—"/>
+                                        <TextBlock Text="{local:Translate Key='ОСТАННІЙ ЗАПУСК'}" FontSize="10" CharacterSpacing="60" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="StatLastPlayed" FontSize="16" FontWeight="SemiBold" Text="—" TextTrimming="CharacterEllipsis"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="4" Spacing="3">
-                                        <TextBlock Text="{local:Translate Key='РОЗМІР'}" FontSize="10" CharacterSpacing="60" Opacity="0.58" FontWeight="SemiBold"/>
-                                        <TextBlock x:Name="StatSize" FontSize="16" FontWeight="SemiBold" Text="—"/>
+                                        <TextBlock Text="{local:Translate Key='РОЗМІР'}" FontSize="10" CharacterSpacing="60" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="StatSize" FontSize="16" FontWeight="SemiBold" Text="—" TextTrimming="CharacterEllipsis"/>
                                     </StackPanel>
                                 </Grid>
                             </Border>
@@ -333,7 +391,8 @@
                                                 <ColumnDefinition Width="Auto"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBox x:Name="ContentSearch" PlaceholderText="{local:Translate Key='Пошук контенту'}" TextChanged="ChangeContentSearch"/>
+                                            <TextBox x:Name="ContentSearch" PlaceholderText="{local:Translate Key='Пошук контенту'}"
+                                                     AutomationProperties.Name="{local:Translate Key='Пошук контенту'}" TextChanged="ChangeContentSearch"/>
                                             <ComboBox x:Name="ContentKindFilter" Grid.Column="1" SelectedIndex="0" SelectionChanged="ChangeContentKindFilter"
                                                       AutomationProperties.Name="{local:Translate Key='Фільтр контенту'}">
                                                 <ComboBoxItem Content="{local:Translate Key='Усі'}" Tag="all"/>
@@ -360,28 +419,41 @@
                                 </PivotItem>
                                 <PivotItem x:Name="LogTab" Header="{local:Translate Key='Логи'}">
                                     <StackPanel Spacing="12" Padding="0,14,0,0">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
                                             <ComboBox x:Name="LogPicker" Header="{local:Translate Key='Джерело логу'}" DisplayMemberPath="Label"
-                                                      SelectionChanged="LogChanged" IsEnabled="False" MaxWidth="380"/>
-                                            <Button x:Name="AnalyzeCrashButton" Content="{local:Translate Key='Аналіз збою'}" Click="AnalyzeCrashClick"
+                                                      SelectionChanged="LogChanged" IsEnabled="False" HorizontalAlignment="Stretch"/>
+                                            <Button x:Name="AnalyzeCrashButton" Grid.Column="1" Content="{local:Translate Key='Аналіз збою'}" Click="AnalyzeCrashClick"
                                                     VerticalAlignment="Bottom" IsEnabled="False"/>
-                                            <Button x:Name="UploadLogButton" Content="{local:Translate Key='Завантажити на mclo.gs'}" Click="UploadLogClick"
+                                            <Button x:Name="UploadLogButton" Grid.Column="2" Content="{local:Translate Key='Завантажити на mclo.gs'}" Click="UploadLogClick"
                                                     VerticalAlignment="Bottom" IsEnabled="False"/>
-                                            <Button x:Name="ClearLogsButton" Content="{local:Translate Key='Очистити логи'}" Click="ClearLogsClick"
+                                            <Button x:Name="ClearLogsButton" Grid.Column="3" Content="{local:Translate Key='Очистити логи'}" Click="ClearLogsClick"
                                                     VerticalAlignment="Bottom" IsEnabled="False"/>
-                                        </StackPanel>
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <TextBox x:Name="LogSearchBox" Width="260" PlaceholderText="{local:Translate Key='Пошук у лозі'}"
+                                        </Grid>
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="130"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBox x:Name="LogSearchBox" PlaceholderText="{local:Translate Key='Пошук у лозі'}"
+                                                     AutomationProperties.Name="{local:Translate Key='Пошук у лозі'}"
                                                      TextChanged="LogSearchChanged"/>
-                                            <ComboBox x:Name="LogLevelPicker" SelectedIndex="0" Width="130" SelectionChanged="LogLevelChanged">
+                                            <ComboBox x:Name="LogLevelPicker" Grid.Column="1" SelectedIndex="0" HorizontalAlignment="Stretch"
+                                                      AutomationProperties.Name="{local:Translate Key='Рівень'}" SelectionChanged="LogLevelChanged">
                                                 <ComboBoxItem Content="{local:Translate Key='Усі'}" Tag="all"/>
                                                 <ComboBoxItem Content="INFO" Tag="info"/>
                                                 <ComboBoxItem Content="WARN" Tag="warn"/>
                                                 <ComboBoxItem Content="ERROR" Tag="error"/>
                                             </ComboBox>
-                                            <CheckBox x:Name="LogAutoScrollToggle" Content="{local:Translate Key='Автопрокрутка'}"
+                                            <CheckBox x:Name="LogAutoScrollToggle" Grid.Column="2" Content="{local:Translate Key='Автопрокрутка'}"
                                                       IsChecked="True" VerticalAlignment="Center"/>
-                                        </StackPanel>
+                                        </Grid>
                                         <HyperlinkButton x:Name="UploadedLogLink" Visibility="Collapsed"/>
                                         <Border x:Name="CrashDoctorPanel" Visibility="Collapsed" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="14,10">
@@ -431,6 +503,7 @@
                                             </ScrollViewer>
                                             <TextBox x:Name="FileSearch" Grid.Column="2" Width="210"
                                                      PlaceholderText="{local:Translate Key='Пошук файлів'}"
+                                                     AutomationProperties.Name="{local:Translate Key='Пошук файлів'}"
                                                      TextChanged="ChangeFileSearch"/>
                                             <Button Grid.Column="3" Width="34" Height="34" Padding="0"
                                                     Click="OpenProfileFolder"
@@ -776,7 +849,8 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <AutoSuggestBox x:Name="DiscoverQuery" PlaceholderText="{local:Translate Key='Знайти на Modrinth'}" QueryIcon="Find"
+                            <AutoSuggestBox x:Name="DiscoverQuery" PlaceholderText="{local:Translate Key='Знайти на Modrinth'}"
+                                            AutomationProperties.Name="{local:Translate Key='Знайти на Modrinth'}" QueryIcon="Find"
                                             QuerySubmitted="DiscoverSearch"/>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
                                 <Button Content="{local:Translate Key='Пошук'}" Click="DiscoverSearchClick"/>
@@ -786,17 +860,22 @@
                         <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1" CornerRadius="8" Padding="14,10">
-                            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                                <ComboBox x:Name="DiscoverSort" Header="{local:Translate Key='Сортувати'}" Width="180" SelectedIndex="0">
+                            <Grid ColumnSpacing="10" VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ComboBox x:Name="DiscoverSort" Header="{local:Translate Key='Сортувати'}" HorizontalAlignment="Stretch" SelectedIndex="0">
                                     <ComboBoxItem Content="{local:Translate Key='Автоматично'}"/>
                                     <ComboBoxItem x:Name="DiscoverPopularity" Content="{local:Translate Key='За завантаженнями'}" Tag="downloads"/>
                                     <ComboBoxItem Content="{local:Translate Key='Найновіші'}" Tag="newest"/>
                                     <ComboBoxItem Content="{local:Translate Key='Нещодавно оновлені'}" Tag="updated"/>
                                 </ComboBox>
-                                <StackPanel x:Name="DiscoverPackFilters" Orientation="Horizontal" Spacing="12">
-                                    <TextBox x:Name="DiscoverGameVersion" Header="{local:Translate Key='Версія Minecraft'}" Width="160"
+                                <StackPanel x:Name="DiscoverPackFilters" Grid.Column="1" Orientation="Horizontal" Spacing="10">
+                                    <TextBox x:Name="DiscoverGameVersion" Header="{local:Translate Key='Версія Minecraft'}" Width="140"
                                              PlaceholderText="{local:Translate Key='Наприклад, 1.21.1'}"/>
-                                    <ComboBox x:Name="DiscoverLoader" Header="{local:Translate Key='Завантажувач'}" Width="140" SelectedIndex="0">
+                                    <ComboBox x:Name="DiscoverLoader" Header="{local:Translate Key='Завантажувач'}" Width="125" SelectedIndex="0">
                                         <ComboBoxItem Content="{local:Translate Key='Усі'}"/>
                                         <ComboBoxItem Content="Fabric" Tag="fabric"/>
                                         <ComboBoxItem Content="Forge" Tag="forge"/>
@@ -804,9 +883,9 @@
                                         <ComboBoxItem Content="Quilt" Tag="quilt"/>
                                     </ComboBox>
                                 </StackPanel>
-                                <Button Content="{local:Translate Key='Застосувати'}" Style="{StaticResource AccentButtonStyle}"
+                                <Button Grid.Column="2" Content="{local:Translate Key='Застосувати'}" Style="{StaticResource AccentButtonStyle}"
                                         VerticalAlignment="Bottom" Click="DiscoverSearchClick"/>
-                            </StackPanel>
+                            </Grid>
                         </Border>
                     </StackPanel>
                     <ListView x:Name="DiscoverResults" Grid.Row="2" IsItemClickEnabled="True"
@@ -881,38 +960,40 @@
                         <ColumnDefinition Width="300"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
-                    <StackPanel Spacing="12">
-                        <TextBlock Text="{local:Translate Key='Вибір скіна'}" FontSize="22" FontWeight="SemiBold"/>
-                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1" CornerRadius="14" Padding="10,5" HorizontalAlignment="Center">
-                            <TextBlock x:Name="SkinsPlayerName" FontWeight="SemiBold"/>
-                        </Border>
-                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1" CornerRadius="14" Height="340">
-                            <WebView2 x:Name="Skin3DWebView"/>
-                        </Border>
-                        <TextBlock Text="{local:Translate Key='Перетягніть для обертання'}"
-                                   HorizontalAlignment="Center" Opacity="0.65" FontSize="12"/>
-                        <ComboBox x:Name="SkinModelPicker" Header="{local:Translate Key='Модель'}"
-                                  SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="SkinModelChanged">
-                            <ComboBoxItem Content="{local:Translate Key='Класична'}"/>
-                            <ComboBoxItem Content="{local:Translate Key='Тонкі руки'}"/>
-                        </ComboBox>
-                        <Button x:Name="SkinApplyButton" Content="{local:Translate Key='Застосувати'}"
-                                Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"
-                                Visibility="Collapsed" Click="ApplyDraftSkinClick"/>
-                        <Button x:Name="SkinChooseButton" Content="{local:Translate Key='Вибрати PNG…'}"
-                                HorizontalAlignment="Stretch" Click="ChooseSkinClick"/>
-                        <Button x:Name="SkinResetButton" Content="{local:Translate Key='Скинути скін і плащ'}"
-                                HorizontalAlignment="Stretch" Click="ResetSkinClick"/>
-                    </StackPanel>
+                    <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto" Padding="0,0,4,0">
+                        <StackPanel Spacing="12">
+                            <TextBlock Text="{local:Translate Key='Вибір скіна'}" FontSize="22" FontWeight="SemiBold"/>
+                            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1" CornerRadius="14" Padding="10,5" HorizontalAlignment="Center">
+                                <TextBlock x:Name="SkinsPlayerName" FontWeight="SemiBold"/>
+                            </Border>
+                            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1" CornerRadius="14" Height="340">
+                                <WebView2 x:Name="Skin3DWebView"/>
+                            </Border>
+                            <TextBlock Text="{local:Translate Key='Перетягніть для обертання'}"
+                                       HorizontalAlignment="Center" Opacity="0.65" FontSize="12"/>
+                            <ComboBox x:Name="SkinModelPicker" Header="{local:Translate Key='Модель'}"
+                                      SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="SkinModelChanged">
+                                <ComboBoxItem Content="{local:Translate Key='Класична'}"/>
+                                <ComboBoxItem Content="{local:Translate Key='Тонкі руки'}"/>
+                            </ComboBox>
+                            <Button x:Name="SkinApplyButton" Content="{local:Translate Key='Застосувати'}"
+                                    Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"
+                                    Visibility="Collapsed" Click="ApplyDraftSkinClick"/>
+                            <Button x:Name="SkinChooseButton" Content="{local:Translate Key='Вибрати PNG…'}"
+                                    HorizontalAlignment="Stretch" Click="ChooseSkinClick"/>
+                            <Button x:Name="SkinResetButton" Content="{local:Translate Key='Скинути скін і плащ'}"
+                                    HorizontalAlignment="Stretch" Click="ResetSkinClick"/>
+                        </StackPanel>
+                    </ScrollViewer>
                     <ScrollViewer Grid.Column="1">
                         <StackPanel x:Name="SkinSectionsHost" Spacing="16" Padding="0,0,4,24"/>
                     </ScrollViewer>
-                    <InfoBar x:Name="SkinStatusToast" Grid.ColumnSpan="2" IsOpen="False" Visibility="Collapsed" Closed="SkinStatusToastClosed" IsClosable="True"
-                             HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,8" MaxWidth="460"/>
+                    <InfoBar x:Name="SkinStatusToast" Grid.Column="1" IsOpen="False" Visibility="Collapsed" Closed="SkinStatusToastClosed" IsClosable="True"
+                             HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,0,4,8" MaxWidth="420"/>
                 </Grid>
                 <ScrollViewer x:Name="ProfileSettingsPage" Visibility="Collapsed" HorizontalContentAlignment="Stretch"
                               VerticalScrollBarVisibility="Auto"
@@ -942,7 +1023,9 @@
                                                 Background="{ThemeResource SubtleFillColorSecondaryBrush}">
                                             <Image x:Name="ProfileSettingsIcon" Stretch="UniformToFill"/>
                                         </Border>
-                                        <TextBox x:Name="ProfileSettingsName" Grid.Column="1" Header="{local:Translate Key='Назва'}"/>
+                                        <TextBox x:Name="ProfileSettingsName" Grid.Column="1" Header="{local:Translate Key='Назва'}"
+                                                 AutomationProperties.Name="{local:Translate Key='Назва профілю'}"
+                                                 TextChanged="ProfileSettingsFieldTextChanged"/>
                                         <Button Grid.Column="2" Content="{local:Translate Key='Змінити іконку'}"
                                                 VerticalAlignment="Bottom" Click="ChangeProfileIconFromSettings"/>
                                     </Grid>
@@ -968,18 +1051,21 @@
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <TextBlock Text="Minecraft" VerticalAlignment="Center"/>
                                         <ComboBox x:Name="ProfileSettingsGameVersion" Grid.Column="1" Width="240"
+                                                  AutomationProperties.Name="Minecraft"
                                                   SelectionChanged="ProfileSettingsVersionOrLoaderChanged"/>
                                     </Grid>
                                     <Grid ColumnSpacing="16">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <TextBlock Text="{local:Translate Key='Завантажувач'}" VerticalAlignment="Center"/>
                                         <ComboBox x:Name="ProfileSettingsLoader" Grid.Column="1" Width="240"
+                                                  AutomationProperties.Name="{local:Translate Key='Завантажувач'}"
                                                   SelectionChanged="ProfileSettingsVersionOrLoaderChanged"/>
                                     </Grid>
                                     <Grid ColumnSpacing="16">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <TextBlock Text="{local:Translate Key='Версія завантажувача'}" VerticalAlignment="Center"/>
                                         <ComboBox x:Name="ProfileSettingsLoaderVersion" Grid.Column="1" Width="240"
+                                                  AutomationProperties.Name="{local:Translate Key='Версія завантажувача'}"
                                                   SelectionChanged="ProfileSettingsFieldSelectionChanged"/>
                                     </Grid>
                                 </StackPanel>
@@ -991,6 +1077,7 @@
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <TextBlock Text="{local:Translate Key='Пам’ять (МіБ)'}" VerticalAlignment="Center"/>
                                         <TextBox x:Name="ProfileSettingsMemory" Grid.Column="1" Width="240"
+                                                 AutomationProperties.Name="{local:Translate Key='Пам’ять (МіБ)'}"
                                                  PlaceholderText="{local:Translate Key='З налаштувань лаунчера'}"
                                                  TextChanged="ProfileSettingsFieldTextChanged"/>
                                     </Grid>
@@ -998,6 +1085,7 @@
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <TextBlock Text="{local:Translate Key='Шлях до Java'}" VerticalAlignment="Center"/>
                                         <TextBox x:Name="ProfileSettingsJava" Grid.Column="1" Width="240"
+                                                 AutomationProperties.Name="{local:Translate Key='Шлях до Java'}"
                                                  PlaceholderText="{local:Translate Key='Автоматично'}"
                                                  TextChanged="ProfileSettingsFieldTextChanged"/>
                                     </Grid>
@@ -1005,6 +1093,7 @@
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <TextBlock Text="{local:Translate Key='Аргументи JVM'}" VerticalAlignment="Center"/>
                                         <TextBox x:Name="ProfileSettingsArguments" Grid.Column="1" Width="240"
+                                                 AutomationProperties.Name="{local:Translate Key='Аргументи JVM'}"
                                                  PlaceholderText="{local:Translate Key='З налаштувань лаунчера'}"
                                                  TextChanged="ProfileSettingsFieldTextChanged"/>
                                     </Grid>
@@ -1018,8 +1107,10 @@
                                         <TextBlock Text="{local:Translate Key='Ширина та висота'}" VerticalAlignment="Center"/>
                                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
                                             <TextBox x:Name="ProfileSettingsWidth" PlaceholderText="{local:Translate Key='Ширина'}" Width="116"
+                                                     AutomationProperties.Name="{local:Translate Key='Ширина'}"
                                                      TextChanged="ProfileSettingsFieldTextChanged"/>
                                             <TextBox x:Name="ProfileSettingsHeight" PlaceholderText="{local:Translate Key='Висота'}" Width="116"
+                                                     AutomationProperties.Name="{local:Translate Key='Висота'}"
                                                      TextChanged="ProfileSettingsFieldTextChanged"/>
                                         </StackPanel>
                                     </Grid>
@@ -1027,28 +1118,34 @@
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <TextBlock Text="{local:Translate Key='Повноекранний режим'}" VerticalAlignment="Center"/>
                                         <ComboBox x:Name="ProfileSettingsFullscreen" Grid.Column="1" Width="240"
+                                                  AutomationProperties.Name="{local:Translate Key='Повноекранний режим'}"
                                                   SelectionChanged="ProfileSettingsFieldSelectionChanged"/>
                                     </Grid>
                                 </StackPanel>
                             </Border>
                             <TextBlock x:Name="ProfileSettingsAutoSaveStatus" Style="{StaticResource CaptionTextBlockStyle}"
-                                       Opacity="0.72" Visibility="Collapsed"/>
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
                             <TextBlock Text="{local:Translate Key='Керування профілем'}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,6,0,0"/>
                             <Border Style="{StaticResource ProfileSettingsCard}">
-                                <StackPanel Spacing="10">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <Button Content="{local:Translate Key='Дублювати'}" Click="DuplicateProfile"/>
-                                        <Button Content="{local:Translate Key='Експортувати .mrpack'}" Click="ExportProfile"/>
-                                        <Button Content="{local:Translate Key='Створити ярлик'}" Click="CreateProfileShortcut"/>
-                                        <Button Content="{local:Translate Key='Видалити профіль'}" Click="RemoveProfile"/>
-                                    </StackPanel>
-                                </StackPanel>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Button Content="{local:Translate Key='Дублювати'}" Click="DuplicateProfile"/>
+                                    <Button Grid.Column="1" Content="{local:Translate Key='Експортувати .mrpack'}" Click="ExportProfile"/>
+                                    <Button Grid.Column="2" Content="{local:Translate Key='Створити ярлик'}" Click="CreateProfileShortcut"/>
+                                    <Button Grid.Column="3" Content="{local:Translate Key='Видалити профіль'}" Click="RemoveProfile"/>
+                                </Grid>
                             </Border>
                         </StackPanel>
                     </Grid>
                 </ScrollViewer>
                 <ScrollViewer x:Name="DownloadsPage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
-                    <StackPanel Padding="24" Spacing="16" MaxWidth="960" HorizontalAlignment="Left">
+                    <StackPanel Padding="24" Spacing="16" MaxWidth="960" HorizontalAlignment="Stretch">
                         <StackPanel Spacing="4">
                             <TextBlock Text="{local:Translate Key='Завантаження'}" Style="{StaticResource TitleTextBlockStyle}"/>
                             <TextBlock Text="{local:Translate Key='Черга встановлень та завантажень для всіх профілів'}"
@@ -1069,7 +1166,7 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <ProgressRing IsActive="True" Width="20" Height="20" VerticalAlignment="Center"/>
+                            <ProgressRing x:Name="GlobalDownloadProgressRing" IsActive="False" Width="20" Height="20" VerticalAlignment="Center"/>
                             <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
                                 <TextBlock x:Name="GlobalDownloadTitle" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                                 <ProgressBar x:Name="GlobalDownloadProgress" Minimum="0" Maximum="100" Value="0"/>

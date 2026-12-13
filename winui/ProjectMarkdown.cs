@@ -20,8 +20,11 @@ internal static class ProjectMarkdown
         return panel;
     }
 
-    private static void AddBlocks(Panel target, ContainerBlock blocks, Uri? baseUri)
+    private const int MaxRecursionDepth = 32;
+
+    private static void AddBlocks(Panel target, ContainerBlock blocks, Uri? baseUri, int depth = 0)
     {
+        if (depth >= MaxRecursionDepth) return;
         var listNumber = blocks is ListBlock list && int.TryParse(list.OrderedStart, out var start) ? start : 1;
         foreach (var block in blocks)
         {
@@ -33,19 +36,19 @@ internal static class ProjectMarkdown
                     row.ColumnDefinitions.Add(new ColumnDefinition());
                     row.Children.Add(new TextBlock { Text = blocks is ListBlock { IsOrdered: true } ? $"{listNumber++}." : "•" });
                     var body = new StackPanel { Spacing = 5 };
-                    AddBlocks(body, item, baseUri);
+                    AddBlocks(body, item, baseUri, depth + 1);
                     Grid.SetColumn(body, 1);
                     row.Children.Add(body);
                     target.Children.Add(row);
                     break;
                 case QuoteBlock quote:
                     var inset = new StackPanel { Spacing = 8, Margin = new Thickness(18, 0, 0, 0) };
-                    AddBlocks(inset, quote, baseUri);
+                    AddBlocks(inset, quote, baseUri, depth + 1);
                     target.Children.Add(inset);
                     break;
                 case ContainerBlock container:
                     var group = new StackPanel { Spacing = 5 };
-                    AddBlocks(group, container, baseUri);
+                    AddBlocks(group, container, baseUri, depth + 1);
                     target.Children.Add(group);
                     break;
                 case LeafBlock leaf:
@@ -85,9 +88,9 @@ internal static class ProjectMarkdown
         return images > 1;
     }
 
-    private static void Append(InlineCollection output, ContainerInline? content, Uri? baseUri, bool linkedImageRow = false)
+    private static void Append(InlineCollection output, ContainerInline? content, Uri? baseUri, bool linkedImageRow = false, int depth = 0)
     {
-        if (content is null) return;
+        if (content is null || depth >= MaxRecursionDepth) return;
         foreach (var inline in content)
         {
             switch (inline)
@@ -107,7 +110,7 @@ internal static class ProjectMarkdown
                     break;
                 case EmphasisInline emphasis:
                     Span span = emphasis.DelimiterCount == 2 ? new Bold() : new Italic();
-                    Append(span.Inlines, emphasis, baseUri);
+                    Append(span.Inlines, emphasis, baseUri, depth: depth + 1);
                     output.Add(span);
                     break;
                 case LinkInline { IsImage: true } image:
@@ -123,7 +126,7 @@ internal static class ProjectMarkdown
                         hyperlink.Inlines.Add(new Run { Text = PlainText(link) });
                         output.Add(hyperlink);
                     }
-                    else Append(output, link, baseUri);
+                    else Append(output, link, baseUri, depth: depth + 1);
                     break;
                 case AutolinkInline autoLink when Https(autoLink.Url, baseUri) is { } autoAddress:
                     var auto = new Hyperlink { NavigateUri = autoAddress };

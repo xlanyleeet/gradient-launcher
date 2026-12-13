@@ -159,9 +159,15 @@ public sealed partial class MainWindow
                     if (info.available is { } release)
                     {
                         SetSettingsStatus(UpdateStatus, Tr("Встановлено {0}. Доступна версія {1}.", info.installed, release.version));
-                        UpdateDownload.Content = Tr("Завантажити {0}", release.version);
-                        UpdateDownload.NavigateUri = new Uri(release.download_url);
-                        UpdateDownload.Visibility = Visibility.Visible;
+                        if (Uri.TryCreate(release.download_url, UriKind.Absolute, out var downloadUri)
+                            && downloadUri.Scheme == Uri.UriSchemeHttps
+                            && (downloadUri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+                                || downloadUri.Host.EndsWith(".github.com", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            UpdateDownload.Content = Tr("Завантажити {0}", release.version);
+                            UpdateDownload.NavigateUri = downloadUri;
+                            UpdateDownload.Visibility = Visibility.Visible;
+                        }
                     }
                     else
                     {
@@ -205,11 +211,17 @@ public sealed partial class MainWindow
         Microsoft.Windows.AppLifecycle.ActivationRegistrationManager.RegisterForProtocolActivation(
             "gradient-native", "", "Gradient Launcher", "");
 
-    private async void ManageJava(object sender, RoutedEventArgs e) => await Run(async () =>
+    private async void ManageJava(object sender, RoutedEventArgs e)
     {
         try
         {
-            var runtimes = await core.Call<JavaRuntime[]>(new { method = "java_runtimes" });
+            JavaRuntime[]? runtimes = null;
+            await Run(async () =>
+            {
+                runtimes = await core.Call<JavaRuntime[]>(new { method = "java_runtimes" });
+            }, waitForCore: true);
+            if (runtimes is null) return;
+
             var versions = new ComboBox { Header = Tr("Версія Java"), ItemsSource = new[] { "8", "17", "21", "25" }, SelectedIndex = 2 };
             var current = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
             void ShowRuntime()
@@ -254,7 +266,7 @@ public sealed partial class MainWindow
                 }
                 finally { detect.IsEnabled = true; }
             };
-            var result = await dialog.ShowAsync();
+            var result = await ShowDialogAsync(dialog);
             var major = (string)versions.SelectedItem;
             if (result == ContentDialogResult.Primary)
             {
@@ -263,18 +275,28 @@ public sealed partial class MainWindow
                 InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
                 var file = await picker.PickSingleFileAsync();
                 if (file is null) return;
-                await core.Call<JsonElement>(new { method = "set_java_runtime", major, path = file.Path });
+                await Run(async () =>
+                {
+                    await core.Call<JsonElement>(new { method = "set_java_runtime", major, path = file.Path });
+                    SetSettingsStatus(JavaStatus, Tr("Java {0} збережено.", major));
+                }, waitForCore: true);
             }
             else if (result == ContentDialogResult.Secondary)
             {
                 SetSettingsStatus(JavaStatus, Tr("Завантажуємо Java {0}…", major));
-                await core.Call<JsonElement>(new { method = "download_java_runtime", major });
+                await Run(async () =>
+                {
+                    await core.Call<JsonElement>(new { method = "download_java_runtime", major });
+                    SetSettingsStatus(JavaStatus, Tr("Java {0} збережено.", major));
+                }, waitForCore: true);
             }
-            else return;
-            SetSettingsStatus(JavaStatus, Tr("Java {0} збережено.", major));
         }
-        catch (Exception error) { SetSettingsStatus(JavaStatus, error.Message); }
-    }, waitForCore: true);
+        catch (Exception error)
+        {
+            Program.WriteCrashLog("ManageJava", error);
+            SetSettingsStatus(JavaStatus, error.Message);
+        }
+    }
 
     private bool loadingProfileSettings;
 
@@ -282,6 +304,8 @@ public sealed partial class MainWindow
     {
         if (SelectedProfile is not { running: false } profile) return;
         loadingProfileSettings = true;
+        ProfileSettingsAutoSaveStatus.Text = Tr("Завантаження…");
+        ProfileSettingsAutoSaveStatus.Visibility = Visibility.Visible;
         try
         {
             var values = await core.Call<ProfileLaunchSettings>(new { method = "profile_launch_settings", id = profile.id });
@@ -290,6 +314,7 @@ public sealed partial class MainWindow
             if (!string.IsNullOrEmpty(values.game_version) && !versionItems.Contains(values.game_version))
                 versionItems.Insert(0, values.game_version);
 
+            ProfileSettingsAutoSaveStatus.Visibility = Visibility.Collapsed;
             ProfileSettingsName.Text = profile.name;
             ProfileSettingsIcon.Source = profile.IconSource;
             ProfileSettingsUpdateModpackButton.Visibility = profile.is_modpack ? Visibility.Visible : Visibility.Collapsed;
@@ -302,9 +327,13 @@ public sealed partial class MainWindow
             ProfileSettingsGameVersion.ItemsSource = versionItems;
             ProfileSettingsGameVersion.SelectedItem = values.game_version ?? versionItems.FirstOrDefault();
 
-            var loaders = new[] { "vanilla", "fabric", "forge", "neoforge", "quilt" };
+            var loaders = new[] { "vanilla", "fabric", "forge", "neoforge", "quilt", "horizon" }
+                .Select(id => new KeyValuePair<string, string>(id, FormatLoaderName(id)))
+                .ToArray();
             ProfileSettingsLoader.ItemsSource = loaders;
-            ProfileSettingsLoader.SelectedItem = values.loader ?? "vanilla";
+            ProfileSettingsLoader.DisplayMemberPath = "Value";
+            var currentLoader = values.loader ?? "vanilla";
+            ProfileSettingsLoader.SelectedItem = loaders.FirstOrDefault(l => l.Key == currentLoader);
 
             await RefreshProfileSettingsLoaderVersionsAsync(values.loader_version);
 
@@ -336,7 +365,7 @@ public sealed partial class MainWindow
 
     private async Task RefreshProfileSettingsLoaderVersionsAsync(string? preferred)
     {
-        var selectedLoader = ProfileSettingsLoader.SelectedItem as string ?? "vanilla";
+        var selectedLoader = ProfileSettingsLoader.SelectedItem is KeyValuePair<string, string> loaderItem ? loaderItem.Key : "vanilla";
         var selectedGame = ProfileSettingsGameVersion.SelectedItem as string ?? "";
         if (selectedLoader == "vanilla" || string.IsNullOrEmpty(selectedGame))
         {
@@ -356,8 +385,12 @@ public sealed partial class MainWindow
     private async void ProfileSettingsVersionOrLoaderChanged(object sender, SelectionChangedEventArgs e)
     {
         if (loadingProfileSettings || ProfileSettingsPage.Visibility != Visibility.Visible) return;
+        loadingProfileSettings = true;
+        ProfileSettingsAutoSaveStatus.Text = Tr("Завантаження…");
+        ProfileSettingsAutoSaveStatus.Visibility = Visibility.Visible;
         try { await RefreshProfileSettingsLoaderVersionsAsync(null); }
         catch { }
+        finally { loadingProfileSettings = false; }
         ScheduleProfileSettingsAutoSave(immediate: true);
     }
 
@@ -461,7 +494,7 @@ public sealed partial class MainWindow
                 height = ProfileSettingsHeight.Text,
                 fullscreen = chosenFullscreen,
                 game_version = ProfileSettingsGameVersion.SelectedItem as string ?? "",
-                loader = ProfileSettingsLoader.SelectedItem as string ?? "vanilla",
+                loader = ProfileSettingsLoader.SelectedItem is KeyValuePair<string, string> loaderItem ? loaderItem.Key : "vanilla",
                 loader_version = chosenLoaderVersion
             });
 
@@ -530,7 +563,7 @@ public sealed partial class MainWindow
             if (await locationsTask is { } loc)
             {
                 currentDataDirectory = loc.data;
-                UpdateStorageDisplay(loc.data);
+                _ = UpdateStorageDisplayAsync(loc.data);
             }
         }
         catch (Exception error)
@@ -545,23 +578,27 @@ public sealed partial class MainWindow
         catch { return null; }
     }
 
-    private void UpdateStorageDisplay(string path)
+    private async Task UpdateStorageDisplayAsync(string path)
     {
         StorageFolderPath.Text = path;
+        StorageDriveInfo.Text = "";
         try
         {
             var root = Path.GetPathRoot(path);
             if (!string.IsNullOrEmpty(root))
             {
-                var drive = new DriveInfo(root);
-                var driveName = root.TrimEnd('\\');
-                var freeGb = drive.AvailableFreeSpace / (double)(1UL << 30);
-                StorageDriveInfo.Text = Tr("({0}) Вільно {1} ГБ", driveName, freeGb.ToString("0.0"));
-                return;
+                var result = await Task.Run(() =>
+                {
+                    var drive = new DriveInfo(root);
+                    var driveName = root.TrimEnd('\\');
+                    var freeGb = drive.AvailableFreeSpace / (double)(1UL << 30);
+                    return (driveName, freeGb);
+                });
+                if (!closed && StorageFolderPath.Text == path)
+                    StorageDriveInfo.Text = Tr("({0}) Вільно {1} ГБ", result.driveName, result.freeGb.ToString("0.0"));
             }
         }
         catch { }
-        StorageDriveInfo.Text = "";
     }
 
     private async void OpenDataFolderFromSettings(object sender, RoutedEventArgs e) => await Run(async () =>
@@ -579,7 +616,7 @@ public sealed partial class MainWindow
         if (folder is not null && await PreferenceCall<bool>(new { action = "move_directory", path = folder.Path }))
         {
             currentDataDirectory = folder.Path;
-            UpdateStorageDisplay(folder.Path);
+            _ = UpdateStorageDisplayAsync(folder.Path);
             var msg = Tr("Нова папка застосовується після перезапуску Gradient.");
             SetSettingsStatus(StorageStatus, msg);
             ShowAppToast(msg);

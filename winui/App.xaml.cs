@@ -7,7 +7,18 @@ public partial class App : Application
 {
     private MainWindow? window;
     private AppInstance? primaryInstance;
-    public App() => InitializeComponent();
+    public App()
+    {
+        InitializeComponent();
+        UnhandledException += OnUnhandledException;
+    }
+
+    private static void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
+    {
+        Program.WriteCrashLog("Application.UnhandledException", e.Exception, e.Message);
+        if (e.Exception is ArgumentException or System.Runtime.InteropServices.COMException { HResult: unchecked((int)0x80070057) })
+            e.Handled = true;
+    }
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
@@ -37,8 +48,15 @@ public partial class App : Application
         {
             mainWindow.DispatcherQueue.TryEnqueue(async () =>
             {
-                mainWindow.RestoreFromBackground();
-                await HandleActivation(mainWindow, incoming);
+                try
+                {
+                    mainWindow.RestoreFromBackground();
+                    await HandleActivation(mainWindow, incoming);
+                }
+                catch (Exception error)
+                {
+                    Program.WriteCrashLog("PrimaryInstance.Activated", error);
+                }
             });
         };
         mainWindow.Activate();
@@ -77,13 +95,49 @@ public partial class App : Application
         if (args.Kind == ExtendedActivationKind.Launch &&
             args.Data is Windows.ApplicationModel.Activation.ILaunchActivatedEventArgs launch)
         {
-            var path = launch.Arguments.Trim().Trim('"');
-            if (MainWindow.IsModpackPath(path))
+            foreach (var token in SplitCommandLineArguments(launch.Arguments))
             {
-                await window.ReceiveModpack(path);
-                return true;
+                if (MainWindow.IsModpackPath(token))
+                {
+                    await window.ReceiveModpack(token);
+                    return true;
+                }
+                if (Uri.TryCreate(token, UriKind.Absolute, out var uri)
+                    && uri.Scheme is "gradient-native" or "gradient" or "modrinth" or "https")
+                {
+                    await window.ReceiveProjectLink(uri.AbsoluteUri);
+                    return true;
+                }
             }
         }
         return false;
+    }
+
+    private static IEnumerable<string> SplitCommandLineArguments(string arguments)
+    {
+        if (string.IsNullOrWhiteSpace(arguments)) yield break;
+        var current = new System.Text.StringBuilder();
+        var inQuotes = false;
+        foreach (var ch in arguments)
+        {
+            if (ch == '"')
+            {
+                inQuotes = !inQuotes;
+            }
+            else if (char.IsWhiteSpace(ch) && !inQuotes)
+            {
+                if (current.Length > 0)
+                {
+                    yield return current.ToString();
+                    current.Clear();
+                }
+            }
+            else
+            {
+                current.Append(ch);
+            }
+        }
+        if (current.Length > 0)
+            yield return current.ToString();
     }
 }

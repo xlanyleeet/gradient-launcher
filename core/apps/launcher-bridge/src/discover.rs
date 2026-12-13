@@ -117,6 +117,20 @@ impl Sort {
     }
 }
 
+fn validate_game_version(version: Option<&str>) -> super::Result<Option<&str>> {
+    let Some(version) = version.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if version.len() > 40
+        || !version
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte))
+    {
+        return Err("Введіть версію Minecraft, наприклад 1.21.1.".into());
+    }
+    Ok(Some(version))
+}
+
 async fn target(
     kind: &Kind,
     profile: Option<String>,
@@ -271,22 +285,7 @@ pub(super) async fn handle(request: Request) -> super::Result<Value> {
                     ]);
                 }
             } else {
-                if let Some(version) = game_version
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                {
-                    if version.len() > 40
-                        || !version.bytes().all(|byte| {
-                            byte.is_ascii_alphanumeric()
-                                || b".-_".contains(&byte)
-                        })
-                    {
-                        return Err(
-                            "Введіть версію Minecraft, наприклад 1.21.1."
-                                .into(),
-                        );
-                    }
+                if let Some(version) = validate_game_version(game_version.as_deref())? {
                     filters.push(vec![format!("versions:{version}")]);
                 }
                 if let Some(loader) = loader {
@@ -683,11 +682,18 @@ async fn search_curseforge(
         _ if query.trim().is_empty() => 2,
         _ => 1,
     };
-    static CLIENT: std::sync::LazyLock<reqwest::Client> =
-        std::sync::LazyLock::new(reqwest::Client::new);
-    let mut request = CLIENT
+    static CLIENT: std::sync::LazyLock<
+        std::result::Result<reqwest::Client, String>,
+    > = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .https_only(true)
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+            .map_err(|err| format!("Failed to build HTTP client: {err}"))
+    });
+    let client = CLIENT.as_ref().map_err(|err| err.clone())?;
+    let mut request = client
         .get("https://api.curseforge.com/v1/mods/search")
-        .timeout(std::time::Duration::from_secs(15))
         .header("x-api-key", key.trim())
         .query(&[
             ("gameId", 432),
@@ -697,11 +703,7 @@ async fn search_curseforge(
             ("sortField", sort_field),
         ])
         .query(&[("searchFilter", query.trim()), ("sortOrder", "desc")]);
-    if let Some(version) = version
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
+    if let Some(version) = validate_game_version(version.as_deref())? {
         request = request.query(&[("gameVersion", version)]);
     }
     if let Some(loader) = loader {
@@ -726,8 +728,8 @@ async fn search_curseforge(
             "name": project.name,
             "description": project.summary,
             "author": project.authors.into_iter().map(|author| author.name).collect::<Vec<_>>().join(", "),
-            "icon": project.logo.map(|logo| logo.thumbnail_url),
-            "url": project.links.website_url,
+            "icon": project.logo.map(|logo| logo.thumbnail_url).filter(|u| u.starts_with("https://")),
+            "url": Some(project.links.website_url).filter(|u| u.starts_with("https://")),
             "downloads": project.download_count,
             "categories": project.categories.into_iter().map(|c| c.name).take(4).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),

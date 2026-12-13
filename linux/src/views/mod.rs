@@ -13,13 +13,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use gtk4::{gdk, glib};
+use gtk4::{gdk, gio, glib};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use crate::core_client::CoreClient;
-use crate::models::Profile;
+use crate::i18n::tr;
+use crate::models::{PreferencesValues, Profile};
 
 #[derive(Clone)]
 pub struct AppContext {
@@ -34,6 +35,8 @@ pub struct AppContext {
     pub on_open_queue: Rc<RefCell<Option<Box<dyn Fn()>>>>,
     pub on_open_skins: Rc<RefCell<Option<Box<dyn Fn()>>>>,
     pub on_open_discover: Rc<RefCell<Option<Box<dyn Fn()>>>>,
+    pub on_preferences_changed: Rc<RefCell<Option<Box<dyn Fn(PreferencesValues)>>>>,
+    pub on_language_changed: Rc<RefCell<Option<Box<dyn Fn()>>>>,
 }
 
 impl AppContext {
@@ -84,6 +87,18 @@ impl AppContext {
             cb();
         }
     }
+
+    pub fn apply_preferences(&self, prefs: PreferencesValues) {
+        if let Some(cb) = self.on_preferences_changed.borrow().as_ref() {
+            cb(prefs);
+        }
+    }
+
+    pub fn reload_language(&self) {
+        if let Some(cb) = self.on_language_changed.borrow().as_ref() {
+            cb();
+        }
+    }
 }
 
 pub fn confirm_dialog(
@@ -95,7 +110,7 @@ pub fn confirm_dialog(
     on_confirm: impl Fn() + 'static,
 ) {
     let dialog = adw::MessageDialog::new(Some(parent), Some(heading), Some(body));
-    dialog.add_response("cancel", "Скасувати");
+    dialog.add_response("cancel", &tr("Скасувати"));
     dialog.add_response("confirm", confirm_label);
     dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");
@@ -119,6 +134,7 @@ pub fn loader_display_name(loader: &str) -> &str {
         "forge" => "Forge",
         "neoforge" => "NeoForge",
         "quilt" => "Quilt",
+        "horizon" => "Horizon (Rust)",
         _ => loader,
     }
 }
@@ -163,49 +179,94 @@ pub fn format_relative_date(raw: &str) -> String {
     };
     let days = days_from_civil(now.year(), now.month(), now.day_of_month()) - days_from_civil(y, m, d);
     if days <= 0 {
-        return "Сьогодні".to_owned();
+        return tr("Сьогодні");
     }
     if days == 1 {
-        return "Вчора".to_owned();
+        return tr("Вчора");
     }
     if days == 2 {
-        return "Позавчора".to_owned();
+        return tr("Позавчора");
     }
     if days < 7 {
         return if days <= 4 {
-            format!("{days} дні тому")
+            format!("{days} {}", tr("дні тому"))
         } else {
-            format!("{days} днів тому")
+            format!("{days} {}", tr("днів тому"))
         };
     }
     if days < 30 {
         let weeks = days / 7;
         return if weeks == 1 {
-            "Тиждень тому".to_owned()
+            tr("Тиждень тому")
         } else {
-            format!("{weeks} тижні тому")
+            format!("{weeks} {}", tr("тижні тому"))
         };
     }
     if days < 365 {
         let months = days / 30;
         if months == 1 {
-            return "Місяць тому".to_owned();
+            return tr("Місяць тому");
         }
         return if (2..=4).contains(&months) {
-            format!("{months} місяці тому")
+            format!("{months} {}", tr("місяці тому"))
         } else {
-            format!("{months} місяців тому")
+            format!("{months} {}", tr("місяців тому"))
         };
     }
     let years = days / 365;
     if years == 1 {
-        return "Рік тому".to_owned();
+        return tr("Рік тому");
     }
     let mod10 = years % 10;
     let mod100 = years % 100;
     if (2..=4).contains(&mod10) && !(12..=14).contains(&mod100) {
-        format!("{years} роки тому")
+        format!("{years} {}", tr("роки тому"))
     } else {
-        format!("{years} років тому")
+        format!("{years} {}", tr("років тому"))
     }
+}
+
+pub fn launch_web_url(window: &impl IsA<gtk4::Window>, url: &str) -> Result<(), String> {
+    let parsed = url::Url::parse(url.trim())
+        .map_err(|_| tr("Некоректне посилання."))?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+        return Err(tr("Дозволено лише безпечні HTTPS-посилання."));
+    }
+    gtk4::UriLauncher::new(parsed.as_str()).launch(
+        Some(window.as_ref()),
+        gio::Cancellable::NONE,
+        |_| {},
+    );
+    Ok(())
+}
+
+pub fn launch_oauth_url(window: &impl IsA<gtk4::Window>, url: &str) -> Result<(), String> {
+    let parsed = url::Url::parse(url.trim())
+        .map_err(|_| tr("Некоректне посилання авторизації."))?;
+    let host = parsed.host_str().unwrap_or_default();
+    if parsed.scheme() != "https" || !matches!(host, "login.live.com" | "login.microsoftonline.com")
+    {
+        return Err(tr("Недовірений домен авторизації Microsoft."));
+    }
+    gtk4::UriLauncher::new(parsed.as_str()).launch(
+        Some(window.as_ref()),
+        gio::Cancellable::NONE,
+        |_| {},
+    );
+    Ok(())
+}
+
+pub fn attach_escape_close(win: &impl IsA<gtk4::Window>) {
+    let key_ctrl = gtk4::EventControllerKey::new();
+    let win_weak = win.as_ref().downgrade();
+    key_ctrl.connect_key_pressed(move |_, key, _, _| {
+        if key == gdk::Key::Escape {
+            if let Some(w) = win_weak.upgrade() {
+                w.close();
+            }
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    win.as_ref().add_controller(key_ctrl);
 }

@@ -114,16 +114,24 @@ internal sealed class TrayIcon : IDisposable
 
     private nint WindowProc(nint hWnd, uint msg, nuint wParam, nint lParam, nuint idSubclass, nuint dwRefData)
     {
-        if (msg == WM_TRAYICON)
+        try
         {
-            var mouseMsg = (uint)(lParam.ToInt64() & 0xFFFF);
-            if (mouseMsg is WM_LBUTTONUP or WM_LBUTTONDBLCLK)
-                onOpen();
-            else if (mouseMsg is WM_RBUTTONUP or WM_CONTEXTMENU)
-                ShowContextMenu();
+            if (msg == WM_TRAYICON)
+            {
+                var mouseMsg = (uint)(lParam.ToInt64() & 0xFFFF);
+                if (mouseMsg is WM_LBUTTONUP or WM_LBUTTONDBLCLK)
+                    onOpen();
+                else if (mouseMsg is WM_RBUTTONUP or WM_CONTEXTMENU)
+                    ShowContextMenu();
+                return 0;
+            }
+            return DefSubclassProc(hWnd, msg, wParam, lParam);
+        }
+        catch (Exception ex)
+        {
+            Program.WriteCrashLog("TrayIcon.WindowProc", ex);
             return 0;
         }
-        return DefSubclassProc(hWnd, msg, wParam, lParam);
     }
 
     private void ShowContextMenu()
@@ -138,7 +146,7 @@ internal sealed class TrayIcon : IDisposable
             {
                 AppendMenuW(menu, MF_SEPARATOR, 0, "");
                 for (var i = 0; i < Math.Min(profiles.Count, 6); i++)
-                    AppendMenuW(menu, MF_STRING, CmdProfileBase + (uint)i, profiles[i].name);
+                    AppendMenuW(menu, MF_STRING, CmdProfileBase + (uint)i, profiles[i].name.Replace("&", "&&", StringComparison.Ordinal));
             }
             AppendMenuW(menu, MF_SEPARATOR, 0, "");
             AppendMenuW(menu, MF_STRING, CmdExit, Tr("Зупинити гру й вийти"));

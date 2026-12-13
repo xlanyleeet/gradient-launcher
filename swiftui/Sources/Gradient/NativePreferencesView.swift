@@ -65,7 +65,7 @@ struct NativePreferencesView: View {
                 Button(tr("Зберегти")) { Task { await save() } }
                     .disabled(busy)
             }
-            if !status.isEmpty { Text(status) }
+            if !status.isEmpty { Text(status).foregroundStyle(.red) }
         }
         .formStyle(.grouped)
         .task {
@@ -181,9 +181,9 @@ struct StoragePreferencesView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    Button(tr("Відкрити папку даних")) { NSWorkspace.shared.open(URL(fileURLWithPath: locations.data)) }
+                    Button(tr("Відкрити папку даних")) { SafeURL.openDirectory(locations.data) }
                     Button(tr("Змінити папку даних…"), action: moveDirectory)
-                    Button(tr("Резервні копії бази")) { NSWorkspace.shared.open(URL(fileURLWithPath: locations.backups)) }
+                    Button(tr("Резервні копії бази")) { SafeURL.openDirectory(locations.backups) }
                 }
             }
             storage
@@ -196,7 +196,7 @@ struct StoragePreferencesView: View {
                     .foregroundStyle(.secondary)
             }
             if busy { ProgressView().controlSize(.small) }
-            if !status.isEmpty { Text(status) }
+            if !status.isEmpty { Text(status).foregroundStyle(.red) }
         }
         .formStyle(.grouped)
         .disabled(busy)

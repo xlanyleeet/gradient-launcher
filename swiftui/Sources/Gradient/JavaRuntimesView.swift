@@ -38,7 +38,7 @@ struct JavaRuntimesView: View {
                 Button(tr("Готово")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if busy { ProgressView().controlSize(.small) }
-            if !status.isEmpty { Text(status) }
+            if !status.isEmpty { Text(status).foregroundStyle(.red) }
         }
         .padding(24)
         .frame(width: 500)

@@ -72,7 +72,7 @@ struct ProfileServersView: View {
             }
             if entries.isEmpty && !busy && status.isEmpty { Text(tr("Серверів ще немає.")) }
             if busy { ProgressView().controlSize(.small) }
-            if !status.isEmpty { Text(status) }
+            if !status.isEmpty { Text(status).foregroundStyle(.red) }
             ForEach(entries) { server in
                 serverCard(server)
             }
@@ -151,7 +151,7 @@ struct ProfileServersView: View {
                         let players = info.online.flatMap { on in info.max.map { "\(on)/\($0)" } } ?? tr("Онлайн")
                         Text(players).font(.caption).foregroundStyle(.secondary)
                         if let ms = info.ping {
-                            Text("· \(ms) мс")
+                            Text("· \(tr("{0} мс", String(ms)))")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(pingColor(ms))
                         }

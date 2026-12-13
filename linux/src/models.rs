@@ -19,6 +19,8 @@ pub struct Profile {
     pub quarantined: bool,
     #[serde(default)]
     pub is_modpack: Option<bool>,
+    #[serde(default)]
+    pub group_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -469,4 +471,5 @@ pub enum CoreEvent {
     Instance { instance_id: String },
     Log { instance_id: String },
     CoreExited(String),
+    CoreLocked(String),
 }

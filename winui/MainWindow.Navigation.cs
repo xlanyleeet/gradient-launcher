@@ -195,34 +195,43 @@ public sealed partial class MainWindow
 
     private async void Navigate(NavigationView sender, NavigationViewItemInvokedEventArgs args)
     {
-        if (Equals(args.InvokedItemContainer, DiscoverNavigation))
-            await OpenDiscover();
-        else if (Equals(args.InvokedItemContainer, DownloadsNavigation))
-            ShowDownloadsPage();
-        else if (Equals(args.InvokedItemContainer, SettingsNavigation))
-            await OpenSettings();
-        else if (Equals(args.InvokedItemContainer, SkinNavigation))
-            ManageSkin(sender, null!);
-        else if (Equals(args.InvokedItemContainer, UpdateNavigation))
-            await PromptAndInstallPendingUpdateAsync();
-        else if (Equals(args.InvokedItemContainer, WhatsNewNavigation))
-            await ShowWhatsNew();
-        else if (Equals(args.InvokedItemContainer, AddProfileNavigation))
-            await ShowAddProfileDialogAsync();
-        else if (Equals(args.InvokedItemContainer, MoreProfilesNavigation))
-            ShowMoreProfiles();
-        else if (args.InvokedItemContainer?.Tag is string id &&
-                 library.FirstOrDefault(profile => profile.id == id) is { } profile)
-            await OpenProfileDetails(profile);
-        else if (Equals(args.InvokedItemContainer, LibraryNavigation))
+        try
         {
-            ShowLibrary();
-            _ = LoadQuickPlayBackgroundAsync();
+            if (Equals(args.InvokedItemContainer, DiscoverNavigation))
+                await OpenDiscover();
+            else if (Equals(args.InvokedItemContainer, DownloadsNavigation))
+                ShowDownloadsPage();
+            else if (Equals(args.InvokedItemContainer, SettingsNavigation))
+                await OpenSettings();
+            else if (Equals(args.InvokedItemContainer, SkinNavigation))
+                await OpenSkinsPageAsync();
+            else if (Equals(args.InvokedItemContainer, UpdateNavigation))
+                await PromptAndInstallPendingUpdateAsync();
+            else if (Equals(args.InvokedItemContainer, WhatsNewNavigation))
+                await ShowWhatsNew();
+            else if (Equals(args.InvokedItemContainer, AddProfileNavigation))
+                await ShowAddProfileDialogAsync();
+            else if (Equals(args.InvokedItemContainer, MoreProfilesNavigation))
+                ShowMoreProfiles();
+            else if (args.InvokedItemContainer?.Tag is string id &&
+                     library.FirstOrDefault(profile => profile.id == id) is { } profile)
+                await OpenProfileDetails(profile);
+            else if (Equals(args.InvokedItemContainer, LibraryNavigation))
+            {
+                ShowLibrary();
+                _ = LoadQuickPlayBackgroundAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            Program.WriteCrashLog("Navigate", ex);
+            ShowAppToast(ex.Message, InfoBarSeverity.Error);
         }
     }
 
     private async Task ShowAddProfileDialogAsync()
     {
+        Action? pendingAction = null;
         var dialog = new ContentDialog
         {
             RequestedTheme = Layout.ActualTheme,
@@ -245,8 +254,7 @@ public sealed partial class MainWindow
                 CornerRadius = new CornerRadius(8),
                 VerticalAlignment = VerticalAlignment.Center
             };
-            if (Application.Current.Resources.TryGetValue("SubtleFillColorSecondaryBrush", out var iconBg) && iconBg is Microsoft.UI.Xaml.Media.Brush iconBgBrush)
-                iconBox.Background = iconBgBrush;
+            ApplyResourceStyle(iconBox, "DynamicSubtleBorderStyle");
             iconBox.Child = new FontIcon { Glyph = glyph, FontSize = 16 };
             grid.Children.Add(iconBox);
 
@@ -287,14 +295,11 @@ public sealed partial class MainWindow
                 CornerRadius = new CornerRadius(10),
                 BorderThickness = new Thickness(1)
             };
-            if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var bg) && bg is Microsoft.UI.Xaml.Media.Brush bgBrush)
-                card.Background = bgBrush;
-            if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var stroke) && stroke is Microsoft.UI.Xaml.Media.Brush strokeBrush)
-                card.BorderBrush = strokeBrush;
+            ApplyResourceStyle(card, "DynamicCardButtonStyle");
             card.Click += (_, _) =>
             {
+                pendingAction = onClick;
                 dialog.Hide();
-                onClick();
             };
             return card;
         }
@@ -329,22 +334,32 @@ public sealed partial class MainWindow
         };
         cards.Drop += async (_, e) =>
         {
-            if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
-            var items = await e.DataView.GetStorageItemsAsync();
-            var mrpack = items.OfType<Windows.Storage.StorageFile>()
-                .FirstOrDefault(f => f.Path.EndsWith(".mrpack", StringComparison.OrdinalIgnoreCase));
-            if (mrpack is null) return;
-            dialog.Hide();
-            await Run(async () =>
+            try
             {
-                await core.Call<JsonElement>(new { method = "import", path = mrpack.Path });
-                ShowAppToast(Tr("Імпорт модпаку розпочато."));
-                await Update();
-            });
+                if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
+                var items = await e.DataView.GetStorageItemsAsync();
+                var mrpack = items.OfType<Windows.Storage.StorageFile>()
+                    .FirstOrDefault(f => f.Path.EndsWith(".mrpack", StringComparison.OrdinalIgnoreCase));
+                if (mrpack is null) return;
+                var mrpackPath = mrpack.Path;
+                pendingAction = () => _ = Run(async () =>
+                {
+                    await core.Call<JsonElement>(new { method = "import", path = mrpackPath });
+                    ShowAppToast(Tr("Імпорт модпаку розпочато."));
+                    await Update();
+                });
+                dialog.Hide();
+            }
+            catch (Exception ex)
+            {
+                Program.WriteCrashLog("ShowAddProfileDialogAsync.Drop", ex);
+                ShowAppToast(ex.Message, InfoBarSeverity.Error);
+            }
         };
 
         dialog.Content = cards;
-        await dialog.ShowAsync();
+        await ShowDialogAsync(dialog);
+        pendingAction?.Invoke();
     }
 
     private sealed record WhatsNewInfo(string? version, string? date, string? body, string? url, string? source);
@@ -363,18 +378,16 @@ public sealed partial class MainWindow
         }
 
         var releaseUri = Uri.TryCreate(info?.url, UriKind.Absolute, out var parsed)
+            && parsed.Scheme == Uri.UriSchemeHttps
+            && (parsed.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+                || parsed.Host.EndsWith(".github.com", StringComparison.OrdinalIgnoreCase))
             ? parsed
             : new Uri("https://github.com/xlanyleeet/gradient-launcher/releases");
 
         var bodyText = !string.IsNullOrWhiteSpace(info?.body)
             ? info.body
             : loadError ?? Tr("Опис релізу недоступний.");
-        notes.Children.Add(new ScrollViewer
-        {
-            MaxHeight = 380,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Content = ProjectMarkdown.Render(bodyText, releaseUri)
-        });
+        notes.Children.Add(ProjectMarkdown.Render(bodyText, releaseUri));
 
         notes.Children.Add(new HyperlinkButton
         {
@@ -397,14 +410,14 @@ public sealed partial class MainWindow
         if (cachedWhatsNew is { } cached)
         {
             var (title, content) = BuildWhatsNewBody(cached, null);
-            await new ContentDialog
+            await ShowDialogAsync(new ContentDialog
             {
                 RequestedTheme = Layout.ActualTheme,
                 XamlRoot = Layout.XamlRoot,
                 Title = title,
                 Content = content,
                 CloseButtonText = Tr("Закрити"),
-            }.ShowAsync();
+            });
             return;
         }
 
@@ -451,12 +464,20 @@ public sealed partial class MainWindow
             dialog.Title = title;
             dialog.Content = content;
         };
-        await dialog.ShowAsync();
+        await ShowDialogAsync(dialog);
     }
 
     private async void OpenLibraryProfile(object sender, ItemClickEventArgs args)
     {
-        if (args.ClickedItem is Profile profile) await OpenProfileDetails(profile);
+        try
+        {
+            if (args.ClickedItem is Profile profile) await OpenProfileDetails(profile);
+        }
+        catch (Exception ex)
+        {
+            Program.WriteCrashLog("OpenLibraryProfile", ex);
+            ShowAppToast(ex.Message, InfoBarSeverity.Error);
+        }
     }
 
     private async Task OpenProfileDetails(Profile profile)

@@ -7,34 +7,35 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use serde_json::json;
 
-use crate::i18n::{current_language, set_language, set_saved_theme};
+use crate::i18n::{current_language, set_language, set_saved_theme, tr};
 use crate::models::{JavaRuntime, LaunchSettings, PreferencesHooks, PreferencesValues, UpdateCheck};
 use crate::updater::{UpdateOutcome, install_update};
 use crate::views::whats_new::open_whats_new_window;
-use crate::views::AppContext;
+use crate::views::{AppContext, attach_escape_close, launch_web_url};
 
 pub fn open_settings_window(ctx: &AppContext) {
     let win = adw::PreferencesWindow::builder()
         .transient_for(&ctx.window)
         .modal(true)
-        .title("Налаштування")
+        .title(&tr("Налаштування"))
         .default_width(660)
         .default_height(560)
         .build();
+    attach_escape_close(&win);
 
     // 1. General page
     let general_page = adw::PreferencesPage::builder()
-        .title("Загальні")
+        .title(&tr("Загальні"))
         .icon_name("preferences-system-symbolic")
         .build();
 
     let appearance_group = adw::PreferencesGroup::builder()
-        .title("Зовнішній вигляд")
+        .title(&tr("Зовнішній вигляд"))
         .build();
 
-    let theme_model = gtk4::StringList::new(&["Системна", "Світла", "Темна"]);
+    let theme_model = gtk4::StringList::new(&[&tr("Системна"), &tr("Світла"), &tr("Темна")]);
     let theme_row = adw::ComboRow::builder()
-        .title("Тема оформлення")
+        .title(&tr("Тема оформлення"))
         .model(&theme_model)
         .build();
     let style_mgr = adw::StyleManager::default();
@@ -57,22 +58,29 @@ pub fn open_settings_window(ctx: &AppContext) {
 
     let lang_model = gtk4::StringList::new(&["Українська", "English"]);
     let lang_row = adw::ComboRow::builder()
-        .title("Мова інтерфейсу")
-        .subtitle("Зміни набудуть чинності після перезапуску")
+        .title(&tr("Мова інтерфейсу"))
+        .subtitle(&tr("Застосовується миттєво"))
         .model(&lang_model)
         .build();
     lang_row.set_selected(if current_language() == "en" { 1 } else { 0 });
     let ctx_lang = ctx.clone();
+    let win_weak = win.downgrade();
     lang_row.connect_selected_notify(move |row| {
         let next = if row.selected() == 1 { "en" } else { "uk" };
+        if next == current_language() {
+            return;
+        }
         set_language(next);
-        ctx_lang.show_toast("Мову збережено. Перезапустіть лаунчер для повного застосування.");
+        if let Some(w) = win_weak.upgrade() {
+            w.close();
+        }
+        ctx_lang.reload_language();
     });
     appearance_group.add(&lang_row);
 
     let discord_row = adw::SwitchRow::builder()
         .title("Discord Rich Presence")
-        .subtitle("Показувати активний профіль у Discord")
+        .subtitle(&tr("Показувати активний профіль у Discord"))
         .build();
     let ctx_discord = ctx.clone();
     discord_row.connect_active_notify(move |row| {
@@ -95,14 +103,14 @@ pub fn open_settings_window(ctx: &AppContext) {
     general_page.add(&appearance_group);
 
     let updates_group = adw::PreferencesGroup::builder()
-        .title("Про програму")
+        .title(&tr("Про програму"))
         .build();
     let about_expander = adw::ExpanderRow::builder()
         .title("Gradient Launcher")
         .subtitle("Gradient Native")
         .build();
     about_expander.add_prefix(&gtk4::Image::from_icon_name("applications-games-symbolic"));
-    let version_lbl = gtk4::Label::new(Some("Версія 0.7.0"));
+    let version_lbl = gtk4::Label::new(Some(&format!("{} {}", tr("Версія"), env!("CARGO_PKG_VERSION"))));
     version_lbl.add_css_class("caption");
     version_lbl.add_css_class("muted-label");
     version_lbl.set_valign(Align::Center);
@@ -136,11 +144,9 @@ pub fn open_settings_window(ctx: &AppContext) {
                                 ctx.window.close();
                             }
                             Ok(UpdateOutcome::OpenInBrowser(url)) => {
-                                gtk4::UriLauncher::new(&url).launch(
-                                    Some(&ctx.window),
-                                    gio::Cancellable::NONE,
-                                    |_| {},
-                                );
+                                if let Err(err) = launch_web_url(&ctx.window, &url) {
+                                    ctx.show_toast(&err);
+                                }
                             }
                             Err(err) => ctx.show_toast(&err),
                         }
@@ -165,16 +171,14 @@ pub fn open_settings_window(ctx: &AppContext) {
     about_expander.add_row(&wn_row);
 
     let repo_row = adw::ActionRow::builder()
-        .title("Репозиторій GitHub")
+        .title(&tr("Репозиторій GitHub"))
         .activatable(true)
         .build();
     let ctx_repo = ctx.clone();
     repo_row.connect_activated(move |_| {
-        gtk4::UriLauncher::new("https://github.com/xlanyleeet/gradient-launcher").launch(
-            Some(&ctx_repo.window),
-            gio::Cancellable::NONE,
-            |_| {},
-        );
+        if let Err(err) = launch_web_url(&ctx_repo.window, "https://github.com/xlanyleeet/gradient-launcher") {
+            ctx_repo.show_toast(&err);
+        }
     });
     about_expander.add_row(&repo_row);
 
@@ -210,36 +214,32 @@ pub fn open_settings_window(ctx: &AppContext) {
         }
     });
     mc_row.add_suffix(&copy_ip_btn);
-    let mc_site_btn = gtk4::Button::with_label("Сайт");
+    let mc_site_btn = gtk4::Button::with_label(&tr("Сайт"));
     mc_site_btn.set_valign(Align::Center);
     let ctx_mc = ctx.clone();
     mc_site_btn.connect_clicked(move |_| {
-        gtk4::UriLauncher::new("https://gradient-mc.com/").launch(
-            Some(&ctx_mc.window),
-            gio::Cancellable::NONE,
-            |_| {},
-        );
+        if let Err(err) = launch_web_url(&ctx_mc.window, "https://gradient-mc.com/") {
+            ctx_mc.show_toast(&err);
+        }
     });
     mc_row.add_suffix(&mc_site_btn);
     projects_group.add(&mc_row);
 
     let mon_row = adw::ActionRow::builder()
         .title("Gradient Monitoring")
-        .subtitle("Моніторинг майнкрафт проєктів")
+        .subtitle(&tr("Моніторинг майнкрафт проєктів"))
         .activatable(true)
         .build();
     if let Some(icon) = make_project_icon(include_bytes!("../../resources/GradientMonitoring.png")) {
         mon_row.add_prefix(&icon);
     }
-    let mon_btn = gtk4::Button::with_label("Відкрити");
+    let mon_btn = gtk4::Button::with_label(&tr("Відкрити"));
     mon_btn.set_valign(Align::Center);
     let ctx_mon = ctx.clone();
     let open_mon = move || {
-        gtk4::UriLauncher::new("https://monitoring.gradient-mc.com/").launch(
-            Some(&ctx_mon.window),
-            gio::Cancellable::NONE,
-            |_| {},
-        );
+        if let Err(err) = launch_web_url(&ctx_mon.window, "https://monitoring.gradient-mc.com/") {
+            ctx_mon.show_toast(&err);
+        }
     };
     let open_mon_btn = open_mon.clone();
     mon_btn.connect_clicked(move |_| open_mon_btn());
@@ -315,39 +315,95 @@ pub fn open_settings_window(ctx: &AppContext) {
 
     // 3. Advanced & Storage page
     let adv_page = adw::PreferencesPage::builder()
-        .title("Розширені")
+        .title(&tr("Розширені"))
         .icon_name("drive-harddisk-symbolic")
         .build();
 
-    let behavior_group = adw::PreferencesGroup::builder()
-        .title("Поведінка та ліміти")
+    let ui_prefs_group = adw::PreferencesGroup::builder()
+        .title(&tr("Інтерфейс та бібліотека"))
+        .build();
+    let compact_cards_row = adw::SwitchRow::builder()
+        .title(&tr("Компактні картки профілів"))
+        .build();
+    let show_play_time_row = adw::SwitchRow::builder()
+        .title(&tr("Показувати час у грі"))
+        .build();
+    let show_jump_in_row = adw::SwitchRow::builder()
+        .title(&tr("Показувати «Швидкий перехід»"))
         .build();
     let hide_installed_row = adw::SwitchRow::builder()
-        .title("Приховувати встановлені модпаки в каталозі")
+        .title(&tr("Приховувати встановлені модпаки в каталозі"))
+        .build();
+    let show_worlds_tab_row = adw::SwitchRow::builder()
+        .title(&tr("Показувати вкладку «Світи»"))
+        .build();
+    let show_files_tab_row = adw::SwitchRow::builder()
+        .title(&tr("Показувати вкладку «Файли»"))
+        .build();
+    let show_shots_tab_row = adw::SwitchRow::builder()
+        .title(&tr("Показувати вкладку «Скриншоти»"))
+        .build();
+    let show_skin_sidebar_row = adw::SwitchRow::builder()
+        .title(&tr("Показувати скін у бічному меню"))
+        .build();
+    for w in [
+        compact_cards_row.upcast_ref::<gtk4::Widget>(),
+        show_play_time_row.upcast_ref(),
+        show_jump_in_row.upcast_ref(),
+        hide_installed_row.upcast_ref(),
+        show_worlds_tab_row.upcast_ref(),
+        show_files_tab_row.upcast_ref(),
+        show_shots_tab_row.upcast_ref(),
+        show_skin_sidebar_row.upcast_ref(),
+    ] {
+        ui_prefs_group.add(w);
+    }
+    adv_page.add(&ui_prefs_group);
+
+    let behavior_group = adw::PreferencesGroup::builder()
+        .title(&tr("Поведінка та ліміти"))
         .build();
     let hide_on_start_row = adw::SwitchRow::builder()
-        .title("Приховувати активність при запуску гри")
+        .title(&tr("Приховувати активність при запуску гри"))
+        .build();
+    let refocus_on_close_row = adw::SwitchRow::builder()
+        .title(&tr("Повертати фокус після закриття гри"))
+        .build();
+    let warn_unknown_row = adw::SwitchRow::builder()
+        .title(&tr("Попереджати про невідомі модпаки"))
+        .build();
+    let always_copy_details_row = adw::SwitchRow::builder()
+        .title(&tr("Завжди показувати деталі копіювання"))
         .build();
     let downloads_row = adw::SpinRow::with_range(1.0, 32.0, 1.0);
-    downloads_row.set_title("Одночасні завантаження");
-    let hook_pre_row = adw::EntryRow::builder().title("Команда перед запуском").build();
-    let hook_wrap_row = adw::EntryRow::builder().title("Команда-обгортка (wrapper)").build();
-    let hook_post_row = adw::EntryRow::builder().title("Команда після виходу").build();
+    downloads_row.set_title(&tr("Одночасні завантаження"));
+    let writes_row = adw::SpinRow::with_range(1.0, 32.0, 1.0);
+    writes_row.set_title(&tr("Одночасні записи файлів"));
+    let hook_pre_row = adw::EntryRow::builder().title(&tr("Команда перед запуском")).build();
+    let hook_wrap_row = adw::EntryRow::builder().title(&tr("Команда-обгортка (wrapper)")).build();
+    let hook_post_row = adw::EntryRow::builder().title(&tr("Команда після виходу")).build();
     let save_pref_row = adw::ActionRow::builder()
-        .title("Зберегти розширені параметри")
+        .title(&tr("Зберегти розширені параметри"))
         .build();
-    let save_pref_btn = gtk4::Button::with_label("Зберегти");
+    let save_pref_btn = gtk4::Button::with_label(&tr("Зберегти"));
     save_pref_btn.add_css_class("suggested-action");
     save_pref_btn.set_valign(Align::Center);
     save_pref_row.add_suffix(&save_pref_btn);
 
-    behavior_group.add(&hide_installed_row);
-    behavior_group.add(&hide_on_start_row);
-    behavior_group.add(&downloads_row);
-    behavior_group.add(&hook_pre_row);
-    behavior_group.add(&hook_wrap_row);
-    behavior_group.add(&hook_post_row);
-    behavior_group.add(&save_pref_row);
+    for w in [
+        hide_on_start_row.upcast_ref::<gtk4::Widget>(),
+        refocus_on_close_row.upcast_ref(),
+        warn_unknown_row.upcast_ref(),
+        always_copy_details_row.upcast_ref(),
+        downloads_row.upcast_ref(),
+        writes_row.upcast_ref(),
+        hook_pre_row.upcast_ref(),
+        hook_wrap_row.upcast_ref(),
+        hook_post_row.upcast_ref(),
+        save_pref_row.upcast_ref(),
+    ] {
+        behavior_group.add(w);
+    }
     adv_page.add(&behavior_group);
 
     let storage_group = adw::PreferencesGroup::builder()
@@ -410,9 +466,20 @@ pub fn open_settings_window(ctx: &AppContext) {
     let loaded_prefs: Rc<RefCell<Option<PreferencesValues>>> = Rc::new(RefCell::new(None));
     {
         let ctx = ctx.clone();
+        let compact_cards_row = compact_cards_row.clone();
+        let show_play_time_row = show_play_time_row.clone();
+        let show_jump_in_row = show_jump_in_row.clone();
         let hide_installed_row = hide_installed_row.clone();
+        let show_worlds_tab_row = show_worlds_tab_row.clone();
+        let show_files_tab_row = show_files_tab_row.clone();
+        let show_shots_tab_row = show_shots_tab_row.clone();
+        let show_skin_sidebar_row = show_skin_sidebar_row.clone();
         let hide_on_start_row = hide_on_start_row.clone();
+        let refocus_on_close_row = refocus_on_close_row.clone();
+        let warn_unknown_row = warn_unknown_row.clone();
+        let always_copy_details_row = always_copy_details_row.clone();
         let downloads_row = downloads_row.clone();
+        let writes_row = writes_row.clone();
         let hook_pre_row = hook_pre_row.clone();
         let hook_wrap_row = hook_wrap_row.clone();
         let hook_post_row = hook_post_row.clone();
@@ -426,9 +493,20 @@ pub fn open_settings_window(ctx: &AppContext) {
                 }))
                 .await
             {
+                compact_cards_row.set_active(p.compact_instance_cards);
+                show_play_time_row.set_active(p.show_play_time);
+                show_jump_in_row.set_active(p.show_jump_in);
                 hide_installed_row.set_active(p.hide_installed_modpacks);
+                show_worlds_tab_row.set_active(p.show_worlds_tab_in_instances);
+                show_files_tab_row.set_active(p.show_files_tab_in_instances);
+                show_shots_tab_row.set_active(p.show_screenshots_tab_in_instances);
+                show_skin_sidebar_row.set_active(p.show_skin_selector_in_sidebar);
                 hide_on_start_row.set_active(p.hide_on_process_start);
+                refocus_on_close_row.set_active(p.refocus_on_game_close);
+                warn_unknown_row.set_active(p.warn_on_unknown_modpacks);
+                always_copy_details_row.set_active(p.always_show_copy_details);
                 downloads_row.set_value(p.max_concurrent_downloads as f64);
+                writes_row.set_value(p.max_concurrent_writes.max(1) as f64);
                 hook_pre_row.set_text(p.hooks.pre_launch.as_deref().unwrap_or(""));
                 hook_wrap_row.set_text(p.hooks.wrapper.as_deref().unwrap_or(""));
                 hook_post_row.set_text(p.hooks.post_exit.as_deref().unwrap_or(""));
@@ -464,9 +542,20 @@ pub fn open_settings_window(ctx: &AppContext) {
                     post_exit: None,
                 },
             });
+            prefs.compact_instance_cards = compact_cards_row.is_active();
+            prefs.show_play_time = show_play_time_row.is_active();
+            prefs.show_jump_in = show_jump_in_row.is_active();
             prefs.hide_installed_modpacks = hide_installed_row.is_active();
+            prefs.show_worlds_tab_in_instances = show_worlds_tab_row.is_active();
+            prefs.show_files_tab_in_instances = show_files_tab_row.is_active();
+            prefs.show_screenshots_tab_in_instances = show_shots_tab_row.is_active();
+            prefs.show_skin_selector_in_sidebar = show_skin_sidebar_row.is_active();
             prefs.hide_on_process_start = hide_on_start_row.is_active();
+            prefs.refocus_on_game_close = refocus_on_close_row.is_active();
+            prefs.warn_on_unknown_modpacks = warn_unknown_row.is_active();
+            prefs.always_show_copy_details = always_copy_details_row.is_active();
             prefs.max_concurrent_downloads = downloads_row.value() as usize;
+            prefs.max_concurrent_writes = writes_row.value() as usize;
             let opt_str = |s: String| {
                 let t = s.trim().to_owned();
                 if t.is_empty() { None } else { Some(t) }
@@ -477,6 +566,8 @@ pub fn open_settings_window(ctx: &AppContext) {
                 post_exit: opt_str(hook_post_row.text().to_string()),
             };
             let ctx = ctx.clone();
+            let loaded_prefs = loaded_prefs.clone();
+            let saved_prefs = prefs.clone();
             glib::spawn_future_local(async move {
                 match ctx
                     .core
@@ -486,7 +577,11 @@ pub fn open_settings_window(ctx: &AppContext) {
                     }))
                     .await
                 {
-                    Ok(_) => ctx.show_toast("Розширені параметри збережено."),
+                    Ok(_) => {
+                        *loaded_prefs.borrow_mut() = Some(saved_prefs.clone());
+                        ctx.apply_preferences(saved_prefs);
+                        ctx.show_toast(&tr("Розширені параметри збережено."));
+                    }
                     Err(err) => ctx.show_toast(&err),
                 }
             });
@@ -545,34 +640,39 @@ pub fn open_settings_window(ctx: &AppContext) {
     }
 
     // Load Java runtimes
-    {
+    let reload_java_list = {
         let ctx = ctx.clone();
         let java_list_row = java_list_row.clone();
-        glib::spawn_future_local(async move {
-            match ctx
-                .core
-                .call::<Vec<JavaRuntime>>(json!({ "method": "java_runtimes" }))
-                .await
-            {
-                Ok(runtimes) if !runtimes.is_empty() => {
-                    let summary: Vec<_> = runtimes
-                        .iter()
-                        .map(|j| format!("Java {} — {}", j.parsed_version, j.path))
-                        .collect();
-                    java_list_row.set_title("Збережені інсталяції Java");
-                    java_list_row.set_subtitle(&summary.join("\n"));
+        move || {
+            let ctx = ctx.clone();
+            let java_list_row = java_list_row.clone();
+            glib::spawn_future_local(async move {
+                match ctx
+                    .core
+                    .call::<Vec<JavaRuntime>>(json!({ "method": "java_runtimes" }))
+                    .await
+                {
+                    Ok(runtimes) if !runtimes.is_empty() => {
+                        let summary: Vec<_> = runtimes
+                            .iter()
+                            .map(|j| format!("Java {} — {}", j.parsed_version, j.path))
+                            .collect();
+                        java_list_row.set_title(&tr("Збережені інсталяції Java"));
+                        java_list_row.set_subtitle(&summary.join("\n"));
+                    }
+                    Ok(_) => {
+                        java_list_row.set_title(&tr("Інсталяції Java не налаштовані"));
+                        java_list_row.set_subtitle(&tr("Натисніть «Завантажити Java 21» або «Знайти Java»."));
+                    }
+                    Err(err) => {
+                        java_list_row.set_title(&tr("Помилка читання Java"));
+                        java_list_row.set_subtitle(&err);
+                    }
                 }
-                Ok(_) => {
-                    java_list_row.set_title("Інсталяції Java не налаштовані");
-                    java_list_row.set_subtitle("Натисніть «Завантажити Java 21» або «Знайти Java».");
-                }
-                Err(err) => {
-                    java_list_row.set_title("Помилка читання Java");
-                    java_list_row.set_subtitle(&err);
-                }
-            }
-        });
-    }
+            });
+        }
+    };
+    reload_java_list();
 
     // Save launch settings
     {
@@ -601,7 +701,7 @@ pub fn open_settings_window(ctx: &AppContext) {
             });
             glib::spawn_future_local(async move {
                 match ctx.core.call::<serde_json::Value>(payload).await {
-                    Ok(_) => ctx.show_toast("Налаштування запуску збережено."),
+                    Ok(_) => ctx.show_toast(&tr("Налаштування запуску збережено.")),
                     Err(err) => ctx.show_toast(&err),
                 }
             });
@@ -612,40 +712,62 @@ pub fn open_settings_window(ctx: &AppContext) {
     {
         let ctx = ctx.clone();
         let java_list_row = java_list_row.clone();
-        detect_btn.connect_clicked(move |_| {
+        detect_btn.connect_clicked(move |btn| {
+            btn.set_sensitive(false);
             let ctx = ctx.clone();
             let java_list_row = java_list_row.clone();
+            let btn = btn.clone();
             glib::spawn_future_local(async move {
-                match ctx
-                    .core
-                    .call::<Vec<JavaRuntime>>(json!({ "method": "detect_java", "major": "21" }))
-                    .await
-                {
-                    Ok(found) => {
-                        let msg = if found.is_empty() {
-                            "Java 21 не знайдено в системі.".to_owned()
-                        } else {
-                            let paths: Vec<_> = found.iter().map(|j| j.path.clone()).collect();
-                            java_list_row.set_subtitle(&paths.join("\n"));
-                            format!("Знайдено інсталяцій: {}", found.len())
-                        };
-                        ctx.show_toast(&msg);
+                let mut found: Vec<JavaRuntime> = Vec::new();
+                let mut seen_paths = std::collections::HashSet::new();
+                let mut last_err: Option<String> = None;
+                for major in ["8", "17", "21", "25"] {
+                    match ctx
+                        .core
+                        .call::<Vec<JavaRuntime>>(json!({ "method": "detect_java", "major": major }))
+                        .await
+                    {
+                        Ok(list) => {
+                            for j in list {
+                                if seen_paths.insert(j.path.clone()) {
+                                    found.push(j);
+                                }
+                            }
+                        }
+                        Err(err) => last_err = Some(err),
                     }
-                    Err(err) => ctx.show_toast(&err),
                 }
+                if found.is_empty() {
+                    if let Some(err) = last_err {
+                        ctx.show_toast(&err);
+                    } else {
+                        ctx.show_toast(&tr("Інсталяції Java не знайдено в системі."));
+                    }
+                } else {
+                    let lines: Vec<_> = found
+                        .iter()
+                        .map(|j| format!("Java {} — {}", j.parsed_version, j.path))
+                        .collect();
+                    java_list_row.set_title(&tr("Знайдені інсталяції Java"));
+                    java_list_row.set_subtitle(&lines.join("\n"));
+                    ctx.show_toast(&format!("{} {}", tr("Знайдено інсталяцій:"), found.len()));
+                }
+                btn.set_sensitive(true);
             });
         });
     }
 
     for (btn, major) in [(dl17_btn, "17"), (dl21_btn, "21")] {
         let ctx = ctx.clone();
+        let reload_java = reload_java_list.clone();
         btn.connect_clicked(move |b| {
             b.set_sensitive(false);
             let ctx = ctx.clone();
             let b = b.clone();
             let major = major.to_owned();
+            let reload_java = reload_java.clone();
             glib::spawn_future_local(async move {
-                ctx.show_toast(&format!("Завантаження Java {major}..."));
+                ctx.show_toast(&format!("{} Java {major}...", tr("Завантаження")));
                 match ctx
                     .core
                     .call::<serde_json::Value>(json!({
@@ -654,7 +776,10 @@ pub fn open_settings_window(ctx: &AppContext) {
                     }))
                     .await
                 {
-                    Ok(_) => ctx.show_toast(&format!("Java {major} встановлено.")),
+                    Ok(_) => {
+                        ctx.show_toast(&format!("Java {major} {}.", tr("успішно встановлено")));
+                        reload_java();
+                    }
                     Err(err) => ctx.show_toast(&err),
                 }
                 b.set_sensitive(true);

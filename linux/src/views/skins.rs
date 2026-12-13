@@ -6,8 +6,9 @@ use gtk4::{Align, Orientation, gio, glib};
 use gtk4::prelude::*;
 use serde_json::json;
 
+use crate::i18n::tr;
 use crate::models::{SkinLibraryResponse, SkinPreview};
-use crate::views::{AppContext, texture_from_base64_png};
+use crate::views::{AppContext, confirm_dialog, texture_from_base64_png};
 
 #[derive(Clone)]
 pub struct SkinsView {
@@ -34,22 +35,22 @@ impl SkinsView {
         content.set_margin_end(24);
 
         let header = gtk4::Box::new(Orientation::Horizontal, 12);
-        let title = gtk4::Label::new(Some("Скін Minecraft"));
+        let title = gtk4::Label::new(Some(&tr("Скін Minecraft")));
         title.add_css_class("title-2");
         title.set_halign(Align::Start);
         title.set_hexpand(true);
         header.append(&title);
 
         let refresh_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
-        refresh_btn.set_tooltip_text(Some("Оновити скіни"));
-        let zoom_btn = gtk4::ToggleButton::with_label("Збільшити прев’ю");
+        refresh_btn.set_tooltip_text(Some(&tr("Оновити скіни")));
+        let zoom_btn = gtk4::ToggleButton::with_label(&tr("Збільшити прев’ю"));
         header.append(&zoom_btn);
         header.append(&refresh_btn);
         content.append(&header);
 
         // Current skin card
         let hero = gtk4::Box::new(Orientation::Horizontal, 20);
-        hero.add_css_class("profile-card");
+        hero.add_css_class("surface-card");
 
         let preview_frame = gtk4::Box::new(Orientation::Vertical, 0);
         preview_frame.add_css_class("skin-preview-box");
@@ -316,26 +317,39 @@ impl SkinsView {
             if skin.source.as_deref() == Some("custom") && !skin.is_equipped {
                 let del_btn = gtk4::Button::from_icon_name("user-trash-symbolic");
                 del_btn.add_css_class("flat");
+                del_btn.set_tooltip_text(Some(&tr("Видалити скін")));
                 let this = self.clone();
                 let key = skin.texture_key.clone();
+                let skin_name = skin.name.clone().unwrap_or_else(|| tr("Скін"));
                 del_btn.connect_clicked(move |_| {
-                    let this = this.clone();
-                    let key = key.clone();
-                    glib::spawn_future_local(async move {
-                        if let Err(err) = this
-                            .ctx
-                            .core
-                            .call::<serde_json::Value>(json!({
-                                "method": "remove_skin",
-                                "texture_key": key
-                            }))
-                            .await
-                        {
-                            this.ctx.show_toast(&err);
-                        } else {
-                            this.refresh();
-                        }
-                    });
+                    let this_inner = this.clone();
+                    let key_inner = key.clone();
+                    confirm_dialog(
+                        &this.ctx.window,
+                        &tr("Видалити скін?"),
+                        &format!("{} «{}»?", tr("Видалити скін"), skin_name),
+                        &tr("Видалити"),
+                        true,
+                        move || {
+                            let this = this_inner.clone();
+                            let key = key_inner.clone();
+                            glib::spawn_future_local(async move {
+                                if let Err(err) = this
+                                    .ctx
+                                    .core
+                                    .call::<serde_json::Value>(json!({
+                                        "method": "remove_skin",
+                                        "texture_key": key
+                                    }))
+                                    .await
+                                {
+                                    this.ctx.show_toast(&err);
+                                } else {
+                                    this.refresh();
+                                }
+                            });
+                        },
+                    );
                 });
                 btns.append(&del_btn);
             }

@@ -3,7 +3,7 @@ import SwiftUI
 enum InterfacePreferences {
     static let themeKey = "interface.theme"
     static let languageKey = "interface.language"
-    static let language = UserDefaults.standard.string(forKey: languageKey) ?? "uk"
+    static var language: String { UserDefaults.standard.string(forKey: languageKey) ?? "uk" }
 
     static func colorScheme(for theme: String) -> ColorScheme? {
         switch theme {
@@ -19,8 +19,7 @@ enum InterfacePreferences {
     }
 
     private static let catalog: Catalog? = {
-        guard let url = Bundle.main.url(forResource: "InterfaceStrings", withExtension: "json")
-                  ?? Bundle.module.url(forResource: "InterfaceStrings", withExtension: "json"),
+        guard let url = Bundle.appResourceURL(forResource: "InterfaceStrings", withExtension: "json"),
               let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(Catalog.self, from: data)
     }()

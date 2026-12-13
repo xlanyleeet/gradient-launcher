@@ -18,14 +18,14 @@ struct ProjectDescription: View {
         case badges([Badge])
     }
 
-    private static let linkedImage = try! NSRegularExpression(
+    private static let linkedImage = try? NSRegularExpression(
         pattern: #"\[!\[([^\]\r\n]*)\]\(\s*<?(https://[^\s<>()]+)>?\s*\)\]\(\s*<?(https://[^\s<>()]+)>?\s*\)"#
     )
-    private static let standaloneImage = try! NSRegularExpression(
+    private static let standaloneImage = try? NSRegularExpression(
         pattern: #"^!\[([^\]\r\n]*)\]\(\s*<?(https://[^\s<>()]+)>?\s*\)$"#
     )
-    private static let bulletItem = try! NSRegularExpression(pattern: #"^[-*+]\s+(.*)$"#)
-    private static let orderedItem = try! NSRegularExpression(pattern: #"^\d+[.)]\s+(.*)$"#)
+    private static let bulletItem = try? NSRegularExpression(pattern: #"^[-*+]\s+(.*)$"#)
+    private static let orderedItem = try? NSRegularExpression(pattern: #"^\d+[.)]\s+(.*)$"#)
 
     private let blocks: [Block]
 
@@ -231,7 +231,8 @@ struct ProjectDescription: View {
 
     private static func parseStandaloneImage(_ line: String) -> (String, URL)? {
         let range = NSRange(line.startIndex..., in: line)
-        guard let match = standaloneImage.firstMatch(in: line, range: range),
+        guard let standaloneImage,
+              let match = standaloneImage.firstMatch(in: line, range: range),
               let labelRange = Range(match.range(at: 1), in: line),
               let urlRange = Range(match.range(at: 2), in: line),
               let url = URL(string: String(line[urlRange])), url.host != nil else {
@@ -240,7 +241,8 @@ struct ProjectDescription: View {
         return (String(line[labelRange]), url)
     }
 
-    private static func matchList(_ regex: NSRegularExpression, in line: String) -> String? {
+    private static func matchList(_ regex: NSRegularExpression?, in line: String) -> String? {
+        guard let regex else { return nil }
         let range = NSRange(line.startIndex..., in: line)
         guard let match = regex.firstMatch(in: line, range: range),
               let itemRange = Range(match.range(at: 1), in: line) else {
@@ -250,6 +252,7 @@ struct ProjectDescription: View {
     }
 
     private static func badges(in paragraph: String) -> [Badge]? {
+        guard let linkedImage else { return nil }
         let range = NSRange(paragraph.startIndex..., in: paragraph)
         let matches = linkedImage.matches(in: paragraph, range: range)
         guard matches.count > 1,

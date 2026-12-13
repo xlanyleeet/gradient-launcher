@@ -12,6 +12,12 @@ namespace Gradient;
 
 public sealed partial class MainWindow
 {
+    private void ApplyResourceStyle(FrameworkElement element, string key)
+    {
+        if (Layout.Resources.TryGetValue(key, out var resource) && resource is Style style)
+            element.Style = style;
+    }
+
     private InterfacePreferences appearance = InterfacePreferences.Load();
     private int SidebarLimit => Math.Clamp(appearance.SidebarProfiles, 1, 30);
 
@@ -19,31 +25,69 @@ public sealed partial class MainWindow
 
     private void UpdateTitleBar()
     {
-        if (closed || Layout.XamlRoot is not { } root) return;
-        var scale = root.RasterizationScale;
-        var left = AppWindow.TitleBar.LeftInset / scale;
-        var right = AppWindow.TitleBar.RightInset / scale;
-        if (CaptionLeftSpace.Width.Value != left) CaptionLeftSpace.Width = new GridLength(left);
-        if (CaptionRightSpace.Width.Value != right) CaptionRightSpace.Width = new GridLength(right);
-        var spaceBesideSearch = Math.Max(left + 124, right + 48) + 12;
-        var searchWidth = Math.Clamp(Layout.ActualWidth - 2 * spaceBesideSearch, 0, 760);
-        if (Search.Width != searchWidth) Search.Width = searchWidth;
-
-        var regions = new List<RectInt32>(4);
-        foreach (var element in new FrameworkElement[] { PaneButton, BackButton, Search, AccountsButton })
+        try
         {
-            if (element.Visibility != Visibility.Visible || element.ActualWidth <= 0 || element.ActualHeight <= 0) continue;
-            var bounds = element.TransformToVisual(Layout).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
-            var x = (int)Math.Ceiling(Math.Max(left, bounds.Left) * scale);
-            var end = (int)Math.Floor(Math.Min(Layout.ActualWidth - right, bounds.Right) * scale);
-            if (end <= x) continue;
-            regions.Add(new RectInt32(x, (int)Math.Floor(bounds.Top * scale), end - x,
-                (int)Math.Ceiling(bounds.Bottom * scale) - (int)Math.Floor(bounds.Top * scale)));
+            if (closed || Layout.XamlRoot is not { } root || !AppWindow.IsVisible) return;
+            if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter
+                {
+                    State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized
+                })
+                return;
+
+            var scale = root.RasterizationScale;
+            if (!double.IsFinite(scale) || scale <= 0) return;
+            var actualWidth = Layout.ActualWidth;
+            if (!double.IsFinite(actualWidth) || actualWidth <= 0) return;
+
+            var left = Math.Max(0, AppWindow.TitleBar.LeftInset / scale);
+            var right = Math.Max(0, AppWindow.TitleBar.RightInset / scale);
+            if (!double.IsFinite(left) || !double.IsFinite(right)) return;
+
+            if (CaptionLeftSpace.Width.Value != left) CaptionLeftSpace.Width = new GridLength(left);
+            if (CaptionRightSpace.Width.Value != right) CaptionRightSpace.Width = new GridLength(right);
+            var offlineWidth = OfflineBadge.Visibility == Visibility.Visible && OfflineBadge.ActualWidth > 0
+                ? OfflineBadge.ActualWidth + 8
+                : 0;
+            var spaceBesideSearch = Math.Max(left + 124, right + 48 + offlineWidth) + 12;
+            var searchWidth = Math.Clamp(actualWidth - 2 * spaceBesideSearch, 0, 760);
+            if (double.IsFinite(searchWidth) && Search.Width != searchWidth) Search.Width = searchWidth;
+
+            var regions = new List<RectInt32>(5);
+            foreach (var element in new FrameworkElement[] { PaneButton, BackButton, Search, OfflineBadge, AccountsButton })
+            {
+                if (element.Visibility != Visibility.Visible || element.ActualWidth <= 0 || element.ActualHeight <= 0) continue;
+                Rect bounds;
+                try
+                {
+                    bounds = element.TransformToVisual(Layout).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
+                }
+                catch (ArgumentException)
+                {
+                    continue;
+                }
+                if (!double.IsFinite(bounds.Left) || !double.IsFinite(bounds.Right) ||
+                    !double.IsFinite(bounds.Top) || !double.IsFinite(bounds.Bottom))
+                    continue;
+
+                var x = (int)Math.Ceiling(Math.Max(left, bounds.Left) * scale);
+                var end = (int)Math.Floor(Math.Min(actualWidth - right, bounds.Right) * scale);
+                var top = (int)Math.Floor(bounds.Top * scale);
+                var bottom = (int)Math.Ceiling(bounds.Bottom * scale);
+                if (end <= x || bottom <= top) continue;
+                regions.Add(new RectInt32(x, top, end - x, bottom - top));
+            }
+            if (titleBarInputRegions.SequenceEqual(regions)) return;
+            titleBarInputRegions = regions.ToArray();
+            var nonClient = InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
+            if (titleBarInputRegions.Length == 0)
+                nonClient.ClearRegionRects(NonClientRegionKind.Passthrough);
+            else
+                nonClient.SetRegionRects(NonClientRegionKind.Passthrough, titleBarInputRegions);
         }
-        if (titleBarInputRegions.SequenceEqual(regions)) return;
-        titleBarInputRegions = regions.ToArray();
-        InputNonClientPointerSource.GetForWindowId(AppWindow.Id)
-            .SetRegionRects(NonClientRegionKind.Passthrough, titleBarInputRegions);
+        catch (Exception error)
+        {
+            Program.WriteCrashLog("UpdateTitleBar", error);
+        }
     }
 
     private void InitializeAppearance()

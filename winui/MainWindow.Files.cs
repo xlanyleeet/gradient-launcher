@@ -20,6 +20,8 @@ public sealed partial class MainWindow
 
     private async Task LoadDirectory(Profile profile, string path)
     {
+        FileRows.Children.Clear();
+        FileRows.Children.Add(new ProgressRing { IsActive = true, Width = 24, Height = 24, HorizontalAlignment = HorizontalAlignment.Left });
         var entries = await core.Call<FileEntry[]>(new { method = "files", id = profile.id, path });
         if (SelectedProfile?.id != profile.id || !Equals(Details.SelectedItem, FilesTab)) return;
         bool navigated = fileProfile != profile.id || !string.Equals(directoryPath, path, StringComparison.Ordinal);
@@ -166,8 +168,7 @@ public sealed partial class MainWindow
                         Opacity = 0.8
                     }
                 };
-                if (Application.Current.Resources.TryGetValue("SubtleFillColorSecondaryBrush", out var badgeBg) && badgeBg is Brush badgeBrush)
-                    badge.Background = badgeBrush;
+                ApplyResourceStyle(badge, "DynamicSubtleBorderStyle");
                 trailing.Children.Add(badge);
             }
             if (entry.size is ulong bytes)
@@ -194,10 +195,7 @@ public sealed partial class MainWindow
             BorderThickness = new Thickness(1),
             IsEnabled = entry.type != "symlink"
         };
-        if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var cardBg) && cardBg is Brush bgBrush)
-            row.Background = bgBrush;
-        if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var cardStroke) && cardStroke is Brush strokeBrush)
-            row.BorderBrush = strokeBrush;
+        ApplyResourceStyle(row, "DynamicCardButtonStyle");
         row.Click += async (_, _) => await OpenFileEntryAsync(profile, entry);
         return row;
     }
@@ -266,10 +264,7 @@ public sealed partial class MainWindow
             Margin = new Thickness(0, 8, 0, 0),
             Child = stack
         };
-        if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var cardBg) && cardBg is Brush bgBrush)
-            border.Background = bgBrush;
-        if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var cardStroke) && cardStroke is Brush strokeBrush)
-            border.BorderBrush = strokeBrush;
+        ApplyResourceStyle(border, "DynamicCardBorderStyle");
         return border;
     }
 
@@ -289,33 +284,38 @@ public sealed partial class MainWindow
     private async Task OpenFileEntryAsync(Profile profile, FileEntry entry)
     {
         if (SelectedProfile?.id != profile.id || fileProfile != profile.id) return;
+        if (entry.type == "directory")
+        {
+            await Run(() => LoadDirectory(profile, entry.path));
+            return;
+        }
+        if (entry.type != "file") return;
+
+        string? preview = null;
+        bool editable = !entry.readOnly && !profile.running && !profile.quarantined;
         await Run(async () =>
         {
-            if (entry.type == "directory")
-            {
-                await LoadDirectory(profile, entry.path);
-                return;
-            }
-            if (entry.type != "file") return;
-
-            string preview;
-            bool editable = !entry.readOnly && !profile.running && !profile.quarantined;
             try { preview = await core.Call<string>(new { method = "preview_file", id = profile.id, path = entry.path }); }
             catch (InvalidOperationException error) { preview = error.Message; editable = false; }
-            var text = new TextBox
-            {
-                Text = preview,
-                IsReadOnly = !editable,
-                AcceptsReturn = true,
-                TextWrapping = TextWrapping.Wrap,
-                FontFamily = new FontFamily("Cascadia Mono, Consolas"),
-                MinHeight = 160,
-                MaxHeight = 420
-            };
-            var dialog = Editor(entry.name, text, editable ? Tr("Зберегти зміни") : Tr("Зберегти копію"));
-            if (editable) dialog.SecondaryButtonText = Tr("Зберегти копію");
-            var result = await dialog.ShowAsync();
-            if (editable && result == ContentDialogResult.Primary)
+        }, waitForCore: true);
+        if (preview is null) return;
+
+        var text = new TextBox
+        {
+            Text = preview,
+            IsReadOnly = !editable,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+            MinHeight = 160,
+            MaxHeight = 420
+        };
+        var dialog = Editor(entry.name, text, editable ? Tr("Зберегти зміни") : Tr("Зберегти копію"));
+        if (editable) dialog.SecondaryButtonText = Tr("Зберегти копію");
+        var result = await ShowDialogAsync(dialog);
+        if (editable && result == ContentDialogResult.Primary)
+        {
+            await Run(async () =>
             {
                 await core.Call<JsonElement>(new
                 {
@@ -326,17 +326,22 @@ public sealed partial class MainWindow
                     text = text.Text
                 });
                 Status.Text = Tr("Файл збережено.");
-                return;
-            }
-            if (result != (editable ? ContentDialogResult.Secondary : ContentDialogResult.Primary)) return;
+                ShowAppToast(Tr("Файл збережено."));
+            }, waitForCore: true);
+            return;
+        }
+        if (result != (editable ? ContentDialogResult.Secondary : ContentDialogResult.Primary)) return;
 
-            var picker = new FileSavePicker { SuggestedFileName = entry.name };
-            picker.FileTypeChoices.Add(Tr("Файл"), new[] { "*" });
-            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-            var destination = await picker.PickSaveFileAsync();
-            if (destination is null) return;
+        var picker = new FileSavePicker { SuggestedFileName = entry.name };
+        picker.FileTypeChoices.Add(Tr("Файл"), new[] { "*" });
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+        var destination = await picker.PickSaveFileAsync();
+        if (destination is null) return;
+        await Run(async () =>
+        {
             await core.Call<JsonElement>(new { method = "copy_file", id = profile.id, path = entry.path, destination = destination.Path });
             Status.Text = Tr("Копію файлу збережено.");
-        });
+            ShowAppToast(Tr("Копію файлу збережено."));
+        }, waitForCore: true);
     }
 }

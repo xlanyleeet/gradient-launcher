@@ -19,6 +19,13 @@
     border-color: alpha(@accent_color, 0.45);
 }
 
+.surface-card {
+    background-color: @card_bg_color;
+    border: 1px solid alpha(@borders, 0.55);
+    border-radius: 14px;
+    padding: 16px;
+}
+
 .quick-card {
     background-color: @card_bg_color;
     border: 1px solid alpha(@borders, 0.5);

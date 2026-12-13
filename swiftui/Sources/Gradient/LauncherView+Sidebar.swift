@@ -13,16 +13,12 @@ extension LauncherView {
             openProfile(entry)
         } label: {
             HStack(spacing: 10) {
-                Group {
-                    if let icon = entry.icon, let image = NSImage(contentsOfFile: icon) {
-                        Image(nsImage: image).resizable().scaledToFit()
-                            .clipShape(RoundedRectangle(cornerRadius: 5))
-                    } else {
-                        Image(systemName: entry.running ? "play.circle.fill" : "cube")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(Color.accentColor)
-                    }
+                CachedFileImage(path: entry.icon, contentMode: .fit) {
+                    Image(systemName: entry.running ? "play.circle.fill" : "cube")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
                 }
+                .clipShape(RoundedRectangle(cornerRadius: 5))
                 .frame(width: 22, height: 22)
                 Text(entry.name)
                     .font(.callout.weight(selected ? .semibold : .medium))
@@ -55,6 +51,7 @@ extension LauncherView {
                         .foregroundStyle(.secondary)
                     TextField(tr("Пошук"), text: $search)
                         .textFieldStyle(.plain)
+                        .focused($sidebarSearchFocused)
                     if !search.isEmpty {
                         Button {
                             search = ""
@@ -64,6 +61,7 @@ extension LauncherView {
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(Text(tr("Очистити пошук")))
                     }
                 }
                 .padding(.horizontal, 10)
@@ -91,7 +89,15 @@ extension LauncherView {
                     }
                 }
                 Divider().padding(.vertical, 6)
-                ForEach(sidebarProfiles, content: sidebarProfileRow)
+                if !startingLibrary && sidebarProfiles.isEmpty {
+                    Text(search.isEmpty ? tr("Виберіть профіль або імпортуйте модпак.") : tr("Нічого не знайдено."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                } else {
+                    ForEach(sidebarProfiles, content: sidebarProfileRow)
+                }
                 if profiles.count > sidebarLimit && search.isEmpty {
                     sidebarAction(tr(showAllProfiles ? "Менше" : "Більше"),
                                   icon: showAllProfiles ? "chevron.up" : "ellipsis") { showAllProfiles.toggle() }
@@ -104,8 +110,7 @@ extension LauncherView {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
-        .navigationSplitViewColumnWidth(220)
-        .background(SidebarResizeLock(width: 220))
+        .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 320)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 0) {
                 if let update = availableUpdate {
@@ -163,7 +168,9 @@ extension LauncherView {
 
     @ToolbarContentBuilder var backToolbar: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
-            Button(tr("До бібліотеки"), systemImage: "chevron.left", action: returnToLibrary).labelStyle(.iconOnly)
+            Button(tr("До бібліотеки"), systemImage: "chevron.left", action: returnToLibrary)
+                .labelStyle(.iconOnly)
+                .accessibilityLabel(Text(tr("До бібліотеки")))
         }
     }
 
@@ -180,20 +187,20 @@ extension LauncherView {
                     .frame(width: 22)
                     .foregroundStyle(showDownloads ? Color.accentColor : .secondary)
                 Text(tr("Завантаження"))
-                    .font(.callout.weight(showDownloads ? .semibold : .medium))
+                    .font(.body.weight(showDownloads ? .semibold : .medium))
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if activeCount > 0 {
                     Text("\(activeCount)")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.accentColor)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(Color.accentColor, in: Capsule())
+                        .background(Color.accentColor.opacity(0.16), in: Capsule())
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(showDownloads ? Color.primary.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: 9))
             .contentShape(Rectangle())
@@ -222,8 +229,7 @@ extension LauncherView {
 
 
     var defaultAccountHead: some View {
-        let url = Bundle.main.url(forResource: "PlayerHead", withExtension: "png")
-            ?? Bundle.module.url(forResource: "PlayerHead", withExtension: "png")
+        let url = Bundle.appResourceURL(forResource: "PlayerHead", withExtension: "png")
         return Group {
             if let url, let head = NSImage(contentsOf: url) {
                 Image(nsImage: head).resizable().interpolation(.none).scaledToFit()
@@ -279,64 +285,4 @@ extension LauncherView {
         .accessibilityLabel(Text(accountName))
     }
 
-}
-
-private struct SidebarResizeLock: NSViewRepresentable {
-    let width: CGFloat
-
-    func makeNSView(context: Context) -> LockView {
-        LockView(width: width)
-    }
-
-    func updateNSView(_ nsView: LockView, context: Context) {
-        nsView.targetWidth = width
-        nsView.scheduleLock()
-    }
-
-    final class LockView: NSView {
-        var targetWidth: CGFloat
-
-        init(width: CGFloat) {
-            self.targetWidth = width
-            super.init(frame: .zero)
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) {
-            fatalError("init(coder:) has not been implemented")
-        }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            scheduleLock()
-        }
-
-        func scheduleLock() {
-            DispatchQueue.main.async { [weak self] in
-                self?.applyLock()
-            }
-        }
-
-        private func applyLock() {
-            var current: NSView? = self
-            while let view = current {
-                if let splitView = view as? NSSplitView {
-                    if let controller = splitView.delegate as? NSSplitViewController,
-                       let item = controller.splitViewItems.first {
-                        item.minimumThickness = targetWidth
-                        item.maximumThickness = targetWidth
-                        item.canCollapse = false
-                        item.isSpringLoaded = false
-                        item.holdingPriority = .required
-                    }
-                    if let first = splitView.arrangedSubviews.first,
-                       abs(first.frame.width - targetWidth) > 0.5 {
-                        splitView.setPosition(targetWidth, ofDividerAt: 0)
-                    }
-                    return
-                }
-                current = view.superview
-            }
-        }
-    }
 }

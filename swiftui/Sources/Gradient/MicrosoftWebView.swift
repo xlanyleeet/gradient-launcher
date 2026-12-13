@@ -18,10 +18,26 @@ struct MicrosoftWebView: NSViewRepresentable {
 
     func updateNSView(_ web: WKWebView, context: Context) {}
 
+    static func dismantleNSView(_ web: WKWebView, coordinator: Coordinator) {
+        web.stopLoading()
+        web.navigationDelegate = nil
+        web.configuration.websiteDataStore.removeData(
+            ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+            modifiedSince: .distantPast
+        ) {}
+    }
+
     final class Coordinator: NSObject, WKNavigationDelegate {
         let complete: (String?, String?) -> Void
+        private var didComplete = false
 
         init(complete: @escaping (String?, String?) -> Void) { self.complete = complete }
+
+        private func finish(_ code: String?, _ oauthError: String?) {
+            guard !didComplete else { return }
+            didComplete = true
+            complete(code, oauthError)
+        }
 
         private static func isAllowedOAuthURL(_ url: URL) -> Bool {
             guard url.scheme == "https", let host = url.host?.lowercased() else { return false }
@@ -39,7 +55,9 @@ struct MicrosoftWebView: NSViewRepresentable {
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
         ) {
-            guard let url = navigationAction.request.url, Self.isAllowedOAuthURL(url) else {
+            guard navigationAction.targetFrame?.isMainFrame == true,
+                  let url = navigationAction.request.url,
+                  Self.isAllowedOAuthURL(url) else {
                 decisionHandler(.cancel)
                 return
             }
@@ -55,7 +73,21 @@ struct MicrosoftWebView: NSViewRepresentable {
                     ?? queryItems?.first { $0.name == "error" }?.value)
                 : nil
             decisionHandler(.cancel)
-            complete(code, oauthError)
+            finish(code, oauthError)
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            guard (error as NSError).code != NSURLErrorCancelled else { return }
+            finish(nil, error.localizedDescription)
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            guard (error as NSError).code != NSURLErrorCancelled else { return }
+            finish(nil, error.localizedDescription)
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            finish(nil, tr("Процес вебперегляду завершився. Спробуйте увійти ще раз."))
         }
     }
 }

@@ -22,13 +22,17 @@ extension LauncherView {
                 VStack(alignment: .leading, spacing: 14) {
                     Divider()
                     if let entry = profile {
-                        HStack(alignment: .top, spacing: 20) {
-                            profileStatColumn(label: "MINECRAFT", value: entry.version)
-                            profileStatColumn(label: tr("ЗАВАНТАЖУВАЧ"), value: formattedLoader(entry.loader))
-                            profileStatColumn(label: tr("ЧАС ГРИ"), value: formattedPlaytime(entry.play_seconds))
-                            profileStatColumn(label: tr("ОСТАННІЙ ЗАПУСК"), value: formattedRelativeDate(entry.last_played))
-                            profileStatColumn(label: tr("РОЗМІР"), value: formattedBytes(profileSizeBytes))
-                            Spacer(minLength: 0)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(alignment: .top, spacing: 20) {
+                                profileStatColumn(label: "MINECRAFT", value: entry.version)
+                                profileStatColumn(label: tr("ЗАВАНТАЖУВАЧ"), value: formattedLoader(entry.loader))
+                                profileStatColumn(label: tr("ЧАС ГРИ"), value: formattedPlaytime(entry.play_seconds))
+                                profileStatColumn(label: tr("ОСТАННІЙ ЗАПУСК"), value: formattedRelativeDate(entry.last_played))
+                                profileStatColumn(label: tr("РОЗМІР"), value: formattedBytes(profileSizeBytes))
+                                if entry.running, let mib = processMemoryMiB {
+                                    profileStatColumn(label: tr("ОЗП"), value: "\(mib) \(tr("МіБ"))")
+                                }
+                            }
                         }
                         .padding(.vertical, 2)
                         .task(id: entry.id) {
@@ -36,6 +40,16 @@ extension LauncherView {
                             struct SizeReply: Decodable { let bytes: UInt64 }
                             if let reply = try? await core.call("profile_size", ["id": entry.id], as: SizeReply.self) {
                                 profileSizeBytes = reply.bytes
+                            }
+                        }
+                        .task(id: "\(entry.id)/\(entry.running)") {
+                            processMemoryMiB = nil
+                            guard entry.running else { return }
+                            while !Task.isCancelled {
+                                if let mem = try? await core.call("process_memory", ["id": entry.id], as: ProcessMemory.self) {
+                                    processMemoryMiB = mem.used_mib
+                                }
+                                try? await Task.sleep(for: .seconds(3))
                             }
                         }
                     } else {
@@ -72,6 +86,7 @@ extension LauncherView {
                 Button(tr("Імпорт з лаунчера"), systemImage: "folder.badge.plus") { transfer = .importLauncher }
                     .labelStyle(.iconOnly)
                     .help(tr("Імпорт з лаунчера"))
+                    .accessibilityLabel(Text(tr("Імпорт з лаунчера")))
                 Button(tr("Оновити"), systemImage: "arrow.clockwise") {
                     coverKey = nil
                     loadedTab = nil
@@ -81,6 +96,7 @@ extension LauncherView {
                 }
                 .labelStyle(.iconOnly)
                 .help(tr("Оновити"))
+                .accessibilityLabel(Text(tr("Оновити")))
             }
         }
     }
@@ -99,27 +115,23 @@ extension LauncherView {
         switch tab {
         case .log:
             if let profile {
-                HStack {
+                VStack(alignment: .leading, spacing: 8) {
                     Picker(tr("Джерело логу"), selection: $selectedLog) {
                         Text(tr("Живий лог")).tag(nil as ArchivedLog?)
                         ForEach(archivedLogs, id: \.self) { source in
                             Text(source.label).tag(Optional(source))
                         }
                     }
-                    Button(tr("Аналіз збою")) { analyzeCurrentLog(profile) }
-                        .disabled(busy || log.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button(tr("Завантажити на mclo.gs")) { uploadCurrentLog(profile) }
-                        .disabled(busy || log.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button(tr("Очистити логи")) {
-                        mutate("clear_logs", ["id": profile.id], message: tr("Логи очищено."))
-                        log = ""
-                        archivedLogs = []
-                        selectedLog = nil
-                        displayedLog = nil
-                        crashDiagnosis = nil
-                        uploadedLogURL = nil
+                    HStack(spacing: 8) {
+                        Button(tr("Аналіз збою")) { analyzeCurrentLog(profile) }
+                            .disabled(busy || log.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button(tr("Завантажити на mclo.gs")) { uploadCurrentLog(profile) }
+                            .disabled(busy || log.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button(tr("Очистити логи")) {
+                            confirmClearLogs = true
+                        }
+                        .disabled(busy || profile.running)
                     }
-                    .disabled(busy || profile.running)
                 }
                 HStack(spacing: 10) {
                     TextField(tr("Пошук у лозі"), text: $logSearch)
@@ -137,10 +149,15 @@ extension LauncherView {
                 }
                 if let uploadedLogURL {
                     HStack {
-                        Link(uploadedLogURL.absoluteString, destination: uploadedLogURL)
+                        if SafeURL.isAllowedExternal(uploadedLogURL) {
+                            Link(uploadedLogURL.absoluteString, destination: uploadedLogURL)
+                        } else {
+                            Text(uploadedLogURL.absoluteString)
+                        }
                         Button(tr("Копіювати")) {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(uploadedLogURL.absoluteString, forType: .string)
+                            showAppToast(tr("Посилання скопійовано."))
                         }
                         .buttonStyle(.link)
                     }
@@ -345,7 +362,7 @@ extension LauncherView {
                                     Task {
                                         await perform {
                                             let path = try await core.call("profile_folder", ["id": profile.id], as: String.self)
-                                            if !NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true)) {
+                                            if !SafeURL.openDirectory(path) {
                                                 status = tr("Не вдалося відкрити папку профілю.")
                                             }
                                         }
@@ -433,14 +450,8 @@ extension LauncherView {
                     Button {
                         profileGallery = DiscoverView.ScreenshotGallery(urls: urls, position: index)
                     } label: {
-                        Group {
-                            if let img = NSImage(contentsOfFile: shot.path) {
-                                Image(nsImage: img)
-                                    .resizable()
-                                    .scaledToFill()
-                            } else {
-                                Color.secondary.opacity(0.15)
-                            }
+                        CachedFileImage(path: shot.path, contentMode: .fill) {
+                            Color.secondary.opacity(0.15)
                         }
                         .frame(height: 140)
                         .frame(maxWidth: .infinity)
@@ -485,7 +496,7 @@ extension LauncherView {
                 Text(entry.name).font(.headline).lineLimit(1)
                 Text(entry.file).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 HStack(spacing: 6) {
-                    Text(entry.kind)
+                    Text(localizedContentKind(entry.kind))
                         .font(.caption2)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -528,6 +539,7 @@ extension LauncherView {
                 .foregroundStyle(canUpdate ? Color.accentColor : .secondary)
                 .disabled(!canUpdate || busy || itemBusy)
                 .help(canUpdate ? tr("Оновити до сумісної версії") : tr("Немає сумісного оновлення"))
+                .accessibilityLabel(Text(tr("Оновити до сумісної версії")))
 
                 if entry.can_choose_version {
                     Button(tr("Версія")) {
@@ -544,6 +556,7 @@ extension LauncherView {
                 ))
                 .labelsHidden()
                 .toggleStyle(.switch)
+                .accessibilityLabel(Text(entry.name))
                 .disabled(!canEdit || busy || itemBusy)
 
                 Button {
@@ -554,6 +567,7 @@ extension LauncherView {
                 .buttonStyle(.borderless)
                 .disabled(!canEdit || busy || itemBusy)
                 .help(tr("Видалити"))
+                .accessibilityLabel(Text(tr("Видалити")))
             }
         }
         .padding(12)
@@ -757,7 +771,7 @@ extension LauncherView {
                                 Task {
                                     await perform {
                                         let path = try await core.call("profile_folder", ["id": profile.id], as: String.self)
-                                        if !NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true)) {
+                                        if !SafeURL.openDirectory(path) {
                                             status = tr("Не вдалося відкрити папку профілю.")
                                         }
                                     }
@@ -769,6 +783,7 @@ extension LauncherView {
                             }
                             .buttonStyle(.plain)
                             .help(tr("Відкрити папку профілю"))
+                            .accessibilityLabel(Text(tr("Відкрити папку профілю")))
                             .disabled(busy)
 
                             Button {
@@ -780,6 +795,7 @@ extension LauncherView {
                             }
                             .buttonStyle(.plain)
                             .help(tr("Налаштування профілю"))
+                            .accessibilityLabel(Text(tr("Налаштування профілю")))
                             .disabled(busy || profile.running)
 
                             profileMenu(profile)
@@ -792,10 +808,19 @@ extension LauncherView {
         .frame(height: 350)
     }
 
+    func localizedContentKind(_ kind: String) -> String {
+        switch kind {
+        case "mod": return tr("Моди")
+        case "resourcepack": return tr("Пакет ресурсів")
+        case "shaderpack": return tr("Шейдер")
+        case "datapack": return tr("Пакет даних")
+        default: return kind
+        }
+    }
+
     var bundledCover: NSImage? {
-        let url = Bundle.main.url(forResource: "Cover", withExtension: "png")
-            ?? Bundle.module.url(forResource: "Cover", withExtension: "png")
-        return url.flatMap(NSImage.init(contentsOf:))
+        Bundle.appResourceURL(forResource: "Cover", withExtension: "png")
+            .flatMap(NSImage.init(contentsOf:))
     }
 
     func changeProfileIcon(_ profile: Profile) {
@@ -820,6 +845,7 @@ extension LauncherView {
     }
 
     func formattedLoader(_ loader: String) -> String {
+        if loader.caseInsensitiveCompare("horizon") == .orderedSame { return "Horizon (Rust)" }
         if loader.caseInsensitiveCompare("neoforge") == .orderedSame { return "NeoForge" }
         guard let first = loader.first else { return "—" }
         return first.uppercased() + loader.dropFirst()

@@ -67,6 +67,8 @@ struct ProfileLaunchSettingsView: View {
     @State private var status = ""
     @State private var busy = true
     @State private var loaded = false
+    @State private var saveTask: Task<Void, Never>?
+    @State private var currentProfileName = ""
 
     var body: some View {
         ScrollView {
@@ -74,20 +76,22 @@ struct ProfileLaunchSettingsView: View {
                 HStack(spacing: 12) {
                     Text(tr("Налаштування профілю")).font(.title2.bold())
                     Spacer()
+                    Button(tr("Зберегти")) {
+                        saveTask?.cancel()
+                        Task { await save() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!loaded || busy)
                     Button(tr("Назад"), action: back)
                 }
 
                 Form {
                     Section(tr("Загальне")) {
                         HStack(spacing: 12) {
-                            Group {
-                                if let profileIconPath, let image = NSImage(contentsOfFile: profileIconPath) {
-                                    Image(nsImage: image).resizable().scaledToFill()
-                                } else {
-                                    Image(systemName: "square.grid.2x2")
-                                        .font(.title2)
-                                        .foregroundStyle(.secondary)
-                                }
+                            CachedFileImage(path: profileIconPath, contentMode: .fill) {
+                                Image(systemName: "square.grid.2x2")
+                                    .font(.title2)
+                                    .foregroundStyle(.secondary)
                             }
                             .frame(width: 48, height: 48)
                             .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
@@ -128,6 +132,7 @@ struct ProfileLaunchSettingsView: View {
                         Text("Forge").tag("forge")
                         Text("NeoForge").tag("neoforge")
                         Text("Quilt").tag("quilt")
+                        Text("Horizon (Rust)").tag("horizon")
                     }
                     .onChange(of: loader) { _, _ in
                         Task { await reloadLoaderVersions() }
@@ -163,32 +168,40 @@ struct ProfileLaunchSettingsView: View {
                 }
 
                     Section(tr("Керування профілем")) {
-                        HStack(spacing: 10) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], alignment: .leading, spacing: 10) {
                             Button(tr("Дублювати"), action: onDuplicate)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             Button(tr("Експортувати .mrpack"), action: onExport)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             Button(tr("Створити ярлик"), action: onCreateShortcut)
-                            Spacer()
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             Button(tr("Видалити профіль"), role: .destructive, action: onDelete)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                 }
                 .formStyle(.grouped)
-                if !status.isEmpty { Text(status).font(.callout) }
+                if !status.isEmpty { Text(status).font(.callout).foregroundStyle(.red) }
             }
             .frame(maxWidth: 760)
             .padding(24)
         }
-        .onChange(of: loader) { _, _ in if loaded { Task { await save() } } }
-        .onChange(of: loaderVersion) { _, _ in if loaded { Task { await save() } } }
-        .onChange(of: gameVersion) { _, _ in if loaded { Task { await save() } } }
-        .onChange(of: fullscreen) { _, _ in if loaded { Task { await save() } } }
-        .onChange(of: memory) { _, _ in if loaded { Task { await save() } } }
-        .onChange(of: width) { _, _ in if loaded { Task { await save() } } }
-        .onChange(of: height) { _, _ in if loaded { Task { await save() } } }
+        .onChange(of: nameDraft) { _, _ in scheduleAutoSave() }
+        .onChange(of: loader) { _, _ in scheduleAutoSave() }
+        .onChange(of: loaderVersion) { _, _ in scheduleAutoSave() }
+        .onChange(of: gameVersion) { _, _ in scheduleAutoSave() }
+        .onChange(of: fullscreen) { _, _ in scheduleAutoSave() }
+        .onChange(of: memory) { _, _ in scheduleAutoSave() }
+        .onChange(of: java) { _, _ in scheduleAutoSave() }
+        .onChange(of: arguments) { _, _ in scheduleAutoSave() }
+        .onChange(of: width) { _, _ in scheduleAutoSave() }
+        .onChange(of: height) { _, _ in scheduleAutoSave() }
+        .onDisappear { saveTask?.cancel() }
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button(tr("Назад"), systemImage: "chevron.left", action: back)
                     .labelStyle(.iconOnly)
+                    .accessibilityLabel(Text(tr("Назад")))
             }
         }
         .task {
@@ -204,6 +217,7 @@ struct ProfileLaunchSettingsView: View {
                 gameVersion = values.game_version ?? ""
                 loader = values.loader ?? "vanilla"
                 loaderVersion = values.loader_version ?? ""
+                currentProfileName = profileName
                 nameDraft = profileName
                 await reloadGameVersions(false)
                 await reloadLoaderVersions()
@@ -246,14 +260,25 @@ struct ProfileLaunchSettingsView: View {
         }
     }
 
+    @MainActor private func scheduleAutoSave() {
+        guard loaded else { return }
+        saveTask?.cancel()
+        saveTask = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            await save()
+        }
+    }
+
     @MainActor private func save() async {
         guard loaded, !busy else { return }
         busy = true
         defer { busy = false }
         do {
             let trimmedName = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedName.isEmpty && trimmedName != profileName {
+            if !trimmedName.isEmpty && trimmedName != currentProfileName {
                 _ = try await core.call("rename_profile", ["id": profileID, "name": trimmedName], as: EmptyReply.self)
+                currentProfileName = trimmedName
             }
             let req = SaveRequest(
                 id: profileID,
@@ -268,6 +293,7 @@ struct ProfileLaunchSettingsView: View {
                 loader_version: loaderVersion
             )
             _ = try await core.send(req, as: EmptyReply.self)
+            status = tr("Налаштування збережено.")
             saved()
         } catch { status = error.localizedDescription }
     }
