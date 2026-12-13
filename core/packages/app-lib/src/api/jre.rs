@@ -139,6 +139,8 @@ async fn auto_install_java_inner(
         pub download_url: String,
         pub name: PathBuf,
         #[serde(default)]
+        pub package_uuid: Option<String>,
+        #[serde(default)]
         pub sha256_hash: Option<String>,
     }
 
@@ -269,17 +271,44 @@ async fn auto_install_java_inner(
             .await?
         };
 
-        let expected = download
+        let mut expected_hash = download
             .sha256_hash
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                crate::Error::from(crate::ErrorKind::InputError(
-                    "Java archive metadata is missing a SHA-256 hash"
-                        .to_string(),
-                ))
-            })?;
+            .map(str::to_owned);
+        if expected_hash.is_none()
+            && let Some(pkg_uuid) = download
+                .package_uuid
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        {
+            let detail_url = format!("https://api.azul.com/metadata/v1/zulu/packages/{pkg_uuid}");
+            if let Ok(detail) = fetch_json::<Package>(
+                Method::GET,
+                &detail_url,
+                None,
+                None,
+                None,
+                &state.fetch_semaphore,
+                &state.pool,
+            )
+            .await
+            {
+                expected_hash = detail
+                    .sha256_hash
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned);
+            }
+        }
+        let expected = expected_hash.as_deref().ok_or_else(|| {
+            crate::Error::from(crate::ErrorKind::InputError(
+                "Java archive metadata is missing a SHA-256 hash".to_string(),
+            ))
+        })?;
         verify_sha256(&file, expected)?;
 
         let path = state.directories.java_versions_dir();

@@ -1144,8 +1144,8 @@
                         </StackPanel>
                     </Grid>
                 </ScrollViewer>
-                <ScrollViewer x:Name="DownloadsPage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
-                    <StackPanel Padding="24" Spacing="16" MaxWidth="960" HorizontalAlignment="Stretch">
+                <ScrollViewer x:Name="DownloadsPage" Visibility="Collapsed" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+                    <StackPanel Padding="24" Spacing="16" HorizontalAlignment="Stretch">
                         <StackPanel Spacing="4">
                             <TextBlock Text="{local:Translate Key='Завантаження'}" Style="{StaticResource TitleTextBlockStyle}"/>
                             <TextBlock Text="{local:Translate Key='Черга встановлень та завантажень для всіх профілів'}"

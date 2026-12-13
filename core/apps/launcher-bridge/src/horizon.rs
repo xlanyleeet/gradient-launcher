@@ -53,6 +53,8 @@ struct GitHubRelease {
 #[derive(Debug, Clone, Deserialize)]
 struct GitHubAsset {
     name: String,
+    #[serde(default)]
+    url: String,
     browser_download_url: String,
 }
 
@@ -242,7 +244,10 @@ fn validate_github_download_url(raw: &str) -> super::Result<()> {
     let host = parsed.host_str().unwrap_or_default();
     if !matches!(
         host,
-        "github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com"
+        "github.com"
+            | "api.github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
     ) {
         return Err(format!("Недовірений домен завантаження Horizon: {host}").into());
     }
@@ -408,21 +413,65 @@ fn ensure_executable(path: &Path) {
 #[cfg(not(unix))]
 fn ensure_executable(_path: &Path) {}
 
-async fn download_bytes_capped(url: &str, max_bytes: usize) -> super::Result<Vec<u8>> {
+async fn download_bytes_capped(
+    url: &str,
+    max_bytes: usize,
+    accept: Option<&str>,
+) -> super::Result<Vec<u8>> {
     validate_github_download_url(url)?;
     let client = http_client()?;
-    let mut resp = client.get(url).send().await?.error_for_status()?;
-    if resp.content_length().is_some_and(|len| len > max_bytes as u64) {
-        return Err("Архів Horizon перевищує допустимий розмір.".into());
-    }
-    let mut buf = Vec::new();
-    while let Some(chunk) = resp.chunk().await? {
-        if buf.len().saturating_add(chunk.len()) > max_bytes {
+    let mut last_err: Option<super::Result<Vec<u8>>> = None;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_secs(attempt as u64)).await;
+        }
+        let mut req = client.get(url);
+        if let Some(acc) = accept {
+            req = req.header("Accept", acc);
+        }
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(err) => {
+                last_err = Some(Err(err.into()));
+                continue;
+            }
+        };
+        if resp.status().is_server_error() || resp.status().as_u16() == 429 {
+            last_err = Some(Err(format!(
+                "HTTP status server error ({}) for url ({url})",
+                resp.status()
+            )
+            .into()));
+            continue;
+        }
+        let mut resp = resp.error_for_status()?;
+        if resp.content_length().is_some_and(|len| len > max_bytes as u64) {
             return Err("Архів Horizon перевищує допустимий розмір.".into());
         }
-        buf.extend_from_slice(&chunk);
+        let mut buf = Vec::new();
+        let mut chunk_err = None;
+        loop {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    if buf.len().saturating_add(chunk.len()) > max_bytes {
+                        return Err("Архів Horizon перевищує допустимий розмір.".into());
+                    }
+                    buf.extend_from_slice(&chunk);
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    chunk_err = Some(err);
+                    break;
+                }
+            }
+        }
+        if let Some(err) = chunk_err {
+            last_err = Some(Err(err.into()));
+            continue;
+        }
+        return Ok(buf);
     }
-    Ok(buf)
+    last_err.unwrap_or_else(|| Err("Не вдалося завантажити архів Horizon.".into()))
 }
 
 async fn append_log_line(
@@ -552,13 +601,23 @@ pub async fn ensure_runtime(
         )
     })?;
 
-    let archive_bytes = download_bytes_capped(&asset.browser_download_url, MAX_ARCHIVE_BYTES).await?;
+    let archive_bytes = match download_bytes_capped(&asset.browser_download_url, MAX_ARCHIVE_BYTES, None).await {
+        Ok(bytes) => bytes,
+        Err(err) if !asset.url.is_empty() => {
+            download_bytes_capped(&asset.url, MAX_ARCHIVE_BYTES, Some("application/octet-stream"))
+                .await
+                .map_err(|_| err)?
+        }
+        Err(err) => return Err(err),
+    };
 
     if let Some(sums_asset) = release.assets.iter().find(|a| {
         let l = a.name.to_ascii_lowercase();
         l == "sha256sums" || l == "sha256sums.txt"
     }) {
-        if let Ok(sums_bytes) = download_bytes_capped(&sums_asset.browser_download_url, 1024 * 1024).await {
+        if let Ok(sums_bytes) =
+            download_bytes_capped(&sums_asset.browser_download_url, 1024 * 1024, None).await
+        {
             if let Ok(sums_text) = String::from_utf8(sums_bytes) {
                 if let Some(expected_hex) = sums_text.lines().find_map(|line| {
                     let mut parts = line.split_whitespace();
@@ -934,10 +993,12 @@ mod tests {
         let assets = vec![
             GitHubAsset {
                 name: "horizon-server-only-linux-x86_64.tar.gz".to_owned(),
+                url: String::new(),
                 browser_download_url: "https://github.com/a".to_owned(),
             },
             GitHubAsset {
                 name: "horizon-linux-x86_64.tar.gz.sig".to_owned(),
+                url: String::new(),
                 browser_download_url: "https://github.com/b".to_owned(),
             },
         ];
