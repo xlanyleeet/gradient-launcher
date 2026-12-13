@@ -333,11 +333,46 @@ impl DiscoverView {
                 self.results_list.remove(&child);
             }
             if hits.is_empty() {
-                let empty = adw::ActionRow::builder()
-                    .title(&tr("Нічого не знайдено"))
-                    .subtitle(&tr("Спробуйте змінити пошуковий запит або фільтри."))
-                    .build();
-                self.results_list.append(&empty);
+                let empty_box = gtk4::Box::new(Orientation::Vertical, 10);
+                empty_box.set_margin_top(32);
+                empty_box.set_margin_bottom(32);
+                empty_box.set_margin_start(24);
+                empty_box.set_margin_end(24);
+                empty_box.set_halign(Align::Center);
+
+                let icon = gtk4::Image::from_icon_name("system-search-symbolic");
+                icon.set_pixel_size(36);
+                icon.add_css_class("dim-label");
+                empty_box.append(&icon);
+
+                let title = gtk4::Label::new(Some(&tr("Нічого не знайдено")));
+                title.add_css_class("title-3");
+                empty_box.append(&title);
+
+                let desc = gtk4::Label::new(Some(&tr("Спробуйте змінити пошуковий запит або фільтри.")));
+                desc.add_css_class("muted-label");
+                desc.set_wrap(true);
+                desc.set_justify(gtk4::Justification::Center);
+                desc.set_max_width_chars(48);
+                empty_box.append(&desc);
+
+                let reset_btn = gtk4::Button::with_label(&tr("Скинути фільтри"));
+                reset_btn.add_css_class("pill");
+                reset_btn.set_halign(Align::Center);
+                reset_btn.set_margin_top(4);
+                let this = self.clone();
+                reset_btn.connect_clicked(move |_| {
+                    this.search_entry.set_text("");
+                    this.sort_drop.set_selected(0);
+                    this.search();
+                });
+                empty_box.append(&reset_btn);
+
+                let empty_row = gtk4::ListBoxRow::new();
+                empty_row.set_activatable(false);
+                empty_row.set_selectable(false);
+                empty_row.set_child(Some(&empty_box));
+                self.results_list.append(&empty_row);
                 return;
             }
         }

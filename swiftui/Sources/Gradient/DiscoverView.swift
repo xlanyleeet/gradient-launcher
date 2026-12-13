@@ -252,6 +252,30 @@ struct DiscoverView: View {
                 resultList
                     .id(resultsRevision)
                     .transition(.opacity)
+                if !busy && results.isEmpty && status.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 32, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text(tr("Нічого не знайдено"))
+                            .font(.headline)
+                        Text(tr("Спробуйте змінити пошуковий запит або фільтри."))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        Button(tr("Скинути фільтри")) {
+                            query = ""
+                            sort = ""
+                            gameVersion = ""
+                            loader = ""
+                            beginSearch()
+                        }
+                        .padding(.top, 4)
+                    }
+                    .padding(28)
+                    .frame(maxWidth: 420)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .animation(reduceMotion ? nil : .default, value: resultsRevision)
@@ -878,7 +902,7 @@ struct DiscoverView: View {
             results = page.hits
             currentOffset = offset
             nextOffset = page.next_offset
-            status = results.isEmpty ? tr("Нічого не знайдено.") : ""
+            status = ""
         }
     }
 
