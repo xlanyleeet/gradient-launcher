@@ -73,7 +73,7 @@ final class ImageCache {
 struct CachedFileImage<Placeholder: View>: View {
     let path: String?
     var contentMode: ContentMode = .fill
-    var interpolation: Image.Interpolation = .default
+    var interpolation: Image.Interpolation = .high
     @ViewBuilder let placeholder: () -> Placeholder
 
     @State private var loadedPath: String?
