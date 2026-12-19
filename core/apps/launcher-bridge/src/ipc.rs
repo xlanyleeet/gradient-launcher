@@ -9,8 +9,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
+const TOKEN_FILE: &str = "gradient-native.ipc-token";
+const MAX_TOKEN_LINE: usize = 128;
+
 #[derive(Clone)]
 pub(super) struct IpcEndpoint {
+    /// Файл із випадковим токеном підключення. Лежить у каталозі даних користувача,
+    /// тож інші користувачі ПК не можуть його прочитати й підключитися до ядра.
+    token_path: std::path::PathBuf,
     #[cfg(windows)]
     pipe_name: String,
     #[cfg(unix)]
@@ -35,29 +41,93 @@ impl IpcEndpoint {
                 hex.push_str(&format!("{byte:02x}"));
             }
             Self {
+                token_path: directory.join(TOKEN_FILE),
                 pipe_name: format!(r"\\.\pipe\gradient-native-core-{hex}"),
             }
         }
         #[cfg(unix)]
         {
             Self {
+                token_path: directory.join(TOKEN_FILE),
                 socket_path: directory.join("gradient-native.sock"),
             }
         }
     }
 
     pub(super) fn cleanup(&self) {
+        let _ = std::fs::remove_file(&self.token_path);
         #[cfg(unix)]
         {
             let _ = std::fs::remove_file(&self.socket_path);
         }
     }
+
+    fn write_new_token(&self) -> io::Result<String> {
+        let token = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&self.token_path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::io::Write::write_all(&mut file, token.as_bytes())?;
+        file.sync_all()?;
+        Ok(token)
+    }
+
+    fn read_token(&self) -> io::Result<String> {
+        Ok(std::fs::read_to_string(&self.token_path)?.trim().to_owned())
+    }
 }
 
-async fn bridge_stdio<S>(stream: S) -> io::Result<()>
+fn tokens_equal(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Перший рядок від клієнта має бути токеном; до перевірки ядро нічого не надсилає,
+/// тому клієнт без токена не бачить навіть подій.
+async fn authenticate<S: AsyncRead + Unpin>(stream: &mut S, expected: &str) -> bool {
+    use tokio::io::AsyncReadExt;
+    let read_line = async {
+        let mut line = Vec::with_capacity(MAX_TOKEN_LINE);
+        loop {
+            let byte = stream.read_u8().await.ok()?;
+            if byte == b'\n' {
+                break;
+            }
+            if line.len() >= MAX_TOKEN_LINE {
+                return None;
+            }
+            line.push(byte);
+        }
+        while line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        Some(line)
+    };
+    match tokio::time::timeout(Duration::from_secs(5), read_line).await {
+        Ok(Some(line)) => tokens_equal(&line, expected.as_bytes()),
+        _ => false,
+    }
+}
+
+async fn bridge_stdio<S>(mut stream: S, token: &str) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    stream.write_all(format!("{token}\n").as_bytes()).await?;
+    stream.flush().await?;
     let (mut stream_rx, mut stream_tx) = tokio::io::split(stream);
     let mut stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
@@ -83,6 +153,9 @@ where
 pub(super) async fn try_proxy_to_running(
     endpoint: &IpcEndpoint,
 ) -> std::result::Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+    let Ok(token) = endpoint.read_token() else {
+        return Ok(false);
+    };
     #[cfg(windows)]
     {
         use tokio::net::windows::named_pipe::ClientOptions;
@@ -90,7 +163,7 @@ pub(super) async fn try_proxy_to_running(
         for attempt in 0..5 {
             match ClientOptions::new().open(&endpoint.pipe_name) {
                 Ok(client) => {
-                    bridge_stdio(client).await?;
+                    bridge_stdio(client, &token).await?;
                     return Ok(true);
                 }
                 Err(err)
@@ -116,7 +189,7 @@ pub(super) async fn try_proxy_to_running(
         for attempt in 0..5 {
             match tokio::net::UnixStream::connect(&endpoint.socket_path).await {
                 Ok(stream) => {
-                    bridge_stdio(stream).await?;
+                    bridge_stdio(stream, &token).await?;
                     return Ok(true);
                 }
                 Err(err)
@@ -145,6 +218,17 @@ pub(super) fn spawn_ipc_server<F>(
 where
     F: Fn(IpcStream) + Send + Sync + 'static,
 {
+    let token = Arc::new(endpoint.write_new_token()?);
+    let on_client = Arc::new(on_client);
+    let accept = move |mut stream: IpcStream| {
+        let token = token.clone();
+        let on_client = on_client.clone();
+        tokio::spawn(async move {
+            if authenticate(&mut stream, &token).await {
+                on_client(stream);
+            }
+        });
+    };
     #[cfg(windows)]
     {
         use tokio::net::windows::named_pipe::ServerOptions;
@@ -165,7 +249,7 @@ where
                     Ok(next) => server = next,
                     Err(_) => {
                         if !shutting_down.load(Ordering::Acquire) {
-                            on_client(connected);
+                            accept(connected);
                         }
                         break;
                     }
@@ -176,7 +260,7 @@ where
                     drop(connected);
                     continue;
                 }
-                on_client(connected);
+                accept(connected);
             }
         });
         Ok(())
@@ -200,7 +284,7 @@ where
                             drop(stream);
                             continue;
                         }
-                        on_client(stream);
+                        accept(stream);
                     }
                     Err(_) => break,
                 }
@@ -208,5 +292,36 @@ where
             endpoint.cleanup();
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn authenticate_accepts_only_the_exact_token() {
+        let (mut client, mut server) = tokio::io::duplex(256);
+        client.write_all(b"secret-token\r\n").await.unwrap();
+        assert!(authenticate(&mut server, "secret-token").await);
+
+        let (mut client, mut server) = tokio::io::duplex(256);
+        client.write_all(b"secret-tokem\n").await.unwrap();
+        assert!(!authenticate(&mut server, "secret-token").await);
+
+        let (mut client, mut server) = tokio::io::duplex(1024);
+        client.write_all(&[b'a'; 300]).await.unwrap();
+        assert!(!authenticate(&mut server, "secret-token").await);
+
+        let (client, mut server) = tokio::io::duplex(256);
+        drop(client);
+        assert!(!authenticate(&mut server, "secret-token").await);
+    }
+
+    #[test]
+    fn tokens_compare_in_full() {
+        assert!(tokens_equal(b"abc", b"abc"));
+        assert!(!tokens_equal(b"abc", b"abd"));
+        assert!(!tokens_equal(b"abc", b"abcd"));
     }
 }
