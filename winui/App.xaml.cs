@@ -16,8 +16,11 @@ public partial class App : Application
     private static void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
     {
         Program.WriteCrashLog("Application.UnhandledException", e.Exception, e.Message);
-        if (e.Exception is ArgumentException or System.Runtime.InteropServices.COMException { HResult: unchecked((int)0x80070057) })
-            e.Handled = true;
+        // Обробники `async void` у UI не повинні закривати лаунчер через одну
+        // неперехоплену помилку: її записано в crash-лог, а застосунок працює далі.
+        // Завершуємося лише при станах, після яких процес не можна вважати цілим.
+        e.Handled = e.Exception is not (OutOfMemoryException or StackOverflowException
+            or AccessViolationException or InvalidProgramException or BadImageFormatException);
     }
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)

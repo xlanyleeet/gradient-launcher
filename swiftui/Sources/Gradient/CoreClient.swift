@@ -83,7 +83,9 @@ actor CoreClient {
         case "download_java_runtime", "store_repair", "export_debug",
              "update_all_content", "import", "import_profile",
              "update_modpack", "export_profile", "backup_world",
-             "discover", "play", "open_world", "join_server", "join_server_address":
+             "discover", "play", "open_world", "join_server", "join_server_address",
+             // Залежать від мережі або розміру профілю: на повільному інтернеті тривають понад хвилину.
+             "update_content", "switch_mod_version", "export_screenshots", "upload_log", "detect_java", "profile_size", "create_profile", "add_content", "add_mod", "finish_login", "copy_file":
             return true
         default:
             return false

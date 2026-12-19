@@ -418,6 +418,18 @@ fn is_long_operation(method: &str) -> bool {
             | "open_world"
             | "join_server"
             | "join_server_address"
+            // Залежать від мережі або розміру профілю: на повільному інтернеті тривають понад хвилину.
+            | "update_content"
+            | "switch_mod_version"
+            | "export_screenshots"
+            | "upload_log"
+            | "detect_java"
+            | "profile_size"
+            | "create_profile"
+            | "add_content"
+            | "add_mod"
+            | "finish_login"
+            | "copy_file"
     )
 }
 

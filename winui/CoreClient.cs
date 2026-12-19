@@ -75,7 +75,9 @@ internal sealed class CoreClient : IDisposable
         "download_java_runtime" or "store_repair" or "export_debug" or
         "update_all_content" or "import" or "import_profile" or
         "update_modpack" or "export_profile" or "backup_world" or
-        "discover" or "play" or "open_world" or "join_server" or "join_server_address";
+        "discover" or "play" or "open_world" or "join_server" or "join_server_address" or
+        // Залежать від мережі або розміру профілю: на повільному інтернеті й HDD тривають понад хвилину.
+        "update_content" or "switch_mod_version" or "export_screenshots" or "upload_log" or "detect_java" or "profile_size" or "create_profile" or "add_content" or "add_mod" or "finish_login" or "copy_file";
 
     private async Task<Process> EnsureStartedAsync()
     {
