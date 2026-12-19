@@ -37,7 +37,7 @@
 
 ## Windows
 
-Потрібні Rust із toolchain workspace, Java 17 для Gradle, Visual Studio з C++ Build Tools і Windows SDK, .NET 8 та компоненти збірки WinUI 3 / MSIX. Для Microsoft-входу потрібен WebView2 Runtime.
+Потрібні Rust із toolchain workspace, Java 17 для Gradle, Visual Studio з C++ Build Tools і Windows SDK, .NET 10 SDK та компоненти збірки WinUI 3 / MSIX. Для Microsoft-входу потрібен WebView2 Runtime.
 
 З кореня репозиторію в x64 Developer PowerShell:
 
@@ -69,7 +69,7 @@ GitHub Actions збирає обидві архітектури з Xcode 26.3. �
 
 Workflow **Build Gradient Native** запускається після push у `native/github-actions`. Після додавання workflow до default branch його також можна запускати вручну в **Actions → Build Gradient Native → Run workflow**.
 
-У **Artifacts** будуть збірки для Windows x64, macOS Apple Silicon (`arm64`) і macOS Intel (`x86_64`). Для Windows розпакуйте весь архів і відкрийте `Gradient.WinUI.exe`. Для macOS 15+ виберіть `gradient-native-macos-arm64.dmg` або `gradient-native-macos-x86_64.dmg`, відкрийте образ і перетягніть `Gradient Launcher.app` на ярлик **Applications** («Програми»). Це збірки для тестування. Для Windows потрібен .NET 8 Desktop Runtime, а для Microsoft-входу — WebView2 Runtime.
+У **Artifacts** будуть збірки для Windows x64, macOS Apple Silicon (`arm64`) і macOS Intel (`x86_64`). Для Windows розпакуйте весь архів і відкрийте `Gradient.WinUI.exe`. Для macOS 15+ виберіть `gradient-native-macos-arm64.dmg` або `gradient-native-macos-x86_64.dmg`, відкрийте образ і перетягніть `Gradient Launcher.app` на ярлик **Applications** («Програми»). Це збірки для тестування. Для Windows потрібен .NET 10 Desktop Runtime, а для Microsoft-входу — WebView2 Runtime. Для Linux потрібні GTK 4.12+, Libadwaita 1.4+ і glibc 2.39+ (Ubuntu 24.04+, Debian 13+, Fedora 40+), деталі в [linux/README.md](linux/README.md).
 
 ### Релізи й оновлення
 
@@ -82,6 +82,8 @@ git push gradient native-v0.1.1
 
 У **Налаштуваннях → Перевірити оновлення** можна завантажити й встановити нову версію з перезапуском лаунчера. На Windows один раз встановіть Gradient через `*-Setup.exe` з GitHub Releases. На macOS один раз встановіть підписаний `Gradient Launcher.app` для своєї архітектури. Перед встановленням оновлення завершіть Minecraft і дочекайтеся завершення встановлення модпаків. Портативна Windows-збірка й непідписані macOS-збірки показують посилання для ручного завантаження.
 
+Релізний тег вимагає змінну `GRADIENT_UPDATE_PUBLIC_KEY` (Variables) і секрет `GRADIENT_UPDATE_PRIVATE_KEY` (Ed25519, Base64). Без них workflow зупиняється, бо клієнти без ключа не встановлюють оновлення автоматично, а лише відкривають сторінку релізу. Для Discord Rich Presence задайте змінну `GRADIENT_DISCORD_APPLICATION_ID` з ID власного застосунку Discord. Без неї Rich Presence вимкнено.
+
 Для підпису Developer ID і нотаризації обох macOS-збірок додайте в GitHub Actions Secrets `MACOS_CERTIFICATE_BASE64` (Developer ID Application у форматі `.p12`, закодований у Base64), `MACOS_CERTIFICATE_PASSWORD`, `MACOS_NOTARY_KEY_BASE64` (ключ App Store Connect `.p8` у Base64), `MACOS_NOTARY_KEY_ID` і `MACOS_NOTARY_ISSUER`. Без цих даних workflow використовує локальний ad hoc-підпис для тестування. Gatekeeper може блокувати такий .dmg після завантаження.
 
 Для встановлення оновлень через Sparkle додайте `SPARKLE_PUBLIC_KEY` у GitHub Actions Variables і відповідний приватний ключ, експортований через `generate_keys -x`, у `SPARKLE_PRIVATE_KEY`. Збірка за релізним тегом додасть окремий підписаний appcast для кожної архітектури. Для перевірки встановіть перший підписаний реліз і перевірте оновлення після публікації другого.
@@ -92,4 +94,4 @@ git push gradient native-v0.1.1
 
 За замовчуванням ядро відкриває окремий каталог `com.gradient.launcher.native`. Для перевірки на наявних профілях задайте `THESEUS_CONFIG_DIR` на копію каталогу даних Tauri. Якщо в налаштуваннях заданий зовнішній шлях до файлів профілів, скопіюйте їх і виправте шлях у тестових налаштуваннях перед запуском. Нативне блокування захищає від одночасного запису двома нативними клієнтами. При виході з оболонки ядро зберігає процеси гри й активні встановлення до їх завершення, а новий клієнт тієї ж бази зможе підключитися після виходу попереднього ядра.
 
-Перший рядок stdout — `{"protocol":1}`. Далі оболонка надсилає по одному JSON-об’єкту на рядок. На кожну команду ядро повертає один рядок `{"ok":...}` або `{"error":"..."}`, а також асинхронно транслює push-події `{"event":...}` для черги встановлень, процесів, змін профілів і живих логів. Microsoft-вхід використовує OAuth-потік вихідної Tauri-версії, а WebView використовується для вікна входу.
+Перший рядок stdout — `{"protocol":2}`. Кожен запит має поле `req_id`, і відповідь повертає той самий `req_id`. Далі оболонка надсилає по одному JSON-об’єкту на рядок. На кожну команду ядро повертає один рядок `{"ok":...}` або `{"error":"..."}`, а також асинхронно транслює push-події `{"event":...}` для черги встановлень, процесів, змін профілів і живих логів. Microsoft-вхід використовує OAuth-потік вихідної Tauri-версії, а WebView використовується для вікна входу.

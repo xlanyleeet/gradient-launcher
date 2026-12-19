@@ -7,6 +7,10 @@
 - **Microsoft OAuth через системний браузер** (`gtk4::UriLauncher`) без `WebKitGTK` — уникає проблем на NVIDIA + Wayland.
 - Повна підтримка бібліотеки профілів, швидкого переходу, каталогу Modrinth / CurseForge, черги завантажень, контенту (`.jar` / `.zip`), світів, серверів (з живим пінгом), живих логів (з аналізом збоїв і завантаженням на `mclo.gs`), акаунтів і налаштувань Java / пам’яті.
 
+## Системні вимоги
+
+AppImage і архів `.tar.gz` використовують системні GTK і Libadwaita, тому потрібні **GTK 4.12+**, **Libadwaita 1.4+** (`AdwNavigationSplitView`) і **glibc 2.39+**. Це Ubuntu 24.04+, Linux Mint 22+, Debian 13+, Fedora 40+ та актуальний Arch. Ubuntu 22.04 / Debian 12 не підтримуються: у них Libadwaita 1.1 / 1.2.
+
 ## Залежності для збірки
 
 ### Ubuntu / Debian (24.04+)
