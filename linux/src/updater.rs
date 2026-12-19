@@ -22,10 +22,30 @@ pub enum UpdateOutcome {
     OpenInBrowser(String),
 }
 
+fn update_public_key() -> Option<&'static str> {
+    UPDATE_PUBLIC_KEY_B64.map(str::trim).filter(|s| !s.is_empty())
+}
+
 pub async fn install_update(core: &CoreClient, download_url: &str) -> Result<UpdateOutcome, String> {
     validate_download_url(download_url)?;
+    // Збірка без публічного ключа не може перевірити підпис: не встановлюємо
+    // оновлення автоматично, а відкриваємо сторінку релізу для ручного завантаження.
+    if update_public_key().is_none() {
+        return Ok(UpdateOutcome::OpenInBrowser(download_url.to_owned()));
+    }
     core.call::<serde_json::Value>(json!({ "method": "prepare_launcher_update" }))
         .await?;
+    let outcome = download_and_apply(core, download_url).await;
+    if !matches!(outcome, Ok(UpdateOutcome::Restarting)) {
+        // Оновлення не встановлено: повертаємо ядро в робочий стан.
+        let _ = core
+            .call::<serde_json::Value>(json!({ "method": "cancel_launcher_update" }))
+            .await;
+    }
+    outcome
+}
+
+async fn download_and_apply(core: &CoreClient, download_url: &str) -> Result<UpdateOutcome, String> {
 
     let url = download_url.to_owned();
     let appimage_env = std::env::var_os("APPIMAGE").map(PathBuf::from);
@@ -262,9 +282,8 @@ async fn verify_ed25519_signature(
     url: &str,
     data: &[u8],
 ) -> Result<(), String> {
-    let Some(public_key_b64) = UPDATE_PUBLIC_KEY_B64.map(str::trim).filter(|s| !s.is_empty())
-    else {
-        return Ok(());
+    let Some(public_key_b64) = update_public_key() else {
+        return Err("Ця збірка не містить ключа перевірки підпису оновлень.".to_owned());
     };
     let sig_url = format!("{url}.sig");
     let resp = client

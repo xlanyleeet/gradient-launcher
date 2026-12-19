@@ -314,6 +314,18 @@ fn select_platform_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
     })
 }
 
+fn expected_sha256_for(sums_text: &str, asset_name: &str) -> Option<String> {
+    sums_text.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        let hash = parts.next()?;
+        let file = parts.next()?.trim_start_matches('*');
+        (file == asset_name
+            && hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| hash.to_ascii_lowercase())
+    })
+}
+
 fn safe_relative_extract_path(raw: &Path) -> Option<PathBuf> {
     let mut clean = PathBuf::new();
     for comp in raw.components() {
@@ -611,31 +623,26 @@ pub async fn ensure_runtime(
         Err(err) => return Err(err),
     };
 
-    if let Some(sums_asset) = release.assets.iter().find(|a| {
-        let l = a.name.to_ascii_lowercase();
-        l == "sha256sums" || l == "sha256sums.txt"
-    }) {
-        if let Ok(sums_bytes) =
-            download_bytes_capped(&sums_asset.browser_download_url, 1024 * 1024, None).await
-        {
-            if let Ok(sums_text) = String::from_utf8(sums_bytes) {
-                if let Some(expected_hex) = sums_text.lines().find_map(|line| {
-                    let mut parts = line.split_whitespace();
-                    let hash = parts.next()?;
-                    let file = parts.next()?.trim_start_matches('*');
-                    if file == asset.name {
-                        Some(hash.to_ascii_lowercase())
-                    } else {
-                        None
-                    }
-                }) {
-                    let actual_hex = format!("{:x}", Sha256::digest(&archive_bytes));
-                    if actual_hex != expected_hex {
-                        return Err("Помилка перевірки SHA-256 архіву Horizon.".into());
-                    }
-                }
-            }
-        }
+    // Fail-closed: Horizon — сторонній виконуваний файл, тому без опублікованої
+    // контрольної суми SHA-256 архів не розпаковується й не запускається.
+    let sums_asset = release
+        .assets
+        .iter()
+        .find(|a| {
+            let l = a.name.to_ascii_lowercase();
+            l == "sha256sums" || l == "sha256sums.txt"
+        })
+        .ok_or("Реліз Horizon не містить SHA256SUMS. Встановлення скасовано з міркувань безпеки.")?;
+    let sums_bytes = download_bytes_capped(&sums_asset.browser_download_url, 1024 * 1024, None)
+        .await
+        .map_err(|err| format!("Не вдалося завантажити SHA256SUMS для Horizon: {err}"))?;
+    let sums_text = String::from_utf8(sums_bytes)
+        .map_err(|_| "Некоректний файл SHA256SUMS у релізі Horizon.")?;
+    let expected_hex = expected_sha256_for(&sums_text, &asset.name)
+        .ok_or("SHA256SUMS не містить контрольної суми для архіву Horizon.")?;
+    let actual_hex = format!("{:x}", Sha256::digest(&archive_bytes));
+    if actual_hex != expected_hex {
+        return Err("Помилка перевірки SHA-256 архіву Horizon.".into());
     }
 
     let tmp_dir = horizon_root_dir()
@@ -961,6 +968,15 @@ pub async fn launch_profile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sha256sums_lookup_requires_exact_name_and_valid_hash() {
+        let hash = "a".repeat(64);
+        let sums = format!("{hash}  horizon-linux.tar.gz\n{}  other.zip\nbad  horizon.zip\n", "b".repeat(64));
+        assert_eq!(expected_sha256_for(&sums, "horizon-linux.tar.gz"), Some(hash));
+        assert_eq!(expected_sha256_for(&sums, "horizon"), None);
+        assert_eq!(expected_sha256_for(&sums, "horizon.zip"), None);
+    }
 
     #[test]
     fn safe_extract_rejects_traversal_and_absolute_paths() {

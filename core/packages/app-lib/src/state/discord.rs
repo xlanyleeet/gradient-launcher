@@ -11,6 +11,9 @@ use crate::State;
 pub struct DiscordGuard {
     client: Arc<RwLock<DiscordIpcClient>>,
     connected: Arc<AtomicBool>,
+    /// `false`, якщо збірка не має власного Discord Application ID:
+    /// тоді Rich Presence вимкнено, а не показується чужий застосунок.
+    configured: bool,
 }
 
 impl DiscordGuard {
@@ -18,13 +21,15 @@ impl DiscordGuard {
     /// If it fails, it will still return a DiscordGuard, but the client will be unconnected
     pub fn init() -> crate::Result<DiscordGuard> {
         let application_id = option_env!("GRADIENT_DISCORD_APPLICATION_ID")
-            .filter(|id| id.parse::<u64>().is_ok_and(|value| value > 0))
-            .unwrap_or("1123683254248148992");
-        let dipc = DiscordIpcClient::new(application_id);
+            .map(str::trim)
+            .filter(|id| id.parse::<u64>().is_ok_and(|value| value > 0));
+        let configured = application_id.is_some();
+        let dipc = DiscordIpcClient::new(application_id.unwrap_or("0"));
 
         Ok(DiscordGuard {
             client: Arc::new(RwLock::new(dipc)),
             connected: Arc::new(AtomicBool::new(false)),
+            configured,
         })
     }
 
@@ -32,6 +37,9 @@ impl DiscordGuard {
     /// This MUST be called first in any client method that requires a connection, because those can PANIC if the client is not connected
     /// (No connection is different than a failed connection, the latter will not panic and can be retried)
     pub async fn retry_if_not_ready(&self) -> bool {
+        if !self.configured {
+            return false;
+        }
         let mut client = self.client.write().await;
         if !self.connected.load(std::sync::atomic::Ordering::Relaxed) {
             if client.connect().is_ok() {

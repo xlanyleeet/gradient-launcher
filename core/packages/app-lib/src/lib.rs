@@ -31,12 +31,14 @@ pub use state::State;
 pub use util::fetch::DownloadReason;
 
 pub fn launcher_user_agent() -> String {
-    const LAUNCHER_BASE_USER_AGENT: &str =
-        concat!("modrinth/theseus/", env!("CARGO_PKG_VERSION"),);
-
+    // Modrinth API вимагає унікальний User-Agent з контактом застосунку,
+    // тому Gradient не видає себе за офіційний Modrinth App.
+    let version = option_env!("GRADIENT_NATIVE_VERSION")
+        .filter(|version| !version.trim().is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
     format!(
-        "{} ({}; support@modrinth.com)",
-        LAUNCHER_BASE_USER_AGENT,
+        "xlanyleeet/gradient-launcher/{} ({}; +https://github.com/xlanyleeet/gradient-launcher)",
+        version.trim(),
         std::env::consts::OS
     )
 }

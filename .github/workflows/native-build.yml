@@ -22,6 +22,9 @@ jobs:
     steps:
       - id: version
         shell: bash
+        env:
+          GRADIENT_UPDATE_PUBLIC_KEY: ${{ vars.GRADIENT_UPDATE_PUBLIC_KEY }}
+          GRADIENT_UPDATE_PRIVATE_KEY_SET: ${{ secrets.GRADIENT_UPDATE_PRIVATE_KEY != '' && 'yes' || '' }}
         run: |
           version=0.8.1
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
@@ -30,6 +33,11 @@ jobs:
               exit 1
             fi
             version="${GITHUB_REF_NAME#native-v}"
+            # Релізні збірки без ключів підпису не зможуть перевіряти оновлення (fail-closed).
+            if [[ -z "${GRADIENT_UPDATE_PUBLIC_KEY// }" || -z "${GRADIENT_UPDATE_PRIVATE_KEY_SET:-}" ]]; then
+              echo "::error::Release tags require vars.GRADIENT_UPDATE_PUBLIC_KEY and secrets.GRADIENT_UPDATE_PRIVATE_KEY"
+              exit 1
+            fi
           fi
           echo "number=$version" >> "$GITHUB_OUTPUT"
 
