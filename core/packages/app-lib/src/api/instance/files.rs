@@ -28,19 +28,63 @@ fn normalized(path: &str) -> &str {
     path.trim_start_matches('/')
 }
 
+/// Дані профілю, потрібні для перевірки шляхів. Завантажуються один раз, щоб
+/// перегляд великої папки (наприклад, `mods`) не робив SQL-запити на кожен файл.
+struct ResolveContext {
+    instance_path: String,
+    /// Шляхи керованого контенту в нижньому регістрі: (relative_path, шлях на диску).
+    managed: Vec<(String, String)>,
+}
+
+async fn load_context(
+    state: &State,
+    instance_id: &str,
+) -> crate::Result<ResolveContext> {
+    let instance = instance_rows::get_instance_by_id(instance_id, &state.pool)
+        .await?
+        .ok_or_else(|| input("Unknown instance"))?;
+    let bindings =
+        content_store::instance_storage(&state.pool, instance_id).await?;
+    let files =
+        content_rows::get_instance_files(instance_id, &state.pool).await?;
+    let managed = files
+        .iter()
+        .filter(|file| {
+            bindings.iter().any(|binding| binding.file_id == file.id)
+        })
+        .map(|file| {
+            (
+                file.relative_path.to_lowercase(),
+                content_file_path(file).to_lowercase(),
+            )
+        })
+        .collect();
+    Ok(ResolveContext {
+        instance_path: instance.path,
+        managed,
+    })
+}
+
 async fn resolve(
     state: &State,
     instance_id: &str,
     path: &str,
     writing: bool,
 ) -> crate::Result<ReadableContent> {
+    let context = load_context(state, instance_id).await?;
+    resolve_in(state, &context, path, writing).await
+}
+
+async fn resolve_in(
+    state: &State,
+    context: &ResolveContext,
+    path: &str,
+    writing: bool,
+) -> crate::Result<ReadableContent> {
     let path = normalized(path);
-    let instance = instance_rows::get_instance_by_id(instance_id, &state.pool)
-        .await?
-        .ok_or_else(|| input("Unknown instance"))?;
     let base = state
         .content_store
-        .instance_path(&instance.path, "")
+        .instance_path(&context.instance_path, "")
         .await?;
     if path.is_empty() {
         if writing {
@@ -66,16 +110,10 @@ async fn resolve(
                 "The mods folder is read-only in Files. Manage mods from the Content tab",
             ));
         }
-        let prefix = format!("{}/", path.to_lowercase());
-        let bindings =
-            content_store::instance_storage(&state.pool, instance_id).await?;
-        let files =
-            content_rows::get_instance_files(instance_id, &state.pool).await?;
-        if files.iter().any(|file| {
-            bindings.iter().any(|binding| binding.file_id == file.id)
-                && (file.relative_path.eq_ignore_ascii_case(path)
-                    || content_file_path(file).eq_ignore_ascii_case(path)
-                    || file.relative_path.to_lowercase().starts_with(&prefix))
+        let lower = path.to_lowercase();
+        let prefix = format!("{lower}/");
+        if context.managed.iter().any(|(relative, on_disk)| {
+            *relative == lower || *on_disk == lower || relative.starts_with(&prefix)
         }) {
             return Err(input(
                 "Managed content is read-only in Files. Use the Content tab",
@@ -84,7 +122,7 @@ async fn resolve(
     }
     let destination = state
         .content_store
-        .instance_path(&instance.path, path)
+        .instance_path(&context.instance_path, path)
         .await?;
     if let Ok(metadata) = fs::symlink_metadata(&destination).await
         && metadata.file_type().is_symlink()
@@ -99,7 +137,8 @@ pub async fn list_instance_files(
     path: &str,
 ) -> crate::Result<Vec<InstanceFileItem>> {
     let state = State::get().await?;
-    let directory = resolve(&state, instance_id, path, false).await?;
+    let context = load_context(&state, instance_id).await?;
+    let directory = resolve_in(&state, &context, path, false).await?;
     let mut entries = fs::read_dir(directory.path()).await?;
     let mut output = Vec::new();
     while let Some(entry) = entries.next_entry().await? {
@@ -110,13 +149,13 @@ pub async fn list_instance_files(
             format!("{}/{name}", normalized(path))
         };
         let file_type = entry.file_type().await?;
-        let resolved = resolve(&state, instance_id, &relative, false).await;
+        let resolved = resolve_in(&state, &context, &relative, false).await;
         let metadata = match &resolved {
             Ok(content) => fs::metadata(content.path()).await.ok(),
             Err(_) => None,
         };
         let read_only =
-            resolve(&state, instance_id, &relative, true).await.is_err();
+            resolve_in(&state, &context, &relative, true).await.is_err();
         let count = if file_type.is_dir() && !file_type.is_symlink() {
             let mut children = fs::read_dir(entry.path()).await?;
             let mut count = 0;
