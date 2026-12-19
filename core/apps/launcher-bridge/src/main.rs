@@ -530,18 +530,31 @@ fn format_jvm_args(args: &[String]) -> String {
         .join(" ")
 }
 
+/// Дата в локальному часовому поясі ПК: БД зберігає UTC, і без перетворення
+/// «Сьогодні» / «Вчора» визначалися неправильно після опівночі за Києвом.
+fn local_date<Tz: chrono::TimeZone>(date: chrono::DateTime<Tz>) -> String {
+    date.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()
+}
+
 pub(crate) async fn is_online() -> bool {
     if let Some((checked_at, online)) = *NETWORK_CACHE.read().await
         && checked_at.elapsed() < NETWORK_CACHE_TTL
     {
         return online;
     }
-    let online = tokio::time::timeout(
-        Duration::from_millis(1200),
-        tokio::net::TcpStream::connect("api.modrinth.com:443"),
-    )
-    .await
-    .is_ok_and(|res| res.is_ok());
+    // Інтернет вважається доступним, якщо відповідає хоча б один із незалежних
+    // хостів: недоступність лише Modrinth не повинна вмикати офлайн-режим.
+    let probe = |host: &'static str| async move {
+        tokio::time::timeout(Duration::from_millis(1200), tokio::net::TcpStream::connect(host))
+            .await
+            .is_ok_and(|res| res.is_ok())
+    };
+    let (modrinth, mojang, github) = tokio::join!(
+        probe("api.modrinth.com:443"),
+        probe("sessionserver.mojang.com:443"),
+        probe("github.com:443"),
+    );
+    let online = modrinth || mojang || github;
     *NETWORK_CACHE.write().await = Some((Instant::now(), online));
     online
 }
@@ -619,8 +632,31 @@ async fn local_world(id: &str, world: &str) -> Result<worlds::World> {
     Ok(worlds::get_singleplayer_world(id, world).await?)
 }
 
-fn dir_size_bytes(root: &Path) -> u64 {
-    let mut total = 0u64;
+/// Кількість жорстких посилань на файл (`None`, якщо дізнатися не вдалося).
+#[cfg(unix)]
+fn hard_link_count(_path: &Path, meta: &std::fs::Metadata) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Some(meta.nlink())
+}
+
+#[cfg(windows)]
+fn hard_link_count(path: &Path, _meta: &std::fs::Metadata) -> Option<u64> {
+    let file = std::fs::File::open(path).ok()?;
+    winapi_util::file::information(&file)
+        .ok()
+        .map(|info| info.number_of_links())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn hard_link_count(_path: &Path, _meta: &std::fs::Metadata) -> Option<u64> {
+    None
+}
+
+/// Розмір профілю: `unique` — файли лише цього профілю (звільниться після видалення),
+/// `shared` — файли зі спільного сховища контенту (жорсткі посилання), які раніше
+/// рахувалися як власні й завищували розмір.
+fn dir_size_bytes(root: &Path) -> (u64, u64) {
+    let (mut unique, mut shared) = (0u64, 0u64);
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -631,13 +667,17 @@ fn dir_size_bytes(root: &Path) -> u64 {
                 continue;
             };
             if meta.is_file() {
-                total = total.saturating_add(meta.len());
-            } else if meta.is_dir() {
+                if hard_link_count(&entry.path(), &meta).is_some_and(|links| links > 1) {
+                    shared = shared.saturating_add(meta.len());
+                } else {
+                    unique = unique.saturating_add(meta.len());
+                }
+            } else if meta.is_dir() && !entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
                 stack.push(entry.path());
             }
         }
     }
-    total
+    (unique, shared)
 }
 
 fn strip_mc_formatting(input: &str) -> String {
@@ -880,10 +920,10 @@ async fn handle(
         Request::ProfileFolder { id } => json!(instance::get_full_path(&id).await?),
         Request::ProfileSize { id } => {
             let dir = instance::get_full_path(&id).await?;
-            let total = tokio::task::spawn_blocking(move || dir_size_bytes(&dir))
+            let (unique, shared) = tokio::task::spawn_blocking(move || dir_size_bytes(&dir))
                 .await
-                .unwrap_or(0);
-            json!({ "bytes": total })
+                .unwrap_or((0, 0));
+            json!({ "bytes": unique, "shared_bytes": shared })
         }
         Request::Groups { id } => {
             let selected_groups = if let Some(id) = id {
@@ -1383,7 +1423,7 @@ async fn handle(
                     "icon": profile.icon_path,
                     "version": entry.applied_content_set.game_version,
                     "loader": if is_hz { json!("horizon") } else { json!(entry.applied_content_set.loader) },
-                    "last_played": profile.last_played.map(|date| date.format("%Y-%m-%d").to_string()),
+                    "last_played": profile.last_played.map(local_date),
                     "play_seconds": profile.submitted_time_played.saturating_add(profile.recent_time_played),
                     "running": is_running,
                     "quarantined": entry.quarantined,
@@ -1579,7 +1619,7 @@ async fn handle(
                 .map(|world| json!({
                     "id": world.world_id(),
                     "name": world.name,
-                    "last_played": world.last_played.map(|date| date.format("%Y-%m-%d").to_string()),
+                    "last_played": world.last_played.map(local_date),
                 }))
                 .collect::<Vec<_>>()
         ),

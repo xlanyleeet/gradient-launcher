@@ -4561,6 +4561,7 @@ name = "gradient-core"
 version = "0.8.2"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "flate2",
  "image",
  "reqwest 0.12.24",
@@ -4576,6 +4577,7 @@ dependencies = [
  "tokio-util",
  "url",
  "uuid 1.23.3",
+ "winapi-util",
  "zip 6.0.0",
 ]
 
