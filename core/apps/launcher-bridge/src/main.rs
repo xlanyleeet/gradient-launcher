@@ -36,6 +36,7 @@ enum Request {
     CheckUpdate,
     WhatsNew,
     PrepareLauncherUpdate,
+    CancelLauncherUpdate,
     CreateProfileShortcut {
         id: String,
     },
@@ -389,6 +390,32 @@ static NETWORK_CACHE: tokio::sync::RwLock<Option<(Instant, bool)>> =
     tokio::sync::RwLock::const_new(None);
 const NETWORK_CACHE_TTL: Duration = Duration::from_secs(15);
 
+/// Запити, що запускають гру або нові встановлення, тримають read-lock, а
+/// `PrepareLauncherUpdate` бере write-lock: перевірка «нічого не запущено» і
+/// перехід у режим оновлення стають атомарними.
+static UPDATE_GATE: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+fn starts_new_work(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Play { .. }
+            | Request::JoinServer { .. }
+            | Request::JoinServerAddress { .. }
+            | Request::OpenWorld { .. }
+            | Request::CreateProfile { .. }
+            | Request::DuplicateProfile { .. }
+            | Request::Import { .. }
+            | Request::ImportProfile { .. }
+            | Request::UpdateModpack { .. }
+            | Request::UpdateContent { .. }
+            | Request::UpdateAllContent { .. }
+            | Request::SwitchModVersion { .. }
+            | Request::DownloadJavaRuntime { .. }
+            | Request::Discover { .. }
+            | Request::Job { .. }
+    )
+}
+
 static INSTANCE_LOCKS: std::sync::LazyLock<
     tokio::sync::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
 > = std::sync::LazyLock::new(|| tokio::sync::Mutex::new(HashMap::new()));
@@ -678,11 +705,21 @@ async fn handle(
     shutting_down: &AtomicBool,
     out_tx: &tokio::sync::mpsc::Sender<Value>,
 ) -> Result<Value> {
+    let _update_gate = if starts_new_work(&request) {
+        let guard = UPDATE_GATE.read().await;
+        if shutting_down.load(Ordering::Acquire) {
+            return Err("Gradient оновлюється. Дочекайтеся завершення оновлення.".into());
+        }
+        Some(guard)
+    } else {
+        None
+    };
     Ok(match request {
         Request::NetworkStatus => json!({ "online": is_online().await }),
         Request::CheckUpdate => updates::check().await?,
         Request::WhatsNew => updates::whats_new().await?,
         Request::PrepareLauncherUpdate => {
+            let _gate = UPDATE_GATE.write().await;
             if !process::get_all().await?.is_empty()
                 || horizon::any_running().await
                 || install::list_jobs(false).await?.iter().any(|job| {
@@ -692,6 +729,11 @@ async fn handle(
                 return Err("Закрийте Minecraft і дочекайтеся завершення встановлень перед оновленням Gradient.".into());
             }
             shutting_down.store(true, Ordering::Release);
+            Value::Null
+        }
+        Request::CancelLauncherUpdate => {
+            // Оновлення не вдалося (мережа, підпис тощо): повертаємо ядро в робочий стан.
+            shutting_down.store(false, Ordering::Release);
             Value::Null
         }
         Request::CreateProfileShortcut { id } => {
@@ -2022,7 +2064,11 @@ async fn main() -> Result<()> {
                     )
             });
         let has_sessions = active_sessions.load(Ordering::Acquire) > 0;
-        if !has_sessions && !installs_running && process::get_all().await?.is_empty() {
+        if !has_sessions
+            && !installs_running
+            && process::get_all().await?.is_empty()
+            && !horizon::any_running().await
+        {
             break;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;

@@ -1,3 +1,4 @@
+#[cfg(windows)]
 use sha2::{Digest, Sha256};
 use std::io;
 use std::path::Path;
@@ -153,7 +154,7 @@ where
             .create(&endpoint.pipe_name)?;
         tokio::spawn(async move {
             loop {
-                if server.connect().await.is_err() || shutting_down.load(Ordering::Acquire) {
+                if server.connect().await.is_err() {
                     break;
                 }
                 let connected = server;
@@ -163,9 +164,17 @@ where
                 {
                     Ok(next) => server = next,
                     Err(_) => {
-                        on_client(connected);
+                        if !shutting_down.load(Ordering::Acquire) {
+                            on_client(connected);
+                        }
                         break;
                     }
+                }
+                // Під час підготовки оновлення нові клієнти не приймаються, але сервер
+                // лишається живим: якщо оновлення скасують, перепідключення знову працює.
+                if shutting_down.load(Ordering::Acquire) {
+                    drop(connected);
+                    continue;
                 }
                 on_client(connected);
             }
@@ -184,13 +193,12 @@ where
         );
         tokio::spawn(async move {
             loop {
-                if shutting_down.load(Ordering::Acquire) {
-                    break;
-                }
                 match listener.accept().await {
                     Ok((stream, _)) => {
+                        // Під час підготовки оновлення відхиляємо клієнта, але не зупиняємо сервер.
                         if shutting_down.load(Ordering::Acquire) {
-                            break;
+                            drop(stream);
+                            continue;
                         }
                         on_client(stream);
                     }

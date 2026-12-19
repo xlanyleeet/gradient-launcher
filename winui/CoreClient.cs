@@ -136,12 +136,12 @@ internal sealed class CoreClient : IDisposable
             }
             catch (OperationCanceledException)
             {
-                ResetProcess(child);
+                ResetProcess(child, terminate: true);
                 throw new TimeoutException(Tr("Час очікування відповіді ядра вичерпано."));
             }
             catch
             {
-                ResetProcess(child);
+                ResetProcess(child, terminate: true);
                 throw;
             }
             _ = Task.Run(() => ReadLoopAsync(child));
@@ -286,13 +286,17 @@ internal sealed class CoreClient : IDisposable
                     await child.WaitForExitAsync(timeout.Token);
                 }
                 catch (OperationCanceledException) { }
-                finally { ResetProcess(child); }
+                finally { ResetProcess(child, terminate: true); }
             }
         }
         finally { startLock.Release(); }
     }
 
-    private void ResetProcess(Process? expected = null)
+    // Ядро є батьківським процесом для Minecraft і Horizon, тому за замовчуванням
+    // лише закриваємо канал: ядро саме дочекається завершення гри та встановлень.
+    // Примусово (і тільки сам процес ядра) завершуємо лише зламане ядро без гри:
+    // невдалий handshake або зупинку перед оновленням.
+    private void ResetProcess(Process? expected = null, bool terminate = false)
     {
         Process? current;
         lock (processGate)
@@ -306,12 +310,15 @@ internal sealed class CoreClient : IDisposable
         if (current is null)
             return;
         try { current.StandardInput.Dispose(); } catch { }
-        try
+        if (terminate)
         {
-            if (!current.HasExited)
-                current.Kill(entireProcessTree: true);
+            try
+            {
+                if (!current.HasExited)
+                    current.Kill(entireProcessTree: false);
+            }
+            catch { }
         }
-        catch { }
         try { current.Dispose(); } catch { }
     }
 
