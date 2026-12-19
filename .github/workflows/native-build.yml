@@ -26,7 +26,7 @@ jobs:
           GRADIENT_UPDATE_PUBLIC_KEY: ${{ vars.GRADIENT_UPDATE_PUBLIC_KEY }}
           GRADIENT_UPDATE_PRIVATE_KEY_SET: ${{ secrets.GRADIENT_UPDATE_PRIVATE_KEY != '' && 'yes' || '' }}
         run: |
-          version=0.8.2
+          version=0.8.3
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             if [[ ! "$GITHUB_REF_NAME" =~ ^native-v(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$ ]]; then
               echo "::error::Expected a stable tag of the form native-vMAJOR.MINOR.PATCH"
