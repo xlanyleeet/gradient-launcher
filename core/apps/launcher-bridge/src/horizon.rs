@@ -47,11 +47,17 @@ struct SessionStdinPayload<'a> {
 struct GitHubRelease {
     tag_name: String,
     #[serde(default)]
+    draft: bool,
+    #[serde(default)]
     assets: Vec<GitHubAsset>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 struct GitHubAsset {
+    /// Унікальний ID завантаження: змінюється з кожною новою збіркою, навіть
+    /// якщо тег той самий (`nightly`), тому використовується в імені кешу.
+    #[serde(default)]
+    id: u64,
     name: String,
     #[serde(default)]
     url: String,
@@ -173,7 +179,7 @@ pub async fn duplicate_profile_config(src_id: &str, dst_id: &str) -> super::Resu
 
 pub async fn list_release_tags() -> super::Result<Vec<String>> {
     let client = http_client()?;
-    let url = format!("{RELEASES_API_URL}?per_page=15");
+    let url = format!("{RELEASES_API_URL}?per_page=30");
     match client
         .get(&url)
         .header("Accept", "application/vnd.github+json")
@@ -182,10 +188,13 @@ pub async fn list_release_tags() -> super::Result<Vec<String>> {
     {
         Ok(resp) if resp.status().is_success() => {
             let releases: Vec<GitHubRelease> = resp.json().await?;
-            let mut tags: Vec<String> = releases.into_iter().map(|r| r.tag_name).collect();
-            if tags.is_empty() {
-                tags.push("latest".to_owned());
-            }
+            let mut tags = vec!["latest".to_owned()];
+            tags.extend(
+                releases
+                    .into_iter()
+                    .filter(|r| !r.draft && select_platform_asset(&r.assets).is_some())
+                    .map(|r| r.tag_name),
+            );
             Ok(tags)
         }
         _ => Ok(vec!["latest".to_owned()]),
@@ -307,11 +316,112 @@ fn select_platform_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
     assets.iter().find(|asset| {
         let lower = asset.name.to_ascii_lowercase();
         let is_archive = lower.ends_with(".zip") || lower.ends_with(".tar.gz") || lower.ends_with(".tgz");
-        let not_server_only = !lower.contains("server-only");
+        // Релізи `launcher@*` містять лише horizon-launcher, а поряд із клієнтом
+        // лежать архіви сервера, musl-збірки та вихідний код — вони не підходять.
+        let is_client = ["launcher", "server", "musl", "source", "sdk"]
+            .iter()
+            .all(|t| !lower.contains(t));
         let matches_os = os_tokens.iter().any(|t| lower.contains(t));
         let matches_arch = arch_tokens.iter().any(|t| lower.contains(t));
-        is_archive && not_server_only && matches_os && matches_arch
+        is_archive && is_client && matches_os && matches_arch
     })
+}
+
+fn safe_dir_component(raw: &str) -> String {
+    raw.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .collect()
+}
+
+async fn fetch_release(requested_tag: &str) -> super::Result<(GitHubRelease, GitHubAsset)> {
+    let client = http_client()?;
+    if requested_tag != "latest" {
+        let release: GitHubRelease = client
+            .get(format!("{RELEASES_API_URL}/tags/{requested_tag}"))
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let asset = select_platform_asset(&release.assets).cloned().ok_or_else(|| {
+            format!(
+                "У релізі Horizon {} немає клієнта для поточної ОС/архітектури.",
+                release.tag_name
+            )
+        })?;
+        return Ok((release, asset));
+    }
+    // `/releases/latest` вказує на реліз лаунчера Horizon без клієнта, тому
+    // беремо найновіший реліз (зокрема nightly), який має архів клієнта.
+    let releases: Vec<GitHubRelease> = client
+        .get(format!("{RELEASES_API_URL}?per_page=30"))
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    releases
+        .into_iter()
+        .filter(|release| !release.draft)
+        .find_map(|release| {
+            let asset = select_platform_asset(&release.assets).cloned()?;
+            Some((release, asset))
+        })
+        .ok_or_else(|| "Не знайдено релізу Horizon із клієнтом для поточної ОС/архітектури.".into())
+}
+
+/// Найсвіжіша вже встановлена збірка (для офлайн-запуску або недоступного GitHub).
+fn newest_installed(releases_dir: &Path, tag_prefix: Option<&str>) -> Option<HorizonBinaries> {
+    let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(releases_dir)
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            !name.starts_with('.') && tag_prefix.is_none_or(|prefix| name.starts_with(prefix))
+        })
+        .filter_map(|entry| {
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some((modified, entry.path()))
+        })
+        .collect();
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.into_iter().find_map(|(_, dir)| {
+        let client = find_binary_recursive(&dir, client_binary_name(), 0)?;
+        let prepare = find_binary_recursive(&dir, prepare_binary_name(), 0);
+        Some(HorizonBinaries { client, prepare })
+    })
+}
+
+/// Публічні ключі релізів Horizon (`crates/horizon-release-sign/release-keys.txt`
+/// у їхньому репозиторії). Підпис у `SHA256SUMS.sig` охоплює рядок
+/// `horizon release <tag>\n` і байти `SHA256SUMS`, тож список не можна видати за інший тег.
+const HORIZON_RELEASE_KEYS: &[&str] = &[
+    "MU4oiIQcCxkZvbwSjjXs7SySCuM6ywRQ3nGaJYZG0gw=",
+    "m++JJAsVOqwwVfOArWR4yvwctB7mxJbeapvFs2ZcUfw=",
+];
+
+fn horizon_sums_signed(tag: &str, sums: &[u8], signatures: &str) -> bool {
+    use base64::Engine;
+    let engine = base64::engine::general_purpose::STANDARD;
+    let mut message = format!("horizon release {tag}\n").into_bytes();
+    message.extend_from_slice(sums);
+    let keys: Vec<Vec<u8>> = HORIZON_RELEASE_KEYS
+        .iter()
+        .filter_map(|key| engine.decode(key).ok())
+        .filter(|key| key.len() == 32)
+        .collect();
+    signatures
+        .lines()
+        .filter_map(|line| engine.decode(line.trim()).ok())
+        .any(|signature| {
+            keys.iter().any(|key| {
+                ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
+                    .verify(&message, &signature)
+                    .is_ok()
+            })
+        })
 }
 
 fn expected_sha256_for(sums_text: &str, asset_name: &str) -> Option<String> {
@@ -570,11 +680,29 @@ pub async fn ensure_runtime(
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "latest")
         .unwrap_or("latest");
-    let safe_dir_name: String = requested_tag
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
-        .collect();
-    let install_dir = horizon_root_dir().await?.join("releases").join(&safe_dir_name);
+    let releases_dir = horizon_root_dir().await?.join("releases");
+    let tag_prefix = (requested_tag != "latest").then(|| safe_dir_component(requested_tag));
+
+    let (release, asset) = match fetch_release(requested_tag).await {
+        Ok(found) => found,
+        Err(err) => {
+            if let Some(bins) = newest_installed(&releases_dir, tag_prefix.as_deref()) {
+                append_log_line(
+                    id,
+                    log_buffer,
+                    log_file,
+                    "[Gradient/Horizon] GitHub недоступний, запускаємо встановлену збірку Horizon.",
+                    out_tx,
+                    last_emit,
+                )
+                .await;
+                return Ok(bins);
+            }
+            return Err(err);
+        }
+    };
+    let safe_dir_name = format!("{}-{}", safe_dir_component(&release.tag_name), asset.id);
+    let install_dir = releases_dir.join(&safe_dir_name);
 
     if let Some(client) = find_binary_recursive(&install_dir, client_binary_name(), 0) {
         let prepare = find_binary_recursive(&install_dir, prepare_binary_name(), 0);
@@ -585,33 +713,14 @@ pub async fn ensure_runtime(
         id,
         log_buffer,
         log_file,
-        &format!("[Gradient/Horizon] Завантаження бінарників Horizon ({requested_tag})..."),
+        &format!(
+            "[Gradient/Horizon] Завантаження Horizon {} ({})...",
+            release.tag_name, asset.name
+        ),
         out_tx,
         last_emit,
     )
     .await;
-
-    let api_url = if requested_tag == "latest" {
-        format!("{RELEASES_API_URL}/latest")
-    } else {
-        format!("{RELEASES_API_URL}/tags/{requested_tag}")
-    };
-    let client = http_client()?;
-    let release: GitHubRelease = client
-        .get(&api_url)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-
-    let asset = select_platform_asset(&release.assets).ok_or_else(|| {
-        format!(
-            "У релізі Horizon {} не знайдено архів для поточної ОС/архітектури.",
-            release.tag_name
-        )
-    })?;
 
     let archive_bytes = match download_bytes_capped(&asset.browser_download_url, MAX_ARCHIVE_BYTES, None).await {
         Ok(bytes) => bytes,
@@ -636,6 +745,19 @@ pub async fn ensure_runtime(
     let sums_bytes = download_bytes_capped(&sums_asset.browser_download_url, 1024 * 1024, None)
         .await
         .map_err(|err| format!("Не вдалося завантажити SHA256SUMS для Horizon: {err}"))?;
+    let signature_asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == "SHA256SUMS.sig")
+        .ok_or("Реліз Horizon не містить підпису SHA256SUMS.sig. Встановлення скасовано з міркувань безпеки.")?;
+    let signature_bytes = download_bytes_capped(&signature_asset.browser_download_url, 64 * 1024, None)
+        .await
+        .map_err(|err| format!("Не вдалося завантажити SHA256SUMS.sig для Horizon: {err}"))?;
+    let signatures = String::from_utf8(signature_bytes)
+        .map_err(|_| "Некоректний файл SHA256SUMS.sig у релізі Horizon.")?;
+    if !horizon_sums_signed(&release.tag_name, &sums_bytes, &signatures) {
+        return Err("Підпис SHA256SUMS релізу Horizon недійсний. Встановлення скасовано: завантаження могло бути підмінене.".into());
+    }
     let sums_text = String::from_utf8(sums_bytes)
         .map_err(|_| "Некоректний файл SHA256SUMS у релізі Horizon.")?;
     let expected_hex = expected_sha256_for(&sums_text, &asset.name)
@@ -681,6 +803,68 @@ pub async fn ensure_runtime(
     })
 }
 
+/// Що підтримує встановлений `horizon-prepare` (`--launch-api`, Launch API Horizon).
+#[derive(Debug, Deserialize)]
+struct PrepareLaunchApi {
+    horizon: String,
+    minecraft: String,
+    #[serde(default)]
+    java_major: Option<u32>,
+    #[serde(default)]
+    output_version: Option<u64>,
+    #[serde(default)]
+    options: Vec<PrepareOption>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PrepareOption {
+    name: String,
+}
+
+impl PrepareLaunchApi {
+    fn supports(&self, option: &str) -> bool {
+        self.options.iter().any(|o| o.name == option)
+    }
+
+    fn marker(&self) -> String {
+        format!("{}\n{}\n", self.horizon, self.output_version.unwrap_or(0))
+    }
+}
+
+const OUTDATED_PREPARE: &str = "Встановлена збірка Horizon застаріла: horizon-prepare не підтримує потрібні параметри. Gradient завантажить новішу збірку під час наступного запуску з інтернетом.";
+
+async fn query_prepare_api(prepare_bin: &Path) -> super::Result<PrepareLaunchApi> {
+    let output = tokio::time::timeout(
+        Duration::from_secs(30),
+        Command::new(prepare_bin)
+            .arg("--launch-api")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output(),
+    )
+    .await
+    .map_err(|_| "horizon-prepare --launch-api не відповів за 30 с.")??;
+    if !output.status.success() {
+        return Err(OUTDATED_PREPARE.into());
+    }
+    serde_json::from_slice(&output.stdout).map_err(|_| OUTDATED_PREPARE.into())
+}
+
+/// Рядок `--progress json` має вигляд `{"message": ...}`: показуємо текст, а не JSON.
+fn progress_line_text(line: &str) -> String {
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .and_then(|value| value.get("message").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_else(|| line.to_owned())
+}
+
+async fn java_home_for(major: u32) -> Option<PathBuf> {
+    let versions = theseus::jre::get_java_versions().await.ok()?;
+    let java = versions.get(&major)?;
+    // `path` вказує на виконуваний файл java у `<home>/bin/`.
+    PathBuf::from(&java.path).parent()?.parent().map(Path::to_path_buf)
+}
+
 async fn ensure_prepared_resources(
     prepare_bin: Option<&Path>,
     game_version: &str,
@@ -690,14 +874,30 @@ async fn ensure_prepared_resources(
     out_tx: &mpsc::Sender<Value>,
     last_emit: &Arc<Mutex<Instant>>,
 ) -> super::Result<PathBuf> {
-    let resources_dir = horizon_root_dir().await?.join("resources").join(game_version);
-    let marker = resources_dir.join(".prepared");
-    if tokio::fs::try_exists(&marker).await.unwrap_or(false) {
-        return Ok(resources_dir);
-    }
     let Some(prepare_bin) = prepare_bin else {
         return Err("У комплекті Horizon не знайдено утиліту horizon-prepare.".into());
     };
+    let api = query_prepare_api(prepare_bin).await?;
+    if api.minecraft != game_version {
+        return Err(format!(
+            "Horizon {} працює лише з Minecraft {}, а профіль використовує {game_version}. Змініть версію Minecraft у параметрах профілю на {}.",
+            api.horizon, api.minecraft, api.minecraft
+        )
+        .into());
+    }
+    if !["--version-json", "--client-jar", "--libraries-dir", "--assets-dir", "--output"]
+        .iter()
+        .all(|option| api.supports(option))
+    {
+        return Err(OUTDATED_PREPARE.into());
+    }
+
+    let resources_dir = horizon_root_dir().await?.join("resources").join(game_version);
+    let marker = resources_dir.join(".prepared");
+    // Ресурси перевикористовуються, лише якщо їх підготувала та сама збірка Horizon.
+    if tokio::fs::read_to_string(&marker).await.is_ok_and(|text| text == api.marker()) {
+        return Ok(resources_dir);
+    }
 
     let state = State::get().await?;
     let version_dir = state.directories.version_dir(game_version);
@@ -717,17 +917,22 @@ async fn ensure_prepared_resources(
     }
 
     tokio::fs::create_dir_all(&resources_dir).await?;
+    let _ = tokio::fs::remove_file(&marker).await;
     append_log_line(
         id,
         log_buffer,
         log_file,
-        &format!("[Gradient/Horizon] Підготовка ресурсів Minecraft {game_version} через horizon-prepare..."),
+        &format!(
+            "[Gradient/Horizon] Підготовка ресурсів Minecraft {game_version} через horizon-prepare ({})...",
+            api.horizon
+        ),
         out_tx,
         last_emit,
     )
     .await;
 
-    let mut child = Command::new(prepare_bin)
+    let mut command = Command::new(prepare_bin);
+    command
         .arg("--version-json")
         .arg(&version_json)
         .arg("--client-jar")
@@ -737,31 +942,49 @@ async fn ensure_prepared_resources(
         .arg("--assets-dir")
         .arg(&assets_dir)
         .arg("--output")
-        .arg(&resources_dir)
-        .arg("--progress")
-        .arg("json")
+        .arg(&resources_dir);
+    if api.supports("--progress") {
+        command.arg("--progress").arg("json");
+    }
+    if api.supports("--java-home")
+        && let Some(major) = api.java_major
+        && let Some(home) = java_home_for(major).await
+    {
+        command.arg("--java-home").arg(home);
+    }
+    let mut child = command
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
 
-    if let Some(stdout) = child.stdout.take() {
-        let mut lines = BufReader::new(stdout).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            append_log_line(id, log_buffer, log_file, &line, out_tx, last_emit).await;
+    // stdout і stderr читаються одночасно: інакше заповнений буфер stderr
+    // заблокує horizon-prepare, поки ми чекаємо кінця stdout.
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let read_stdout = async {
+        if let Some(stdout) = stdout {
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                append_log_line(id, log_buffer, log_file, &progress_line_text(&line), out_tx, last_emit).await;
+            }
         }
-    }
-    if let Some(stderr) = child.stderr.take() {
-        let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            append_log_line(id, log_buffer, log_file, &line, out_tx, last_emit).await;
+    };
+    let read_stderr = async {
+        if let Some(stderr) = stderr {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                append_log_line(id, log_buffer, log_file, &line, out_tx, last_emit).await;
+            }
         }
-    }
+    };
+    tokio::join!(read_stdout, read_stderr);
 
     let status = child.wait().await?;
     if !status.success() {
-        return Err(format!("horizon-prepare завершився з помилкою ({status}).").into());
+        return Err(format!("horizon-prepare завершився з помилкою ({status}). Подробиці в лозі профілю.").into());
     }
-    tokio::fs::write(&marker, b"ok").await?;
+    tokio::fs::write(&marker, api.marker()).await?;
     Ok(resources_dir)
 }
 
@@ -970,6 +1193,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn platform_asset_skips_launcher_server_and_musl_archives() {
+        let asset = |id: u64, name: &str| GitHubAsset {
+            id,
+            name: name.to_owned(),
+            url: String::new(),
+            browser_download_url: String::new(),
+        };
+        let os = if cfg!(target_os = "windows") { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
+        let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" };
+        let assets = vec![
+            asset(1, &format!("horizon-launcher-{os}-{arch}.zip")),
+            asset(2, &format!("horizon-{os}-musl-{arch}.tar.gz")),
+            asset(3, &format!("horizon-server-{os}-{arch}.tar.gz")),
+            asset(4, "horizon-source.tar.gz"),
+            asset(5, &format!("horizon-{os}-{arch}.zip")),
+        ];
+        assert_eq!(select_platform_asset(&assets).map(|a| a.id), Some(5));
+        assert!(select_platform_asset(&assets[..4]).is_none());
+    }
+
+    #[test]
+    fn launch_api_parses_options_and_progress_lines() {
+        let api: PrepareLaunchApi = serde_json::from_str(
+            r#"{"launch_api":"0.1.1","horizon":"nightly-2026-12-13","minecraft":"26.3","java_major":25,"output_version":5,"options":[{"name":"--version-json","value":"PATH"},{"name":"--prepare","value":null}]}"#,
+        )
+        .unwrap();
+        assert_eq!(api.minecraft, "26.3");
+        assert!(api.supports("--version-json"));
+        assert!(!api.supports("--java-home"));
+        assert_eq!(api.marker(), "nightly-2026-12-13
+5
+");
+        assert_eq!(progress_line_text(r#"{"message":"Reading client jar"}"#), "Reading client jar");
+        assert_eq!(progress_line_text("plain line"), "plain line");
+    }
+
+    #[test]
+    fn horizon_signature_requires_matching_tag_and_key() {
+        // Справжні SHA256SUMS і SHA256SUMS.sig релізу nightly від 2026-12-14.
+        let sums = "d7b952a591caa323d8f02cd7b25d876fc475abf8c60ee658e7c3b4b14d3a3774  horizon-linux-x86_64.tar.gz\n9d02f11c2b515c435fe0e4b9a08ad449d747d49fa6e52550408fcf1fabd77ab2  horizon-windows-x64.zip\n90a3efa74a6abb13e797368ec3a0c580e62627d0e22b941195fad69001ada431  horizon-windows-arm64.zip\n2a2f77d680a30b8e4cfa6afd829017b483faed323378bc9e6b61c1cd7881c8e7  horizon-linux-musl-x86_64.tar.gz\nfbbfb01bf4802667c50e56e7c7dfe97160a0a93d90a4de5275df6d4bc49f3e2a  horizon-macos-arm64.zip\n4b2bba763d8fbe161df043a5b5e573b16bdeda33dd825103deafa22d3a9107d6  horizon-macos-x64.zip\n529a7f3dc88b7ad72b7e5011a052639781a52e8d709ec4f164b8f3f6f141937b  horizon-server-linux-x86_64.tar.gz\n5c5995db2eb91ec17391b489f28585180039323169a3aed809d8d3329a3755ab  horizon-source.tar.gz\n01913d2ff792c6576a09511dd779378412b83c840c60a005871d1385dd3866e6  sdk.json\n";
+        let sig = "0k9ew+p0/Iht+k/DvHdl8DKzd04a45AWJPJayRQjIoXkVxPgtPP0uIO9vpO4a143zgHD0Ow3yRtw3tehnsQXBQ==\n";
+        assert!(horizon_sums_signed("nightly", sums.as_bytes(), sig));
+        assert!(!horizon_sums_signed("launcher@0.2.110", sums.as_bytes(), sig));
+        assert!(!horizon_sums_signed("nightly", b"tampered", sig));
+        assert!(!horizon_sums_signed("nightly", sums.as_bytes(), "not base64"));
+    }
+
+    #[test]
     fn sha256sums_lookup_requires_exact_name_and_valid_hash() {
         let hash = "a".repeat(64);
         let sums = format!("{hash}  horizon-linux.tar.gz\n{}  other.zip\nbad  horizon.zip\n", "b".repeat(64));
@@ -1008,11 +1279,13 @@ mod tests {
     fn select_platform_asset_ignores_server_only_and_wrong_ext() {
         let assets = vec![
             GitHubAsset {
+                id: 1,
                 name: "horizon-server-only-linux-x86_64.tar.gz".to_owned(),
                 url: String::new(),
                 browser_download_url: "https://github.com/a".to_owned(),
             },
             GitHubAsset {
+                id: 2,
                 name: "horizon-linux-x86_64.tar.gz.sig".to_owned(),
                 url: String::new(),
                 browser_download_url: "https://github.com/b".to_owned(),
