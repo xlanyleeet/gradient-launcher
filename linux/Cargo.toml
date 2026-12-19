@@ -3,7 +3,7 @@ name = "gradient-linux"
 version = "0.8.2"
 edition = "2021"
 description = "Native Linux GTK4 + Libadwaita client for Gradient Launcher"
-license = "GPL-3.0-or-later"
+license = "GPL-3.0-only"
 
 [dependencies]
 gtk4 = { version = "0.9", features = ["v4_12"] }
