@@ -1,0 +1,54 @@
+name: Native checks
+
+# Швидкі перевірки для pull request: clippy (correctness + suspicious) і тести
+# ядра та Linux-клієнта. Повна збірка й пакування — у native-build.yml.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SQLX_OFFLINE: 'true'
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (core + Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: microsoft
+          java-version: '17'
+      - name: Install GTK4 and Libadwaita development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            core -> target
+            linux -> target
+          key: checks-linux-x64
+      - name: Clippy (gradient-core)
+        working-directory: core
+        run: cargo clippy --locked -p gradient-core --tests -- -A clippy::all -D clippy::correctness -D clippy::suspicious
+      - name: Test core
+        working-directory: core
+        run: |
+          cargo test --locked -p theseus --lib token_crypto
+          cargo test --locked -p gradient-core
+      - name: Clippy (Linux client)
+        working-directory: linux
+        run: cargo clippy --tests -- -A clippy::all -D clippy::correctness -D clippy::suspicious
+      - name: Test Linux client
+        working-directory: linux
+        run: cargo test

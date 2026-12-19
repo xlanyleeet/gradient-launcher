@@ -56,13 +56,13 @@ jobs:
             runner: windows-2025
             arch: x64
             rid: win-x64
-            vpk_framework: net8-x64-desktop
+            vpk_framework: net10-x64-desktop
             run_tests: true
           - platform: ARM64
             runner: windows-11-arm
             arch: arm64
             rid: win-arm64
-            vpk_framework: net8-arm64-desktop
+            vpk_framework: net10-arm64-desktop
             run_tests: false
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -72,7 +72,7 @@ jobs:
           java-version: '17'
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '10.0.x'
       - uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
         with:
           msbuild-architecture: ${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}
@@ -107,7 +107,7 @@ jobs:
       - name: Verify output
         shell: pwsh
         run: |
-          $output = 'winui/bin/${{ matrix.platform }}/Release/net8.0-windows10.0.19041.0/${{ matrix.rid }}'
+          $output = 'winui/bin/${{ matrix.platform }}/Release/net10.0-windows10.0.19041.0/${{ matrix.rid }}'
           foreach ($path in 'Gradient.WinUI.exe', 'gradient-core.exe', 'Assets/Cover.png', 'Assets/Launcher.png', 'Assets/Launcher.ico', 'Assets/Modrinth.svg', 'InterfaceStrings.json') {
             if (!(Test-Path (Join-Path $output $path) -PathType Leaf)) {
               throw "Build output missing: $path"
@@ -116,7 +116,7 @@ jobs:
       - name: Verify WinUI opens its main window
         shell: pwsh
         run: |
-          $output = (Resolve-Path 'winui/bin/${{ matrix.platform }}/Release/net8.0-windows10.0.19041.0/${{ matrix.rid }}').Path
+          $output = (Resolve-Path 'winui/bin/${{ matrix.platform }}/Release/net10.0-windows10.0.19041.0/${{ matrix.rid }}').Path
           $env:THESEUS_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'gradient-winui-smoke'
           $launcher = Start-Process -FilePath (Join-Path $output 'Gradient.WinUI.exe') -WorkingDirectory $output -PassThru
           try {
@@ -141,13 +141,13 @@ jobs:
         if: github.ref_type != 'tag'
         with:
           name: gradient-native-windows-${{ matrix.arch }}
-          path: winui/bin/${{ matrix.platform }}/Release/net8.0-windows10.0.19041.0/${{ matrix.rid }}/
+          path: winui/bin/${{ matrix.platform }}/Release/net10.0-windows10.0.19041.0/${{ matrix.rid }}/
           if-no-files-found: error
       - name: Archive Windows release
         if: github.ref_type == 'tag'
         shell: pwsh
         run: |
-          $output = 'winui/bin/${{ matrix.platform }}/Release/net8.0-windows10.0.19041.0/${{ matrix.rid }}'
+          $output = 'winui/bin/${{ matrix.platform }}/Release/net10.0-windows10.0.19041.0/${{ matrix.rid }}'
           tar.exe -a -cf gradient-native-windows-${{ matrix.arch }}.zip -C $output .
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -162,7 +162,7 @@ jobs:
           WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
-          $output = 'winui/bin/${{ matrix.platform }}/Release/net8.0-windows10.0.19041.0/${{ matrix.rid }}'
+          $output = 'winui/bin/${{ matrix.platform }}/Release/net10.0-windows10.0.19041.0/${{ matrix.rid }}'
           $pfx = Join-Path $env:RUNNER_TEMP 'windows-signing.pfx'
           $hasCert = ![string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_BASE64) -and ![string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_PASSWORD)
           try {
