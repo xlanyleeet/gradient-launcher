@@ -37,7 +37,18 @@ public sealed partial class MainWindow
         RefreshServersButton.IsEnabled = false;
         ServerRows.Children.Clear();
         ServerRows.Children.Add(new ProgressRing { IsActive = true, Width = 24, Height = 24, HorizontalAlignment = HorizontalAlignment.Left });
-        var servers = await core.Call<ServerEntry[]>(new { method = "servers", id = profile.id });
+        ServerEntry[] servers;
+        try { servers = await core.Call<ServerEntry[]>(new { method = "servers", id = profile.id }); }
+        catch
+        {
+            if (SelectedProfile?.id == profile.id)
+            {
+                ShowLoadError(ServerRows, Tr("Не вдалося завантажити сервери."));
+                serverViewKey = null;
+                RefreshServersButton.IsEnabled = true;
+            }
+            throw;
+        }
         if (SelectedProfile?.id != profile.id || !Equals(Details.SelectedItem, ServersTab)) return;
         ServerRows.Children.Clear();
         loadedServers = servers;
@@ -157,8 +168,7 @@ public sealed partial class MainWindow
                 var join = new Button { Content = Tr("Приєднатися") };
                 if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accentStyle) && accentStyle is Style style)
                     join.Style = style;
-                join.Click += async (_, _) => await MutateProfile(profile,
-                    new { method = "join_server", id = profile.id, server = server.id });
+                join.Click += async (_, _) => await MutateProfile(new { method = "join_server", id = profile.id, server = server.id });
                 actions.Children.Add(join);
             }
 
@@ -178,13 +188,13 @@ public sealed partial class MainWindow
                     Text = Tr("Редагувати"),
                     Icon = new FontIcon { Glyph = "\uE70F" }
                 };
-                editItem.Click += async (_, _) => await Run(() => EditServer(profile, server));
+                editItem.Click += async (_, _) => await RunAction("edit_server", () => EditServer(profile, server));
                 var removeItem = new MenuFlyoutItem
                 {
                     Text = Tr("Видалити"),
                     Icon = new FontIcon { Glyph = "\uE74D" }
                 };
-                removeItem.Click += async (_, _) => await Run(async () =>
+                removeItem.Click += async (_, _) => await RunAction("remove_server", async () =>
                 {
                     var dialog = Editor(Tr("Видалити сервер?"), server.name, Tr("Видалити"));
                     dialog.DefaultButton = ContentDialogButton.Close;
@@ -362,12 +372,12 @@ public sealed partial class MainWindow
         foreach (var server in loadedServers)
             serverPingCache.Remove(server.address);
         serverViewKey = null;
-        await Run(() => LoadServers(profile, forceRefresh: true));
+        await RunAction("load_servers", () => SelectedProfile?.id == profile.id ? LoadServers(profile, forceRefresh: true) : Task.CompletedTask);
     }
 
     private async void AddServer(object sender, RoutedEventArgs e)
     {
-        if (SelectedProfile is { } profile) await Run(() => EditServer(profile, null));
+        if (SelectedProfile is { } profile) await RunAction("edit_server", () => EditServer(profile, null));
     }
 
     private async Task EditServer(Profile profile, ServerEntry? server)

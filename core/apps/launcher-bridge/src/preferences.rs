@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use theseus::{cache, process, settings};
 
-use crate::Result;
+use crate::{Result, horizon};
 
 const MAX_CUSTOM_ENV_VARS: usize = 64;
 const MAX_ENV_KEY_LEN: usize = 256;
@@ -167,6 +167,7 @@ pub async fn handle(request: Request) -> Result<Value> {
                 return Err("Select an existing directory".into());
             }
             if !process::get_all().await?.is_empty()
+                || horizon::any_running().await
                 || theseus::install::list_jobs(false).await?.iter().any(|job| {
                     matches!(
                         job.status,
@@ -213,7 +214,7 @@ pub async fn handle(request: Request) -> Result<Value> {
             Ok(Value::Null)
         }
         Request::StoreRepair => {
-            if !process::get_all().await?.is_empty() {
+            if !process::get_all().await?.is_empty() || horizon::any_running().await {
                 return Err(
                     "Close Minecraft before repairing game files".into()
                 );

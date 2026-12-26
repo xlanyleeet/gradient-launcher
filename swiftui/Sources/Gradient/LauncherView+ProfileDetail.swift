@@ -75,14 +75,6 @@ extension LauncherView {
         .toolbar {
             backToolbar
             ToolbarItemGroup {
-                if isOffline {
-                    Label(tr("Офлайн"), systemImage: "wifi.slash")
-                        .font(.caption)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(.orange.opacity(0.18), in: Capsule())
-                        .help(tr("Немає підключення до інтернету — локальні профілі доступні"))
-                }
                 Button(tr("Імпорт з лаунчера"), systemImage: "folder.badge.plus") { transfer = .importLauncher }
                     .labelStyle(.iconOnly)
                     .help(tr("Імпорт з лаунчера"))
@@ -237,7 +229,7 @@ extension LauncherView {
                 if tab == .content {
                     let includePack = profile.is_modpack == true && showPackContent
                     let hasUpdatable = content.contains {
-                        $0.has_update && !$0.locked && !$0.synced && (includePack || $0.pack_default != true)
+                        $0.has_update && !$0.locked && !$0.synced && (allowPackEdit || $0.pack_default != true)
                     }
                     HStack(spacing: 8) {
                         TextField(tr("Пошук контенту"), text: $contentSearch)
@@ -611,10 +603,12 @@ extension LauncherView {
         Task {
             defer { busyContentIDs.remove(entryID) }
             do {
-                _ = try await core.call("update_content", ["id": profile.id, "path": entry.path], as: EmptyReply.self)
+                let newPath = try await core.call("update_content", ["id": profile.id, "path": entry.path], as: String.self)
                 if let idx = content.firstIndex(where: { $0.id == entryID }) {
                     var updated = content[idx]
                     updated.has_update = false
+                    // Оновлений файл зазвичай має іншу назву: старий шлях більше не існує.
+                    updated.path = newPath
                     content[idx] = updated
                 }
             } catch {
@@ -693,14 +687,22 @@ extension LauncherView {
     }
 
     func updateAllContent(_ profile: Profile) {
+        struct UpdateAllRequest: Encodable {
+            let method = "update_all_content"
+            let id: String
+            let include_pack: Bool
+        }
         Task {
             await perform {
-                status = tr("Оновлюємо контент…")
-                let result = try await core.call("update_all_content", ["id": profile.id], as: UpdateAllResult.self)
+                showAppToast(tr("Оновлюємо контент…"), .info)
+                let request = UpdateAllRequest(id: profile.id, include_pack: allowPackEdit)
+                let result = try await core.send(request, as: UpdateAllResult.self)
                 loadedTab = nil
-                status = result.failed > 0
-                    ? tr("Оновлено: {0}, помилок: {1}.", String(result.updated), String(result.failed))
-                    : tr("Оновлено елементів: {0}.", String(result.updated))
+                if result.failed > 0 {
+                    showAppToast(tr("Оновлено: {0}, помилок: {1}.", String(result.updated), String(result.failed)), .warning)
+                } else {
+                    showAppToast(tr("Оновлено елементів: {0}.", String(result.updated)))
+                }
                 try await refresh()
             }
         }
@@ -834,8 +836,8 @@ extension LauncherView {
     func profileStatColumn(label: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label)
-                .font(.system(size: 10, weight: .semibold))
-                .tracking(0.6)
+                .font(.system(size: 12, weight: .semibold))
+                .tracking(0.4)
                 .foregroundStyle(.secondary)
             Text(value)
                 .font(.system(size: 15, weight: .semibold))
@@ -896,7 +898,7 @@ extension LauncherView {
                 let link = try await core.call("create_profile_shortcut", ["id": profile.id], as: String.self)
                 let data = try PropertyListSerialization.data(fromPropertyList: ["URL": link], format: .xml, options: 0)
                 try data.write(to: destination, options: .atomic)
-                status = tr("Ярлик профілю збережено.")
+                showAppToast(tr("Ярлик профілю збережено."))
             } catch { status = error.localizedDescription }
         }
     }
@@ -911,9 +913,9 @@ extension LauncherView {
             selectedID = target.id
             showLibraryHome = false
             if target.quarantined {
-                status = tr("Цей профіль заблоковано.")
+                showAppToast(tr("Цей профіль заблоковано."), .warning)
             } else if profile?.running == true {
-                status = tr("Minecraft уже запущено.")
+                showAppToast(tr("Minecraft уже запущено."), .warning)
             } else {
                 shortcutProfile = target
             }
@@ -1001,7 +1003,7 @@ extension LauncherView {
 
     func jobRow(_ job: Job) -> some View {
         let targetName = job.instance_id.map { id in
-            profiles.first { $0.id == id }?.name ?? id
+            profiles.first { $0.id == id }?.name ?? tr("Завдання встановлення")
         } ?? tr("Модпак")
         let statusLabel = InterfacePreferences.installLabel(job.status)
         let phaseLabel = InterfacePreferences.installLabel(job.phase)

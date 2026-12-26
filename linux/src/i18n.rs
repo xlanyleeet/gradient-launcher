@@ -35,13 +35,15 @@ impl Default for UiConfig {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct StringsFile {
     #[serde(default)]
     english: HashMap<String, String>,
+    #[serde(default)]
+    install: HashMap<String, String>,
 }
 
-static ENGLISH_MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
+static STRINGS: OnceLock<StringsFile> = OnceLock::new();
 static CONFIG: OnceLock<Mutex<UiConfig>> = OnceLock::new();
 
 fn config_path() -> Option<PathBuf> {
@@ -78,12 +80,20 @@ fn config_state() -> &'static Mutex<UiConfig> {
     CONFIG.get_or_init(|| Mutex::new(load_config()))
 }
 
+fn strings() -> &'static StringsFile {
+    STRINGS.get_or_init(|| serde_json::from_str(STRINGS_JSON).unwrap_or_default())
+}
+
 fn english_map() -> &'static HashMap<String, String> {
-    ENGLISH_MAP.get_or_init(|| {
-        serde_json::from_str::<StringsFile>(STRINGS_JSON)
-            .map(|f| f.english)
-            .unwrap_or_default()
-    })
+    &strings().english
+}
+
+/// Назва стану чи етапу встановлення; невідомий ключ лишається як є.
+pub fn install_label(key: &str) -> String {
+    strings()
+        .install
+        .get(key)
+        .map_or_else(|| key.to_owned(), |label| tr(label))
 }
 
 pub fn tr(key: &str) -> String {
@@ -94,6 +104,34 @@ pub fn tr(key: &str) -> String {
         }
     }
     key.to_owned()
+}
+
+/// Перекладає шаблон і підставляє аргументи замість `{0}`, `{1}`…
+/// Один прохід: дужки всередині самих значень лишаються як є.
+pub fn tr_args(key: &str, args: &[&dyn std::fmt::Display]) -> String {
+    fill_template(&tr(key), args)
+}
+
+fn fill_template(template: &str, args: &[&dyn std::fmt::Display]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        let (before, tail) = rest.split_at(start);
+        out.push_str(before);
+        let arg = tail.find('}').and_then(|end| {
+            let index: usize = tail[1..end].parse().ok()?;
+            Some((args.get(index)?, end))
+        });
+        if let Some((value, end)) = arg {
+            out.push_str(&value.to_string());
+            rest = &tail[end + 1..];
+        } else {
+            out.push('{');
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 pub fn current_language() -> String {
@@ -139,5 +177,38 @@ pub fn set_dismissed_update_version(version: &str) {
     if let Ok(mut guard) = config_state().lock() {
         guard.dismissed_update_version = Some(version.to_owned());
         save_config(&guard);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Deserialize)]
+    struct Catalog {
+        english: HashMap<String, String>,
+        install: HashMap<String, String>,
+    }
+
+    // Файл спільний для всіх клієнтів: WinUI і SwiftUI чекають обидва розділи на верхньому рівні.
+    #[test]
+    fn interface_strings_match_the_shape_all_clients_expect() {
+        let catalog: Catalog = serde_json::from_str(STRINGS_JSON).unwrap();
+        assert_eq!(
+            catalog.install.get("queued").map(String::as_str),
+            Some("У черзі")
+        );
+        assert_eq!(
+            catalog.english.get("Налаштування").map(String::as_str),
+            Some("Settings")
+        );
+        assert!(!english_map().is_empty());
+    }
+
+    #[test]
+    fn fills_numbered_placeholders_once() {
+        assert_eq!(fill_template("{0}/{1} · {0}", &[&1, &"b"]), "1/b · 1");
+        assert_eq!(fill_template("«{0}» {1}", &[&"{1}", &"x"]), "«{1}» x");
+        assert_eq!(fill_template("{name} {5}", &[&1]), "{name} {5}");
     }
 }

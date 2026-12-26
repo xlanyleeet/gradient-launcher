@@ -64,13 +64,13 @@ impl SkinsView {
         controls.set_valign(Align::Center);
         controls.set_hexpand(true);
 
-        let player_label = gtk4::Label::new(Some("Поточний скін"));
+        let player_label = gtk4::Label::new(Some(&tr("Поточний скін")));
         player_label.set_halign(Align::Start);
         player_label.add_css_class("title-3");
         controls.append(&player_label);
 
         let hint = gtk4::Label::new(Some(
-            "Перетягніть PNG-файл (64×64 або 64×32) у вікно або виберіть файл вручну.",
+            &tr("Перетягніть PNG-файл (64×64 або 64×32) у вікно або виберіть файл вручну."),
         ));
         hint.set_halign(Align::Start);
         hint.set_wrap(true);
@@ -78,15 +78,15 @@ impl SkinsView {
         controls.append(&hint);
 
         let variant_box = gtk4::Box::new(Orientation::Horizontal, 10);
-        variant_box.append(&gtk4::Label::new(Some("Модель рук:")));
-        let variant_drop = gtk4::DropDown::from_strings(&["Звичайна (Classic)", "Тонка (Slim)"]);
+        variant_box.append(&gtk4::Label::new(Some(&tr("Модель рук:"))));
+        let variant_drop = gtk4::DropDown::from_strings(&[&tr("Звичайна (Classic)"), &tr("Тонка (Slim)")]);
         variant_box.append(&variant_drop);
         controls.append(&variant_box);
 
         let btn_row = gtk4::Box::new(Orientation::Horizontal, 10);
-        let upload_btn = gtk4::Button::with_label("Завантажити PNG");
+        let upload_btn = gtk4::Button::with_label(&tr("Завантажити PNG"));
         upload_btn.add_css_class("suggested-action");
-        let reset_btn = gtk4::Button::with_label("Скинути скін");
+        let reset_btn = gtk4::Button::with_label(&tr("Скинути скін"));
         btn_row.append(&upload_btn);
         btn_row.append(&reset_btn);
         controls.append(&btn_row);
@@ -97,7 +97,7 @@ impl SkinsView {
         // Online library section
         let library_section = gtk4::Box::new(Orientation::Vertical, 16);
 
-        let skins_title = gtk4::Label::new(Some("Бібліотека скінів"));
+        let skins_title = gtk4::Label::new(Some(&tr("Бібліотека скінів")));
         skins_title.add_css_class("title-4");
         skins_title.set_halign(Align::Start);
         library_section.append(&skins_title);
@@ -111,13 +111,13 @@ impl SkinsView {
         library_section.append(&skins_flow);
 
         let capes_header = gtk4::Box::new(Orientation::Horizontal, 12);
-        let capes_title = gtk4::Label::new(Some("Плащі"));
+        let capes_title = gtk4::Label::new(Some(&tr("Плащі")));
         capes_title.add_css_class("title-4");
         capes_title.set_halign(Align::Start);
         capes_title.set_hexpand(true);
         capes_header.append(&capes_title);
 
-        let no_cape_btn = gtk4::Button::with_label("Зняти плащ");
+        let no_cape_btn = gtk4::Button::with_label(&tr("Зняти плащ"));
         capes_header.append(&no_cape_btn);
         library_section.append(&capes_header);
 
@@ -213,7 +213,7 @@ impl SkinsView {
                 if let Some(name) = &preview.player_name {
                     this.player_label.set_text(name);
                 } else {
-                    this.player_label.set_text("Поточний скін");
+                    this.player_label.set_text(&tr("Поточний скін"));
                 }
                 if let Some(var) = &preview.variant {
                     this.variant_drop.set_selected(if var == "slim" { 1 } else { 0 });
@@ -262,8 +262,8 @@ impl SkinsView {
                 }
             }
 
-            let name = skin.name.as_deref().unwrap_or("Скін");
-            let lbl = gtk4::Label::new(Some(name));
+            let name = skin.name.clone().unwrap_or_else(|| tr("Скін"));
+            let lbl = gtk4::Label::new(Some(&name));
             lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
             lbl.add_css_class("heading");
             card.append(&lbl);
@@ -276,11 +276,7 @@ impl SkinsView {
             }
 
             let btns = gtk4::Box::new(Orientation::Horizontal, 6);
-            let equip_btn = gtk4::Button::with_label(if skin.is_equipped {
-                "Активний"
-            } else {
-                "Обрати"
-            });
+            let equip_btn = gtk4::Button::with_label(&tr(if skin.is_equipped { "Активний" } else { "Обрати" }));
             equip_btn.set_hexpand(true);
             equip_btn.set_sensitive(!skin.is_equipped);
             if !skin.is_equipped {
@@ -304,11 +300,11 @@ impl SkinsView {
                         .await
                     {
                         Ok(_) => {
-                            this.ctx.show_toast("Скін застосовано.");
+                            this.ctx.show_toast(&tr("Скін застосовано."));
                             this.ctx.refresh_accounts();
                             this.refresh();
                         }
-                        Err(err) => this.ctx.show_toast(&err),
+                        Err(err) => this.ctx.show_error(&err),
                     }
                 });
             });
@@ -343,7 +339,7 @@ impl SkinsView {
                                     }))
                                     .await
                                 {
-                                    this.ctx.show_toast(&err);
+                                    this.ctx.show_error(&err);
                                 } else {
                                     this.refresh();
                                 }
@@ -372,17 +368,13 @@ impl SkinsView {
                 }
             }
 
-            let name = cape.name.as_deref().unwrap_or("Плащ");
-            let lbl = gtk4::Label::new(Some(name));
+            let name = cape.name.clone().unwrap_or_else(|| tr("Плащ"));
+            let lbl = gtk4::Label::new(Some(&name));
             lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
             lbl.add_css_class("caption");
             card.append(&lbl);
 
-            let btn = gtk4::Button::with_label(if cape.is_equipped {
-                "Активний"
-            } else {
-                "Обрати"
-            });
+            let btn = gtk4::Button::with_label(&tr(if cape.is_equipped { "Активний" } else { "Обрати" }));
             btn.set_sensitive(!cape.is_equipped);
             let this = self.clone();
             let id = cape.id;
@@ -406,23 +398,23 @@ impl SkinsView {
                 .await
             {
                 Ok(_) => {
-                    this.ctx.show_toast("Плащ оновлено.");
+                    this.ctx.show_toast(&tr("Плащ оновлено."));
                     this.refresh();
                 }
-                Err(err) => this.ctx.show_toast(&err),
+                Err(err) => this.ctx.show_error(&err),
             }
         });
     }
 
     fn pick_and_upload(&self) {
         let filter = gtk4::FileFilter::new();
-        filter.set_name(Some("Скін Minecraft (*.png)"));
+        filter.set_name(Some(&tr("Скін Minecraft (*.png)")));
         filter.add_pattern("*.png");
         let filters = gio::ListStore::new::<gtk4::FileFilter>();
         filters.append(&filter);
 
         let dialog = gtk4::FileDialog::builder()
-            .title("Виберіть PNG-файл скіна")
+            .title(tr("Виберіть PNG-файл скіна"))
             .filters(&filters)
             .build();
 
@@ -455,11 +447,11 @@ impl SkinsView {
                 .await
             {
                 Ok(_) => {
-                    this.ctx.show_toast("Скін застосовано.");
+                    this.ctx.show_toast(&tr("Скін застосовано."));
                     this.ctx.refresh_accounts();
                     this.refresh();
                 }
-                Err(err) => this.ctx.show_toast(&err),
+                Err(err) => this.ctx.show_error(&err),
             }
         });
     }
@@ -474,11 +466,11 @@ impl SkinsView {
                 .await
             {
                 Ok(_) => {
-                    this.ctx.show_toast("Стандартний скін відновлено.");
+                    this.ctx.show_toast(&tr("Стандартний скін відновлено."));
                     this.ctx.refresh_accounts();
                     this.refresh();
                 }
-                Err(err) => this.ctx.show_toast(&err),
+                Err(err) => this.ctx.show_error(&err),
             }
         });
     }

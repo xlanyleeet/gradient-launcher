@@ -70,6 +70,7 @@ public sealed partial class MainWindow
 
     private async Task OpenSkinsPageAsync()
     {
+        RememberPage("skins");
         SettingsPage.Visibility = Visibility.Collapsed;
         ProfileSettingsPage.Visibility = Visibility.Collapsed;
         DiscoverPage.Visibility = Visibility.Collapsed;
@@ -189,7 +190,18 @@ public sealed partial class MainWindow
         savedCards.AddRange(custom.Select(BuildSkinCard));
         SkinSectionsHost.Children.Add(BuildSkinExpander(Tr("Збережені скіни"), savedCards));
 
-        if (!lib.online) return;
+        if (!lib.online)
+        {
+            SkinSectionsHost.Children.Add(new InfoBar
+            {
+                IsOpen = true,
+                IsClosable = false,
+                Severity = InfoBarSeverity.Informational,
+                Title = Tr("Немає підключення до інтернету"),
+                Message = Tr("Стандартні скіни та плащі з’являться, коли з’єднання відновиться."),
+            });
+            return;
+        }
 
         var groups = lib.skins
             .Where(s => s.source is not ("custom" or "custom_external"))

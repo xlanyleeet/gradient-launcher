@@ -127,6 +127,9 @@ public sealed partial class MainWindow
             }
             catch (Exception error)
             {
+                // Без цього ядро лишається в режимі оновлення й відхиляє запуск гри та встановлення.
+                try { await core.Call<JsonElement>(new { method = "cancel_launcher_update" }); }
+                catch (Exception cancelError) { Program.WriteCrashLog("CancelLauncherUpdate", cancelError); }
                 installingUpdate = false;
                 UpdateNavigation.IsEnabled = true;
                 UpdateBannerButton.Visibility = Visibility.Visible;
@@ -299,10 +302,25 @@ public sealed partial class MainWindow
     }
 
     private bool loadingProfileSettings;
+    // Профіль, чиї значення зараз показує форма; null, поки вона завантажується.
+    private string? profileSettingsId;
+    // Змінюється з кожним відкриттям форми, щоб відкидати застарілі відповіді ядра.
+    private int profileSettingsGeneration;
+    private ProfileSettingsDraft? pendingProfileSettings;
+
+    // Знімок форми на момент редагування: зберігається саме в той профіль, який змінювали.
+    private sealed record ProfileSettingsDraft(
+        string Id, string Name,
+        string Memory, string Java, string Arguments, string Width, string Height, string Fullscreen,
+        string GameVersion, string Loader, string LoaderVersion);
 
     private async void OpenProfileSettings(object sender, RoutedEventArgs e) => await Run(async () =>
     {
+        if (SelectedProfile is not { running: false }) return;
+        await FlushProfileSettingsAsync();
         if (SelectedProfile is not { running: false } profile) return;
+        profileSettingsGeneration++;
+        profileSettingsId = null;
         loadingProfileSettings = true;
         ProfileSettingsAutoSaveStatus.Text = Tr("Завантаження…");
         ProfileSettingsAutoSaveStatus.Visibility = Visibility.Visible;
@@ -344,6 +362,7 @@ public sealed partial class MainWindow
             ProfileSettingsHeight.Text = values.height ?? "";
             ProfileSettingsFullscreen.ItemsSource = new[] { Tr("З налаштувань лаунчера"), Tr("Увімкнено"), Tr("Вимкнено") };
             ProfileSettingsFullscreen.SelectedIndex = values.fullscreen switch { "true" => 1, "false" => 2, _ => 0 };
+            profileSettingsId = profile.id;
 
             LibraryPage.Visibility = Visibility.Collapsed;
             LibraryHome.Visibility = Visibility.Collapsed;
@@ -375,8 +394,12 @@ public sealed partial class MainWindow
             return;
         }
         ProfileSettingsLoaderVersion.IsEnabled = true;
+        var generation = profileSettingsGeneration;
         var list = await core.Call<string[]>(new { method = "loader_versions", loader = selectedLoader, game_version = selectedGame });
+        if (generation != profileSettingsGeneration) return;
         var items = new List<string> { Tr("Автоматично") };
+        // Закріплена версія може не потрапити до списку: без неї автозбереження скинуло б її.
+        if (!string.IsNullOrEmpty(preferred) && !list.Contains(preferred)) items.Add(preferred);
         items.AddRange(list);
         ProfileSettingsLoaderVersion.ItemsSource = items;
         ProfileSettingsLoaderVersion.SelectedItem = !string.IsNullOrEmpty(preferred) && items.Contains(preferred) ? preferred : items[0];
@@ -385,12 +408,25 @@ public sealed partial class MainWindow
     private async void ProfileSettingsVersionOrLoaderChanged(object sender, SelectionChangedEventArgs e)
     {
         if (loadingProfileSettings || ProfileSettingsPage.Visibility != Visibility.Visible) return;
+        profileSettingsSaveTimer?.Stop();
+        var generation = profileSettingsGeneration;
         loadingProfileSettings = true;
+        // Якщо до відповіді ядра відкриють інший профіль або закриють вікно, збережеться цей знімок.
+        // Стара версія завантажувача не належить до нового вибору.
+        pendingProfileSettings = CaptureProfileSettings() is { } draft ? draft with { LoaderVersion = "" } : null;
         ProfileSettingsAutoSaveStatus.Text = Tr("Завантаження…");
         ProfileSettingsAutoSaveStatus.Visibility = Visibility.Visible;
         try { await RefreshProfileSettingsLoaderVersionsAsync(null); }
-        catch { }
-        finally { loadingProfileSettings = false; }
+        catch
+        {
+            if (generation == profileSettingsGeneration)
+            {
+                ProfileSettingsLoaderVersion.ItemsSource = new[] { Tr("Автоматично") };
+                ProfileSettingsLoaderVersion.SelectedIndex = 0;
+            }
+        }
+        if (generation != profileSettingsGeneration) return;
+        loadingProfileSettings = false;
         ScheduleProfileSettingsAutoSave(immediate: true);
     }
 
@@ -422,7 +458,7 @@ public sealed partial class MainWindow
             {
                 loadedTab = null;
                 if (Equals(Details.SelectedItem, ContentTab))
-                    _ = Run(() => LoadProfileTab(profile));
+                    _ = Run(() => LoadProfileTab(profile), waitForCore: true);
             }
             else
             {
@@ -434,6 +470,8 @@ public sealed partial class MainWindow
     private void ScheduleProfileSettingsAutoSave(bool immediate)
     {
         profileSettingsSaveTimer?.Stop();
+        if (CaptureProfileSettings() is not { } draft) return;
+        pendingProfileSettings = draft;
         if (immediate)
         {
             _ = SaveProfileSettingsAsync();
@@ -450,7 +488,7 @@ public sealed partial class MainWindow
     private void ProfileSettingsSaveTimerTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
         => _ = SaveProfileSettingsAsync();
 
-    private async void ChangeProfileIconFromSettings(object sender, RoutedEventArgs e) => await Run(async () =>
+    private async void ChangeProfileIconFromSettings(object sender, RoutedEventArgs e) => await RunAction("profile_icon", async () =>
     {
         if (SelectedProfile is not { } profile) return;
         var picker = new FileOpenPicker();
@@ -463,53 +501,124 @@ public sealed partial class MainWindow
         ProfileSettingsIcon.Source = SelectedProfile?.IconSource;
     });
 
-    private async Task SaveProfileSettingsAsync() => await Run(async () =>
+    private ProfileSettingsDraft? CaptureProfileSettings() => profileSettingsId is not { } id ? null : new(
+        id,
+        ProfileSettingsName.Text.Trim(),
+        ProfileSettingsMemory.Text,
+        ProfileSettingsJava.Text,
+        ProfileSettingsArguments.Text,
+        ProfileSettingsWidth.Text,
+        ProfileSettingsHeight.Text,
+        ProfileSettingsFullscreen.SelectedIndex switch { 1 => "true", 2 => "false", _ => "" },
+        ProfileSettingsGameVersion.SelectedItem as string ?? "",
+        ProfileSettingsLoader.SelectedItem is KeyValuePair<string, string> loaderItem ? loaderItem.Key : "vanilla",
+        ProfileSettingsLoaderVersion.SelectedIndex <= 0 ? "" : ProfileSettingsLoaderVersion.SelectedItem as string ?? "");
+
+    private Task SaveProfileSettingsAsync() => Run(FlushProfileSettingsAsync, waitForCore: true);
+
+    // Викликати лише всередині Run: інакше запис може перетнутися з іншою операцією ядра.
+    private async Task FlushProfileSettingsAsync()
     {
-        if (SelectedProfile is not { running: false } profile) return;
+        profileSettingsSaveTimer?.Stop();
+        if (pendingProfileSettings is not { } draft) return;
+        pendingProfileSettings = null;
+        if (library.FirstOrDefault(entry => entry.id == draft.Id) is not { running: false } profile) return;
         try
         {
-            var newName = ProfileSettingsName.Text.Trim();
-            if (!string.IsNullOrEmpty(newName) && !string.Equals(newName, profile.name, StringComparison.Ordinal))
-                await core.Call<JsonElement>(new { method = "rename_profile", id = profile.id, name = newName });
-
-            if (profile.is_modpack)
-            {
-                showPackContent = ProfileSettingsShowPackContent.IsChecked == true;
-                unlockedPackProfiles[profile.id] = ProfileSettingsAllowPackEdit.IsChecked == true;
-            }
-
-            var chosenLoaderVersion = ProfileSettingsLoaderVersion.SelectedIndex <= 0
-                ? ""
-                : (ProfileSettingsLoaderVersion.SelectedItem as string ?? "");
-            var chosenFullscreen = ProfileSettingsFullscreen.SelectedIndex switch { 1 => "true", 2 => "false", _ => "" };
+            if (draft.Name.Length > 0 && !string.Equals(draft.Name, profile.name, StringComparison.Ordinal))
+                await core.Call<JsonElement>(new { method = "rename_profile", id = draft.Id, name = draft.Name });
 
             await ApplyProfileChange(new
             {
                 method = "save_profile_launch_settings",
-                id = profile.id,
-                memory = ProfileSettingsMemory.Text,
-                java = ProfileSettingsJava.Text,
-                arguments = ProfileSettingsArguments.Text,
-                width = ProfileSettingsWidth.Text,
-                height = ProfileSettingsHeight.Text,
-                fullscreen = chosenFullscreen,
-                game_version = ProfileSettingsGameVersion.SelectedItem as string ?? "",
-                loader = ProfileSettingsLoader.SelectedItem is KeyValuePair<string, string> loaderItem ? loaderItem.Key : "vanilla",
-                loader_version = chosenLoaderVersion
+                id = draft.Id,
+                memory = draft.Memory,
+                java = draft.Java,
+                arguments = draft.Arguments,
+                width = draft.Width,
+                height = draft.Height,
+                fullscreen = draft.Fullscreen,
+                game_version = draft.GameVersion,
+                loader = draft.Loader,
+                loader_version = draft.LoaderVersion
             });
-
-            ProfileSettingsAutoSaveStatus.Text = Tr("Збережено автоматично");
-            ProfileSettingsAutoSaveStatus.Visibility = Visibility.Visible;
+            ShowProfileSettingsSaveStatus(draft.Id, Tr("Збережено автоматично"));
         }
         catch (Exception error)
         {
-            ProfileSettingsAutoSaveStatus.Text = error.Message;
-            ProfileSettingsAutoSaveStatus.Visibility = Visibility.Visible;
+            ShowProfileSettingsSaveStatus(draft.Id, error.Message);
         }
-    }, waitForCore: true);
+    }
+
+    private void ShowProfileSettingsSaveStatus(string id, string message)
+    {
+        if (profileSettingsId != id) return;
+        ProfileSettingsAutoSaveStatus.Text = message;
+        ProfileSettingsAutoSaveStatus.Visibility = Visibility.Visible;
+    }
+
+    // Дає останній зміні записатися перед закриттям вікна, але не тримає його, якщо ядро не відповідає.
+    private async Task SaveProfileSettingsAndCloseAsync()
+    {
+        try { await Task.WhenAny(Task.WhenAll(SaveProfileSettingsAsync(), FlushSettingsAsync()), Task.Delay(TimeSpan.FromSeconds(3))); }
+        catch (Exception error) { Program.WriteCrashLog("SaveProfileSettingsAndClose", error); }
+        if (closed) return;
+        forceClose = true;
+        Close();
+    }
+
+    // Збереження з паузою після останньої зміни.
+    private sealed class AutoSave
+    {
+        private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer timer;
+        private readonly Func<Task> save;
+
+        public AutoSave(Microsoft.UI.Dispatching.DispatcherQueue queue, Func<Task> save)
+        {
+            this.save = save;
+            timer = queue.CreateTimer();
+            timer.Interval = TimeSpan.FromMilliseconds(600);
+            timer.IsRepeating = false;
+            timer.Tick += (_, _) => _ = FlushAsync();
+        }
+
+        public bool Pending { get; private set; }
+
+        public void Schedule()
+        {
+            Pending = true;
+            timer.Stop();
+            timer.Start();
+        }
+
+        public void Cancel()
+        {
+            Pending = false;
+            timer.Stop();
+        }
+
+        public Task FlushAsync()
+        {
+            if (!Pending) return Task.CompletedTask;
+            Cancel();
+            return save();
+        }
+    }
+
+    private readonly List<AutoSave> autoSaves = [];
+
+    private AutoSave CreateAutoSave(Func<Task> save)
+    {
+        var autoSave = new AutoSave(DispatcherQueue, save);
+        autoSaves.Add(autoSave);
+        return autoSave;
+    }
+
+    private Task FlushSettingsAsync() => Task.WhenAll(autoSaves.Select(save => save.FlushAsync()).ToArray());
 
     private async Task OpenSettings()
     {
+        RememberPage("settings");
         var asmVer = typeof(MainWindow).Assembly.GetName().Version;
         var versionStr = asmVer is not null ? $"{asmVer.Major}.{asmVer.Minor}.{asmVer.Build}" : "—";
         AboutVersionText.Text = Tr("Версія {0}", versionStr);
@@ -531,6 +640,10 @@ public sealed partial class MainWindow
 
         try
         {
+            // Ще не збережені зміни мають потрапити в ядро до того, як форма перечитає значення.
+            await FlushSettingsAsync();
+            launchSettingsReady = false;
+            SetLaunchSettingsEnabled(false);
             var settingsTask = core.Call<LaunchSettings>(new { method = "launch_settings" });
             var locationsTask = FetchLocationsSafeAsync();
             await Task.WhenAll(settingsTask, locationsTask);
@@ -558,7 +671,9 @@ public sealed partial class MainWindow
             DiscordPresenceSetting.IsOn = discordPresence == true;
             DiscordPresenceSetting.IsEnabled = discordPresence.HasValue;
             SetSettingsStatus(DiscordStatus, discordPresence.HasValue ? "" : Tr("Для Discord Rich Presence потрібне оновлення ядра."));
-            SaveSettingsButton.IsEnabled = true;
+            savedLaunchSettings = LaunchSettingsKey(CaptureLaunchSettings());
+            launchSettingsReady = true;
+            SetLaunchSettingsEnabled(true);
 
             if (await locationsTask is { } loc)
             {
@@ -568,7 +683,9 @@ public sealed partial class MainWindow
         }
         catch (Exception error)
         {
-            if (!closed) Status.Text = error.Message;
+            if (closed) return;
+            nextStatusSeverity = InfoBarSeverity.Error;
+            Status.Text = error.Message;
         }
     }
 
@@ -601,7 +718,7 @@ public sealed partial class MainWindow
         catch { }
     }
 
-    private async void OpenDataFolderFromSettings(object sender, RoutedEventArgs e) => await Run(async () =>
+    private async void OpenDataFolderFromSettings(object sender, RoutedEventArgs e) => await RunAction("open_data_folder", async () =>
     {
         if (!string.IsNullOrEmpty(currentDataDirectory))
             await OpenLocation(currentDataDirectory);
@@ -664,29 +781,72 @@ public sealed partial class MainWindow
             MemorySetting.Text = rec.ToString();
     }
 
-    private async void SaveSettings(object sender, RoutedEventArgs e)
+    private AutoSave? launchAutoSave;
+    private bool launchSettingsReady;
+    // Останні значення, які вже має ядро: TextChanged приходить і після програмного заповнення форми.
+    private string? savedLaunchSettings;
+
+    private void LaunchSettingTextChanged(object sender, TextChangedEventArgs e) => ScheduleLaunchSettingsSave();
+
+    private void LaunchSettingToggled(object sender, RoutedEventArgs e) => ScheduleLaunchSettingsSave();
+
+    private void ScheduleLaunchSettingsSave()
+    {
+        if (!launchSettingsReady) return;
+        launchAutoSave ??= CreateAutoSave(SaveLaunchSettingsAsync);
+        launchAutoSave.Schedule();
+    }
+
+    private void SetLaunchSettingsEnabled(bool enabled)
+    {
+        foreach (var control in new Control[]
+            { MemorySetting, WidthSetting, HeightSetting, ArgumentsSetting, FullscreenSetting, RecommendedMemoryButton })
+            control.IsEnabled = enabled;
+    }
+
+    private LaunchSettings? CaptureLaunchSettings()
     {
         if (!uint.TryParse(MemorySetting.Text, out var memory) || memory == 0 ||
             !ushort.TryParse(WidthSetting.Text, out var width) || width == 0 ||
             !ushort.TryParse(HeightSetting.Text, out var height) || height == 0)
+            return null;
+        var arguments = ArgumentsSetting.Text.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+        return new LaunchSettings(memory, FullscreenSetting.IsOn, width, height, arguments);
+    }
+
+    private static string? LaunchSettingsKey(LaunchSettings? values) =>
+        values is null ? null : JsonSerializer.Serialize(values);
+
+    private async Task SaveLaunchSettingsAsync()
+    {
+        // Значення беремо одразу: поки збереження чекає на ядро, форму може заповнити інше відкриття.
+        if (CaptureLaunchSettings() is not { } values)
         {
             SetSettingsStatus(SettingsStatus, Tr("Введіть додатні цілі значення пам’яті та роздільної здатності."));
             return;
         }
-
+        var key = LaunchSettingsKey(values);
+        if (key == savedLaunchSettings)
+        {
+            SetSettingsStatus(SettingsStatus, "");
+            return;
+        }
+        savedLaunchSettings = key;
         await Run(async () =>
         {
-            SaveSettingsButton.IsEnabled = false;
             try
             {
-                var arguments = ArgumentsSetting.Text.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.RemoveEmptyEntries);
-                var values = new LaunchSettings(memory, FullscreenSetting.IsOn, width, height, arguments);
                 await core.Call<JsonElement>(new { method = "save_launch_settings", values });
-                SetSettingsStatus(SettingsStatus, Tr("Налаштування збережено."));
+                SetSettingsStatus(SettingsStatus, Tr("Збережено автоматично"));
             }
-            catch (Exception error) { SetSettingsStatus(SettingsStatus, error.Message); }
-            finally { SaveSettingsButton.IsEnabled = true; }
-        });
+            catch (Exception error)
+            {
+                if (savedLaunchSettings == key) savedLaunchSettings = null;
+                SetSettingsStatus(SettingsStatus, error.Message);
+                // Сторінку вже могли закрити, тоді рядка під формою ніхто не побачить.
+                if (SettingsPage.Visibility != Visibility.Visible) ShowAppToast(error.Message, InfoBarSeverity.Error);
+            }
+        }, waitForCore: true);
     }
 
     private void CopyGradientMcIp(object sender, RoutedEventArgs e)

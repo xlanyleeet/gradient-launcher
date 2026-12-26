@@ -54,7 +54,9 @@ internal sealed class CoreClient : IDisposable
             throw;
         }
 
-        var timeout = IsLongOperation(method) ? TimeSpan.FromMinutes(10) : TimeSpan.FromSeconds(60);
+        // Ремонт сховища й експорт діагностики передають назву операції в request.action.
+        var operation = method == "preferences" ? node["request"]?["action"]?.GetValue<string>() : method;
+        var timeout = IsLongOperation(operation) ? TimeSpan.FromMinutes(10) : TimeSpan.FromSeconds(60);
         JsonElement reply;
         try
         {
@@ -72,7 +74,7 @@ internal sealed class CoreClient : IDisposable
     }
 
     private static bool IsLongOperation(string? method) => method is
-        "download_java_runtime" or "store_repair" or "export_debug" or
+        "download_java_runtime" or "store_repair" or "store_cleanup" or "export_debug" or
         "update_all_content" or "import" or "import_profile" or
         "update_modpack" or "export_profile" or "backup_world" or
         "discover" or "play" or "open_world" or "join_server" or "join_server_address" or

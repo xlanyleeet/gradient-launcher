@@ -18,6 +18,15 @@ public sealed partial class MainWindow
             element.Style = style;
     }
 
+    private void UpdateSegmentedControl(params (Button Button, Border Indicator, bool Selected)[] segments)
+    {
+        foreach (var (button, indicator, selected) in segments)
+        {
+            ApplyResourceStyle(button, selected ? "SegmentedActiveItemButtonStyle" : "SegmentedItemButtonStyle");
+            indicator.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
     private InterfacePreferences appearance = InterfacePreferences.Load();
     private int SidebarLimit => Math.Clamp(appearance.SidebarProfiles, 1, 30);
 
@@ -95,8 +104,19 @@ public sealed partial class MainWindow
         ThemeSetting.SelectedIndex = appearance.Theme switch { "light" => 1, "dark" => 2, _ => 0 };
         LanguageSetting.SelectedIndex = appearance.Language == "en" ? 1 : 0;
         SidebarLimitSetting.Value = SidebarLimit;
+        SelectByTag(LibraryLoaderFilter, appearance.LibraryFilter);
+        SelectByTag(LibrarySort, appearance.LibrarySort);
+        ApplyLibraryViewMode(appearance.LibraryViewMode, save: false);
+        ApplyDiscoverViewMode(appearance.DiscoverViewMode, save: false);
+        ApplyContentViewMode(appearance.ContentViewMode, save: false);
         Layout.ActualThemeChanged += (_, _) => ApplyPalette();
         ApplyTheme();
+    }
+
+    private static void SelectByTag(ComboBox picker, string tag)
+    {
+        if (picker.Items.OfType<ComboBoxItem>().FirstOrDefault(item => Equals(item.Tag, tag)) is { } item)
+            picker.SelectedItem = item;
     }
 
     private void ApplyTheme()

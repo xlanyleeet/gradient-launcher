@@ -15,6 +15,8 @@ struct JavaRuntimesView: View {
     @State private var major = "21"
     @State private var busy = false
     @State private var status = ""
+    // Текст останньої помилки: лише він показується червоним, а не будь-який статус.
+    @State private var failure = ""
 
     var body: some View {
         Form {
@@ -38,7 +40,7 @@ struct JavaRuntimesView: View {
                 Button(tr("Готово")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if busy { ProgressView().controlSize(.small) }
-            if !status.isEmpty { Text(status).foregroundStyle(.red) }
+            if !status.isEmpty { Text(status).foregroundStyle(status == failure ? Color.red : Color.secondary) }
         }
         .padding(24)
         .frame(width: 500)
@@ -58,7 +60,8 @@ struct JavaRuntimesView: View {
         await run {
             let found = try await core.call("detect_java", ["major": major], as: [Runtime].self)
             guard let first = found.first else {
-                status = tr("Java {0} на комп’ютері не знайдено.", String(describing: major))
+                failure = tr("Java {0} на комп’ютері не знайдено.", String(describing: major))
+                status = failure
                 return
             }
             _ = try await core.call("set_java_runtime", ["major": major, "path": first.path], as: EmptyReply.self)
@@ -84,6 +87,9 @@ struct JavaRuntimesView: View {
         busy = true
         status = ""
         defer { busy = false }
-        do { try await action() } catch { status = error.localizedDescription }
+        do { try await action() } catch {
+            failure = error.localizedDescription
+            status = failure
+        }
     }
 }

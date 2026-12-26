@@ -139,14 +139,19 @@ public sealed partial class MainWindow
     private static async Task SetPngSource(Image image, string png) =>
         image.Source = await CreatePngSourceAsync(png);
 
-    private async void OpenProfileFolder(object sender, RoutedEventArgs e) => await Run(async () =>
+    private async void OpenProfileFolder(object sender, RoutedEventArgs e)
     {
-        if (SelectedProfile is not { } profile) return;
+        if (SelectedProfile is { } profile) await OpenProfileFolderAsync(profile);
+    }
+
+    // Лише читання: не чекає, поки ядро завершить запуск чи встановлення.
+    private Task OpenProfileFolderAsync(Profile profile) => RunAction($"profile_folder/{profile.id}", async () =>
+    {
         var path = await core.Call<string>(new { method = "profile_folder", id = profile.id });
         var folder = await Windows.Storage.StorageFolder.GetFolderFromPathAsync(path);
         if (!await Windows.System.Launcher.LaunchFolderAsync(folder))
-            Status.Text = Tr("Не вдалося відкрити папку профілю.");
-    });
+            ShowAppToast(Tr("Не вдалося відкрити папку профілю."), InfoBarSeverity.Error);
+    }, waitForCore: false);
 
     private async void ProfileGroups(object sender, RoutedEventArgs e)
     {
@@ -316,7 +321,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void ChangeProfileIcon(object sender, RoutedEventArgs e) => await Run(async () =>
+    private async void ChangeProfileIcon(object sender, RoutedEventArgs e) => await RunAction("profile_icon", async () =>
     {
         if (SelectedProfile is not { } profile) return;
         var picker = new FileOpenPicker();
@@ -331,7 +336,7 @@ public sealed partial class MainWindow
     private async void DuplicateProfile(object sender, RoutedEventArgs e)
     {
         if (SelectedProfile is { } profile)
-            await MutateProfile(profile, new { method = "duplicate_profile", id = profile.id },
+            await MutateProfile(new { method = "duplicate_profile", id = profile.id },
                 Tr("Дублювання додано до черги."));
     }
 
@@ -352,19 +357,34 @@ public sealed partial class MainWindow
 
         AppToast.Severity = severity;
         AppToast.Message = message;
+        AppToastCopyButton.Visibility = severity == InfoBarSeverity.Error ? Visibility.Visible : Visibility.Collapsed;
         AppToast.Visibility = Visibility.Visible;
         AppToast.IsOpen = true;
 
+        // Помилку треба встигнути прочитати й скопіювати, підтвердження — лише помітити.
+        var duration = severity switch
+        {
+            InfoBarSeverity.Error => TimeSpan.FromSeconds(20),
+            InfoBarSeverity.Warning => TimeSpan.FromSeconds(7),
+            _ => TimeSpan.FromSeconds(3),
+        };
         var cts = new CancellationTokenSource();
         appToastCts = cts;
-        _ = DismissAppToastAsync(cts.Token);
+        _ = DismissAppToastAsync(duration, cts.Token);
     }
 
-    private async Task DismissAppToastAsync(CancellationToken token)
+    private void CopyAppToast(object sender, RoutedEventArgs e)
+    {
+        var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        data.SetText(AppToast.Message);
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
+    }
+
+    private async Task DismissAppToastAsync(TimeSpan duration, CancellationToken token)
     {
         try
         {
-            await Task.Delay(3000, token);
+            await Task.Delay(duration, token);
             if (!closed && !token.IsCancellationRequested)
             {
                 AppToast.IsOpen = false;
@@ -379,9 +399,11 @@ public sealed partial class MainWindow
         AppToast.Visibility = Visibility.Collapsed;
     }
 
-    private void LibraryProfileRightTapped(object sender, Microsoft.UI.Xaml.Input.RightTappedRoutedEventArgs args)
+    // Спрацьовує і від правої кнопки миші, і від клавіші меню чи Shift+F10: тоді джерело — сам елемент списку.
+    private void LibraryContextRequested(UIElement sender, Microsoft.UI.Xaml.Input.ContextRequestedEventArgs args)
     {
-        if (sender is not FrameworkElement { DataContext: Profile profile } anchor) return;
+        if (args.OriginalSource is not FrameworkElement anchor) return;
+        if (((anchor as ContentControl)?.Content as Profile ?? anchor.DataContext as Profile) is not { } profile) return;
         args.Handled = true;
 
         var flyout = new MenuFlyout();
@@ -391,21 +413,14 @@ public sealed partial class MainWindow
             Icon = new SymbolIcon(profile.running ? Symbol.Stop : Symbol.Play),
             IsEnabled = !profile.quarantined
         };
-        playStop.Click += async (_, _) => await Run(() =>
-            ApplyProfileChange(new { method = profile.running ? "stop" : "play", id = profile.id }), waitForCore: true);
+        playStop.Click += async (_, _) => await ToggleGameAsync(profile);
 
         var openFolder = new MenuFlyoutItem
         {
             Text = Tr("Відкрити папку профілю"),
             Icon = new SymbolIcon(Symbol.Folder)
         };
-        openFolder.Click += async (_, _) => await Run(async () =>
-        {
-            var path = await core.Call<string>(new { method = "profile_folder", id = profile.id });
-            var folder = await Windows.Storage.StorageFolder.GetFolderFromPathAsync(path);
-            if (!await Windows.System.Launcher.LaunchFolderAsync(folder))
-                ShowAppToast(Tr("Не вдалося відкрити папку профілю."), InfoBarSeverity.Error);
-        });
+        openFolder.Click += async (_, _) => await OpenProfileFolderAsync(profile);
 
         var duplicate = new MenuFlyoutItem
         {
@@ -430,17 +445,16 @@ public sealed partial class MainWindow
         flyout.Items.Add(duplicate);
         flyout.Items.Add(new MenuFlyoutSeparator());
         flyout.Items.Add(remove);
-        flyout.ShowAt(anchor, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions
-        {
-            Position = args.GetPosition(anchor)
-        });
+        var options = new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions();
+        if (args.TryGetPosition(anchor, out var position)) options.Position = position;
+        flyout.ShowAt(anchor, options);
     }
 
-    private async void RemoveProfile(object sender, RoutedEventArgs e) => await Run(async () =>
+    private async void RemoveProfile(object sender, RoutedEventArgs e)
     {
         if (SelectedProfile is { } profile)
-            await ConfirmAndRemoveProfileAsync(profile);
-    });
+            await RunAction($"remove_profile/{profile.id}", () => ConfirmAndRemoveProfileAsync(profile));
+    }
 
     private async Task ConfirmAndRemoveProfileAsync(Profile profile)
     {

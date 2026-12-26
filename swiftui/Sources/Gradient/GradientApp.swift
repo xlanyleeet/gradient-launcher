@@ -22,7 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let core else { return }
         let semaphore = DispatchSemaphore(value: 0)
         Task.detached {
-            await core.shutdown()
+            await core.detach()
             semaphore.signal()
         }
         _ = semaphore.wait(timeout: .now() + 2)
@@ -159,6 +159,7 @@ struct LauncherView: View {
     @State var preparingProfileID: String?
     @State var stoppingProfileID: String?
     @State var pendingRefresh = false
+    @State var liveLogRefresh: Task<Void, Never>?
     @State var actionRevision = 0
     @State var tab = ProfileTab.content
     @State var loadedTab: String?
@@ -204,7 +205,9 @@ struct LauncherView: View {
     @AppStorage("updates.promptedVersion") var promptedUpdateVersion = ""
     @State var availableUpdate: AvailableUpdateInfo?
     @State var showUpdateBanner = false
+    enum ToastKind { case success, info, warning, error }
     @State var appToast = ""
+    @State var appToastKind = ToastKind.success
     @State var appToastDismissTask: Task<Void, Never>?
     @State var isCoreLocked = false
     @State var coreLockedMessage = ""
@@ -228,19 +231,7 @@ struct LauncherView: View {
         NavigationSplitView {
             sidebar
         } detail: {
-            detailView
-                .overlay(alignment: .top) {
-                    VStack(spacing: 6) {
-                        coreLockedBannerView
-                        updateBannerView
-                    }
-                }
-                .overlay(alignment: .bottom) {
-                    VStack(spacing: 8) {
-                        activeJobBannerView
-                        appToastView
-                    }
-                }
+            detail
         }
         .toolbarBackgroundVisibility(.automatic, for: .windowToolbar)
         .task {
@@ -347,7 +338,7 @@ struct LauncherView: View {
             Button(tr("Грати")) {
                 Task {
                     await perform {
-                        status = tr("Готуємо Minecraft…")
+                        showAppToast(tr("Готуємо Minecraft…"), .info)
                         _ = try await core.call("play", ["id": entry.id], as: EmptyReply.self)
                         status = ""
                         try await refresh()
@@ -377,7 +368,7 @@ struct LauncherView: View {
                 Task {
                     await perform {
                         _ = try await core.call("import", ["path": url.path], as: EmptyReply.self)
-                        status = tr("Модпак додано до черги.")
+                        showAppToast(tr("Модпак додано до черги."))
                         try await refresh()
                     }
                 }
@@ -480,12 +471,12 @@ struct LauncherView: View {
             }
         }
         .sheet(item: $transfer) { operation in
-            ProfileTransferView(core: core, operation: operation) { status = $0 }
+            ProfileTransferView(core: core, operation: operation) { showAppToast($0) }
         }
         .sheet(item: $modVersion) { target in
             ModVersionView(core: core, target: target) {
                 loadedTab = nil
-                status = tr("Версію мода змінено.")
+                showAppToast(tr("Версію мода змінено."))
             }
         }
         .sheet(item: $diagnosticsJob) { job in
@@ -567,15 +558,24 @@ struct LauncherView: View {
     }
 
 
-    @MainActor func showAppToast(_ message: String) {
+    var statusVisible: Bool { !showDiscover && !skinSettings && !showDownloads && !profileSettings }
+
+    @MainActor func showAppToast(_ message: String, _ kind: ToastKind = .success) {
         appToastDismissTask?.cancel()
         appToastDismissTask = nil
         withAnimation(.easeInOut(duration: 0.2)) {
             appToast = message
+            appToastKind = kind
         }
         guard !message.isEmpty else { return }
         appToastDismissTask = Task {
-            try? await Task.sleep(for: .seconds(3))
+            // Помилку треба встигнути прочитати й скопіювати, підтвердження — лише помітити.
+            let duration = switch kind {
+            case .error: 20
+            case .warning: 7
+            case .success, .info: 3
+            }
+            try? await Task.sleep(for: .seconds(duration))
             guard !Task.isCancelled else { return }
             withAnimation(.easeInOut(duration: 0.2)) {
                 appToast = ""
@@ -583,21 +583,73 @@ struct LauncherView: View {
         }
     }
 
+    var detail: some View {
+        detailView
+            .overlay(alignment: .top) {
+                VStack(spacing: 6) {
+                    coreLockedBannerView
+                    updateBannerView
+                }
+            }
+            .overlay(alignment: .bottom) { appToastView }
+            // Смуга завантаження займає власне місце, а не лежить поверх кінця списку.
+            .safeAreaInset(edge: .bottom, spacing: 0) { activeJobBannerView }
+            .toolbar {
+                if isOffline {
+                    ToolbarItem {
+                        Label(tr("Офлайн"), systemImage: "wifi.slash")
+                            .labelStyle(.titleAndIcon)
+                            .font(.caption)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(.orange.opacity(0.18), in: Capsule())
+                            .help(tr("Немає підключення до інтернету — локальні профілі доступні"))
+                    }
+                }
+            }
+            .onChange(of: status) {
+                // Рядок статусу є лише в бібліотеці та профілі, деінде помилку показує сповіщення.
+                guard !status.isEmpty, !statusVisible else { return }
+                showAppToast(status, .error)
+                status = ""
+            }
+    }
+
     @ViewBuilder var appToastView: some View {
         if !appToast.isEmpty {
             HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
+                switch appToastKind {
+                case .success: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                case .info: Image(systemName: "info.circle.fill").foregroundStyle(.secondary)
+                case .warning: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                case .error: Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+                }
                 Text(appToast)
                     .font(.callout.weight(.medium))
+                    .lineLimit(6)
+                    .textSelection(.enabled)
+                if appToastKind == .error {
+                    Button(tr("Копіювати")) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(appToast, forType: .string)
+                    }
+                    .buttonStyle(.link)
+                    Button { showAppToast("") } label: {
+                        Image(systemName: "xmark").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(tr("Закрити"))
+                    .accessibilityLabel(Text(tr("Закрити")))
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
-            .background(.regularMaterial, in: Capsule())
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
             .overlay(
-                Capsule()
+                RoundedRectangle(cornerRadius: 16)
                     .stroke(Color.primary.opacity(0.12))
             )
+            .frame(maxWidth: 560)
             .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
             .padding(.bottom, 16)
             .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -631,7 +683,9 @@ struct LauncherView: View {
             .frame(maxWidth: 460)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(.secondary.opacity(0.25), lineWidth: 1))
-            .padding(.bottom, appToast.isEmpty ? 16 : 0)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity)
         }
     }
 

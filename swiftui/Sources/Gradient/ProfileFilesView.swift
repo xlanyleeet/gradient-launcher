@@ -24,6 +24,8 @@ struct ProfileFilesView: View {
     @State private var original: String?
     @State private var editStatus = ""
     @State private var status = ""
+    // Текст останньої помилки: лише він показується червоним, а не будь-який статус.
+    @State private var failure = ""
     @State private var busy = false
 
     private var visibleEntries: [Entry] {
@@ -97,7 +99,7 @@ struct ProfileFilesView: View {
             }
 
             if busy { ProgressView().controlSize(.small) }
-            if !status.isEmpty { Text(status).foregroundStyle(.red) }
+            if !status.isEmpty { Text(status).foregroundStyle(status == failure ? Color.red : Color.secondary) }
 
             if visibleEntries.isEmpty && !busy {
                 emptyStateCard
@@ -267,10 +269,12 @@ struct ProfileFilesView: View {
         do {
             let path = try await core.call("profile_folder", ["id": profileID], as: String.self)
             if !SafeURL.openDirectory(path) {
-                status = tr("Не вдалося відкрити папку профілю.")
+                failure = tr("Не вдалося відкрити папку профілю.")
+                status = failure
             }
         } catch {
-            status = error.localizedDescription
+            failure = error.localizedDescription
+            status = failure
         }
     }
 
@@ -283,7 +287,10 @@ struct ProfileFilesView: View {
             if directory != path { search = "" }
             directory = path
             status = ""
-        } catch { status = error.localizedDescription }
+        } catch {
+            failure = error.localizedDescription
+            status = failure
+        }
     }
 
     @MainActor private func open(_ entry: Entry) async {

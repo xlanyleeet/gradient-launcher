@@ -31,11 +31,15 @@ pub struct LibraryView {
     no_results_state: adw::StatusPage,
     scroll: gtk4::ScrolledWindow,
     filter: Rc<RefCell<String>>,
+    reset_search: Rc<RefCell<Option<Box<dyn Fn()>>>>,
+    applying_preferences: Rc<Cell<bool>>,
     group_drop: gtk4::DropDown,
     group_model: gtk4::StringList,
     groups: Rc<RefCell<Vec<ProfileGroup>>>,
     selected_group_id: Rc<RefCell<Option<String>>>,
     all_profiles: Rc<RefCell<Vec<Profile>>>,
+    /// Номер останнього оновлення: запізніла відповідь не повинна повернути старий стан.
+    refresh_generation: Rc<Cell<u64>>,
     cover_cache: Rc<RefCell<HashMap<String, Option<gdk::Texture>>>>,
     icon_cache: Rc<RefCell<HashMap<String, gdk::Texture>>>,
 }
@@ -130,10 +134,17 @@ impl LibraryView {
         let no_results_state = adw::StatusPage::builder()
             .icon_name("system-search-symbolic")
             .title(&tr("Нічого не знайдено"))
-            .description(&tr("Спробуйте змінити пошуковий запит."))
+            .description(&tr("Спробуйте змінити пошуковий запит або фільтри."))
             .build();
         no_results_state.set_vexpand(true);
         no_results_state.set_visible(false);
+        let reset_filters_btn = gtk4::Button::with_label(&tr("Скинути фільтри"));
+        reset_filters_btn.add_css_class("pill");
+        reset_filters_btn.set_halign(Align::Center);
+        no_results_state.set_child(Some(&reset_filters_btn));
+        // Усередині сторінки, а не замість неї: інакше разом зі списком зникав би
+        // і вибір групи, і повернутися до всіх профілів було б нічим.
+        content_box.append(&no_results_state);
 
         let empty_actions = gtk4::Box::new(Orientation::Horizontal, 12);
         empty_actions.set_halign(Align::Center);
@@ -160,7 +171,6 @@ impl LibraryView {
 
         root.append(&scroll);
         root.append(&empty_state);
-        root.append(&no_results_state);
 
         let compact_mode = Rc::new(Cell::new(false));
         let view = Self {
@@ -180,11 +190,14 @@ impl LibraryView {
             no_results_state,
             scroll,
             filter: Rc::new(RefCell::new(String::new())),
+            reset_search: Rc::new(RefCell::new(None)),
+            applying_preferences: Rc::new(Cell::new(false)),
             group_drop: group_drop.clone(),
             group_model,
             groups: Rc::new(RefCell::new(Vec::new())),
             selected_group_id: Rc::new(RefCell::new(None)),
             all_profiles: Rc::new(RefCell::new(Vec::new())),
+            refresh_generation: Rc::new(Cell::new(0)),
             cover_cache: Rc::new(RefCell::new(HashMap::new())),
             icon_cache: Rc::new(RefCell::new(HashMap::new())),
         };
@@ -208,10 +221,7 @@ impl LibraryView {
             let v = view.clone();
             cards_btn.connect_toggled(move |btn| {
                 if btn.is_active() {
-                    v.compact_mode.set(false);
-                    v.flow_box.set_visible(true);
-                    v.list_box.set_visible(false);
-                    v.render_profiles();
+                    v.set_compact(false);
                 }
             });
         }
@@ -219,14 +229,57 @@ impl LibraryView {
             let v = view.clone();
             list_btn.connect_toggled(move |btn| {
                 if btn.is_active() {
-                    v.compact_mode.set(true);
-                    v.flow_box.set_visible(false);
-                    v.list_box.set_visible(true);
-                    v.render_profiles();
+                    v.set_compact(true);
                 }
             });
         }
+        {
+            let v = view.clone();
+            reset_filters_btn.connect_clicked(move |_| {
+                if let Some(reset) = v.reset_search.borrow().as_ref() {
+                    reset();
+                }
+                v.group_drop.set_selected(0);
+            });
+        }
         view
+    }
+
+    /// Очищення поля пошуку: саме поле живе в заголовку вікна.
+    pub fn set_reset_search(&self, reset: impl Fn() + 'static) {
+        *self.reset_search.borrow_mut() = Some(Box::new(reset));
+    }
+
+    fn set_compact(&self, compact: bool) {
+        self.compact_mode.set(compact);
+        self.render_profiles();
+        if self.applying_preferences.get() {
+            return;
+        }
+        // Вибір вигляду зберігаємо, щоб він пережив перезапуск.
+        let ctx = self.ctx.clone();
+        glib::spawn_future_local(async move {
+            let saved = async {
+                let mut prefs = ctx
+                    .core
+                    .call::<PreferencesValues>(json!({
+                        "method": "preferences",
+                        "request": { "action": "read" }
+                    }))
+                    .await?;
+                prefs.compact_instance_cards = compact;
+                ctx.core
+                    .call::<serde_json::Value>(json!({
+                        "method": "preferences",
+                        "request": { "action": "save", "values": prefs }
+                    }))
+                    .await
+            }
+            .await;
+            if let Err(err) = saved {
+                ctx.show_error(&err);
+            }
+        });
     }
 
     pub fn set_filter(&self, query: &str) {
@@ -240,11 +293,13 @@ impl LibraryView {
         self.quick_section.set_visible(prefs.show_jump_in && has_quick);
         self.show_play_time.set(prefs.show_play_time);
         if prefs.compact_instance_cards != self.compact_mode.get() {
+            self.applying_preferences.set(true);
             if prefs.compact_instance_cards {
                 self.list_btn.set_active(true);
             } else {
                 self.cards_btn.set_active(true);
             }
+            self.applying_preferences.set(false);
         } else {
             self.render_profiles();
         }
@@ -253,16 +308,22 @@ impl LibraryView {
     pub fn refresh(&self) {
         self.cover_cache.borrow_mut().clear();
         self.icon_cache.borrow_mut().clear();
+        let generation = self.refresh_generation.get() + 1;
+        self.refresh_generation.set(generation);
         let this = self.clone();
         glib::spawn_future_local(async move {
             let profiles_res = this.ctx.core.call::<Vec<Profile>>(json!({ "method": "library" })).await;
+            if this.refresh_generation.get() != generation {
+                return;
+            }
             match profiles_res {
                 Ok(profiles) => {
                     *this.ctx.profiles.borrow_mut() = profiles.clone();
+                    this.ctx.profiles_loaded(&profiles);
                     *this.all_profiles.borrow_mut() = profiles;
                     this.render_profiles();
                 }
-                Err(err) => this.ctx.show_toast(&err),
+                Err(err) => this.ctx.show_error(&err),
             }
 
             if let Ok(groups) = this
@@ -334,7 +395,7 @@ impl LibraryView {
             let title = gtk4::Label::new(Some(&item.name));
             title.set_halign(Align::Start);
             title.add_css_class("heading");
-            let sub = gtk4::Label::new(Some(if item.server { "Сервер" } else { "Світ" }));
+            let sub = gtk4::Label::new(Some(&tr(if item.server { "Сервер" } else { "Світ" })));
             sub.set_halign(Align::Start);
             sub.add_css_class("caption");
             sub.add_css_class("muted-label");
@@ -359,7 +420,7 @@ impl LibraryView {
                         json!({ "method": "open_world", "id": profile_id, "world": item_id })
                     };
                     if let Err(err) = ctx.core.call::<serde_json::Value>(payload).await {
-                        ctx.show_toast(&err);
+                        ctx.show_error(&err);
                     } else {
                         ctx.refresh_library();
                     }
@@ -398,11 +459,14 @@ impl LibraryView {
 
         let is_completely_empty = profiles.is_empty();
         let no_matches = !is_completely_empty && filtered.is_empty();
-        self.scroll.set_visible(!is_completely_empty && !no_matches);
+        let compact = self.compact_mode.get();
+        self.scroll.set_visible(!is_completely_empty);
+        self.flow_box.set_visible(!no_matches && !compact);
+        self.list_box.set_visible(!no_matches && compact);
         self.empty_state.set_visible(is_completely_empty);
         self.no_results_state.set_visible(no_matches);
 
-        if self.compact_mode.get() {
+        if compact {
             for profile in filtered {
                 let row = self.build_profile_list_row(profile);
                 self.list_box.append(&row);
@@ -429,6 +493,7 @@ impl LibraryView {
     fn build_profile_list_row(&self, profile: Profile) -> adw::ActionRow {
         let subtitle = format!("Minecraft {} · {}", profile.version, loader_display_name(&profile.loader));
         let row = adw::ActionRow::builder()
+            .use_markup(false)
             .title(&profile.name)
             .subtitle(&subtitle)
             .activatable(true)
@@ -485,7 +550,127 @@ impl LibraryView {
         row.connect_activated(move |_| {
             ctx_open.open_profile(prof_open.clone());
         });
+        self.attach_profile_menu(&row, profile);
         row
+    }
+
+    /// Меню профілю: права кнопка миші, клавіша Menu або Shift+F10.
+    fn attach_profile_menu(&self, widget: &impl IsA<gtk4::Widget>, profile: Profile) {
+        let widget = widget.upcast_ref::<gtk4::Widget>();
+        {
+            let this = self.clone();
+            let profile = profile.clone();
+            let weak = widget.downgrade();
+            let click = gtk4::GestureClick::new();
+            click.set_button(gdk::BUTTON_SECONDARY);
+            click.connect_pressed(move |gesture, _, x, y| {
+                if let Some(widget) = weak.upgrade() {
+                    gesture.set_state(gtk4::EventSequenceState::Claimed);
+                    this.show_profile_menu(&widget, x, y, &profile);
+                }
+            });
+            widget.add_controller(click);
+        }
+        let this = self.clone();
+        let weak = widget.downgrade();
+        let keys = gtk4::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            let requested = key == gdk::Key::Menu
+                || (key == gdk::Key::F10 && mods.contains(gdk::ModifierType::SHIFT_MASK));
+            match weak.upgrade() {
+                Some(widget) if requested => {
+                    let (x, y) = (widget.width() as f64 / 2.0, widget.height() as f64 / 2.0);
+                    this.show_profile_menu(&widget, x, y, &profile);
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        widget.add_controller(keys);
+    }
+
+    fn show_profile_menu(&self, widget: &gtk4::Widget, x: f64, y: f64, profile: &Profile) {
+        let point = gtk4::graphene::Point::new(x as f32, y as f32);
+        let Some(point) = widget.compute_point(&self.root, &point) else {
+            return;
+        };
+        let actions = gio::SimpleActionGroup::new();
+        let add = |name: &str, enabled: bool, run: Box<dyn Fn()>| {
+            let action = gio::SimpleAction::new(name, None);
+            action.set_enabled(enabled);
+            action.connect_activate(move |_, _| run());
+            actions.add_action(&action);
+        };
+        {
+            let (ctx, profile) = (self.ctx.clone(), profile.clone());
+            add("open", true, Box::new(move || ctx.open_profile(profile.clone())));
+        }
+        {
+            let (ctx, id, running) = (self.ctx.clone(), profile.id.clone(), profile.running);
+            add(
+                "play",
+                !profile.quarantined,
+                Box::new(move || {
+                    let (ctx, id) = (ctx.clone(), id.clone());
+                    glib::spawn_future_local(async move {
+                        let method = if running { "stop" } else { "play" };
+                        if let Err(err) = ctx
+                            .core
+                            .call::<serde_json::Value>(json!({ "method": method, "id": id }))
+                            .await
+                        {
+                            ctx.show_error(&err);
+                        }
+                        ctx.refresh_library();
+                    });
+                }),
+            );
+        }
+        {
+            let (ctx, id) = (self.ctx.clone(), profile.id.clone());
+            add("folder", true, Box::new(move || ctx.open_folder(&id)));
+        }
+        {
+            let (ctx, id) = (self.ctx.clone(), profile.id.clone());
+            add("duplicate", !profile.running, Box::new(move || ctx.duplicate_profile(&id)));
+        }
+        {
+            let (ctx, profile_c) = (self.ctx.clone(), profile.clone());
+            add(
+                "remove",
+                !profile.running,
+                Box::new(move || ctx.confirm_remove_profile(&profile_c)),
+            );
+        }
+
+        let menu = gio::Menu::new();
+        let main = gio::Menu::new();
+        main.append(
+            Some(&tr(if profile.running { "Зупинити" } else { "Грати" })),
+            Some("card.play"),
+        );
+        main.append(Some(&tr("Відкрити")), Some("card.open"));
+        main.append(Some(&tr("Відкрити папку профілю")), Some("card.folder"));
+        main.append(Some(&tr("Дублювати")), Some("card.duplicate"));
+        menu.append_section(None, &main);
+        let danger = gio::Menu::new();
+        danger.append(Some(&tr("Видалити профіль")), Some("card.remove"));
+        menu.append_section(None, &danger);
+
+        // Меню тримається за сторінку, а не за картку: оновлення бібліотеки
+        // перебудовує картки, поки меню відкрите.
+        let popover = gtk4::PopoverMenu::from_model(Some(&menu));
+        popover.insert_action_group("card", Some(&actions));
+        popover.set_parent(&self.root);
+        popover.set_has_arrow(false);
+        popover.set_halign(Align::Start);
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(point.x() as i32, point.y() as i32, 1, 1)));
+        popover.connect_closed(|popover| {
+            // Дія пункту виконується після закриття, тому відчіплюємо вже потім.
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || popover.unparent());
+        });
+        popover.popup();
     }
 
     fn build_profile_card(&self, profile: Profile) -> gtk4::Box {
@@ -575,7 +760,7 @@ impl LibraryView {
             running_pill.add_css_class("badge-running");
             badges.append(&running_pill);
         } else if profile.quarantined {
-            let q_pill = gtk4::Label::new(Some("Карантин"));
+            let q_pill = gtk4::Label::new(Some(&tr("Карантин")));
             q_pill.add_css_class("pill-badge");
             q_pill.add_css_class("badge-offline");
             badges.append(&q_pill);
@@ -640,13 +825,14 @@ impl LibraryView {
                     .call::<serde_json::Value>(json!({ "method": method, "id": id }))
                     .await
                 {
-                    ctx.show_toast(&err);
+                    ctx.show_error(&err);
                 }
                 ctx.refresh_library();
             });
         });
         actions.append(&play_btn);
         card.append(&actions);
+        self.attach_profile_menu(&card, profile);
 
         card
     }
@@ -688,17 +874,17 @@ pub fn open_create_profile_dialog(ctx: &AppContext) {
     body.set_margin_end(16);
 
     let group = adw::PreferencesGroup::new();
-    let name_row = adw::EntryRow::builder().title("Назва профілю").build();
+    let name_row = adw::EntryRow::builder().title(tr("Назва профілю")).build();
     group.add(&name_row);
 
     let snapshots_row = adw::SwitchRow::builder()
-        .title("Показувати знімки (Snapshots)")
+        .title(tr("Показувати знімки (Snapshots)"))
         .build();
     group.add(&snapshots_row);
 
-    let version_model = gtk4::StringList::new(&["Завантаження..."]);
+    let version_model = gtk4::StringList::new(&[&tr("Завантаження...")]);
     let version_row = adw::ComboRow::builder()
-        .title("Версія Minecraft")
+        .title(tr("Версія Minecraft"))
         .model(&version_model)
         .build();
     group.add(&version_row);
@@ -707,14 +893,14 @@ pub fn open_create_profile_dialog(ctx: &AppContext) {
     let loader_labels = ["Vanilla", "Fabric", "Forge", "NeoForge", "Quilt", "Horizon (Rust)"];
     let loader_model = gtk4::StringList::new(&loader_labels);
     let loader_row = adw::ComboRow::builder()
-        .title("Завантажувач")
+        .title(tr("Завантажувач"))
         .model(&loader_model)
         .build();
     group.add(&loader_row);
 
-    let loader_ver_model = gtk4::StringList::new(&["Останній стабільний"]);
+    let loader_ver_model = gtk4::StringList::new(&[&tr("Останній стабільний")]);
     let loader_ver_row = adw::ComboRow::builder()
-        .title("Версія завантажувача")
+        .title(tr("Версія завантажувача"))
         .model(&loader_ver_model)
         .sensitive(false)
         .build();
@@ -753,7 +939,7 @@ pub fn open_create_profile_dialog(ctx: &AppContext) {
                         let refs: Vec<&str> = versions.iter().map(String::as_str).collect();
                         version_model.splice(0, version_model.n_items(), &refs);
                     }
-                    Err(err) => ctx.show_toast(&err),
+                    Err(err) => ctx.show_error(&err),
                 }
             });
         }
@@ -770,7 +956,7 @@ pub fn open_create_profile_dialog(ctx: &AppContext) {
             let loader = loaders.get(loader_idx).copied().unwrap_or("vanilla");
             if loader == "vanilla" {
                 loader_ver_row.set_sensitive(false);
-                loader_ver_model.splice(0, loader_ver_model.n_items(), &["Не потрібно"]);
+                loader_ver_model.splice(0, loader_ver_model.n_items(), &[&tr("Не потрібно")]);
                 return;
             }
             let Some(game_ver_obj) = version_row.selected_item() else {
@@ -780,7 +966,7 @@ pub fn open_create_profile_dialog(ctx: &AppContext) {
                 .downcast::<gtk4::StringObject>()
                 .map(|s| s.string().to_string())
                 .unwrap_or_default();
-            if game_version.is_empty() || game_version == "Завантаження..." {
+            if game_version.is_empty() || game_version == tr("Завантаження...") {
                 return;
             }
             let ctx = ctx.clone();
@@ -803,7 +989,7 @@ pub fn open_create_profile_dialog(ctx: &AppContext) {
                         loader_ver_row.set_sensitive(true);
                     }
                     _ => {
-                        loader_ver_model.splice(0, loader_ver_model.n_items(), &["Автоматично"]);
+                        loader_ver_model.splice(0, loader_ver_model.n_items(), &[&tr("Автоматично")]);
                         loader_ver_row.set_sensitive(false);
                     }
                 }
@@ -828,7 +1014,7 @@ pub fn open_create_profile_dialog(ctx: &AppContext) {
     create_btn.connect_clicked(move |btn| {
         let name = name_row.text().to_string();
         if name.trim().is_empty() {
-            ctx_submit.show_toast("Введіть назву профілю.");
+            ctx_submit.show_toast(&tr("Введіть назву профілю."));
             return;
         }
         let version = version_row
@@ -836,8 +1022,8 @@ pub fn open_create_profile_dialog(ctx: &AppContext) {
             .and_then(|o| o.downcast::<gtk4::StringObject>().ok())
             .map(|s| s.string().to_string())
             .unwrap_or_default();
-        if version.is_empty() || version == "Завантаження..." {
-            ctx_submit.show_toast("Оберіть версію Minecraft.");
+        if version.is_empty() || version == tr("Завантаження...") {
+            ctx_submit.show_toast(&tr("Оберіть версію Minecraft."));
             return;
         }
         let loader = loaders
@@ -871,7 +1057,7 @@ pub fn open_create_profile_dialog(ctx: &AppContext) {
                 .await
             {
                 Ok(_) => {
-                    ctx.show_toast("Профіль створено.");
+                    ctx.show_toast(&tr("Профіль створено."));
                     ctx.refresh_library();
                     if let Some(d) = dialog_weak.upgrade() {
                         d.close();
@@ -879,7 +1065,7 @@ pub fn open_create_profile_dialog(ctx: &AppContext) {
                 }
                 Err(err) => {
                     btn.set_sensitive(true);
-                    ctx.show_toast(&err);
+                    ctx.show_error(&err);
                 }
             }
         });
@@ -897,7 +1083,7 @@ pub fn open_import_mrpack_dialog(ctx: &AppContext) {
     filters.append(&filter);
 
     let dialog = gtk4::FileDialog::builder()
-        .title("Імпортувати .mrpack")
+        .title(tr("Імпортувати .mrpack"))
         .filters(&filters)
         .build();
 
@@ -917,11 +1103,11 @@ pub fn open_import_mrpack_dialog(ctx: &AppContext) {
                         .await
                     {
                         Ok(_) => {
-                            ctx.show_toast("Імпорт модпаку розпочато.");
+                            ctx.show_toast(&tr("Імпорт модпаку розпочато."));
                             ctx.open_queue();
                             ctx.refresh_library();
                         }
-                        Err(err) => ctx.show_toast(&err),
+                        Err(err) => ctx.show_error(&err),
                     }
                 });
             }
@@ -953,6 +1139,7 @@ pub fn open_add_profile_window(ctx: &AppContext) {
 
     let make_row = |title: &str, subtitle: &str, icon_name: &str| {
         let row = adw::ActionRow::builder()
+            .use_markup(false)
             .title(title)
             .subtitle(subtitle)
             .subtitle_lines(2)
@@ -966,8 +1153,8 @@ pub fn open_add_profile_window(ctx: &AppContext) {
     };
 
     let row_new = make_row(
-        "Новий профіль",
-        "Створіть чистий профіль Minecraft з вибором версії та завантажувача.",
+        &tr("Новий профіль"),
+        &tr("Створіть чистий профіль Minecraft з вибором версії та завантажувача."),
         "list-add-symbolic",
     );
     let ctx_n = ctx.clone();
@@ -981,8 +1168,8 @@ pub fn open_add_profile_window(ctx: &AppContext) {
     list.append(&row_new);
 
     let row_mrpack = make_row(
-        "Імпорт .mrpack",
-        "Виберіть файл або перетягніть .mrpack сюди",
+        &tr("Імпорт .mrpack"),
+        &tr("Виберіть файл або перетягніть .mrpack сюди"),
         "folder-download-symbolic",
     );
     let ctx_m = ctx.clone();
@@ -996,8 +1183,8 @@ pub fn open_add_profile_window(ctx: &AppContext) {
     list.append(&row_mrpack);
 
     let row_launcher = make_row(
-        "З іншого лаунчера",
-        "Перенесіть існуючі профілі з Prism Launcher, MultiMC, ATLauncher, GDLauncher або CurseForge.",
+        &tr("З іншого лаунчера"),
+        &tr("Перенесіть існуючі профілі з Prism Launcher, MultiMC, ATLauncher, GDLauncher або CurseForge."),
         "folder-open-symbolic",
     );
     let ctx_l = ctx.clone();
@@ -1033,11 +1220,11 @@ pub fn open_add_profile_window(ctx: &AppContext) {
                         .await
                     {
                         Ok(_) => {
-                            ctx.show_toast("Імпорт .mrpack розпочато.");
+                            ctx.show_toast(&tr("Імпорт .mrpack розпочато."));
                             ctx.open_queue();
                             ctx.refresh_library();
                         }
-                        Err(err) => ctx.show_toast(&err),
+                        Err(err) => ctx.show_error(&err),
                     }
                 });
                 return true;

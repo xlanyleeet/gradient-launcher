@@ -96,6 +96,9 @@ struct DiscoverView: View {
     @State private var submittedQuery = ""
     @State private var submittedKind = "modpack"
     @State private var target: String?
+    // Профіль, під сумісність з яким фільтрується каталог; порожньо — без фільтра.
+    @State private var filterProfileID = ""
+    @State private var filterPrepared = false
     @State private var resultsRevision = 0
     @State private var installing = false
     @State private var showingCompactHeader = false
@@ -111,6 +114,8 @@ struct DiscoverView: View {
     @State private var versions: [Version] = []
     @State private var version = ""
     @State private var status = ""
+    // Текст останньої помилки: лише він показується червоним, а не будь-який статус.
+    @State private var failure = ""
     @State private var busy = false
     @State private var serverProfileID = ""
     @State private var installModalProject: ProjectSelection?
@@ -118,6 +123,20 @@ struct DiscoverView: View {
     @State private var modalError = ""
 
     private var showingProject: Bool { selected != nil || selectedServer != nil }
+    private var profileFilterApplies: Bool { source != "curseforge" && kind != "modpack" && kind != "server" }
+    // Vanilla й Horizon не мають завантажувача модів, тож фільтрувати моди за ними нічим.
+    private var filterProfiles: [DiscoverProfile] {
+        profiles
+            .filter { kind != "mod" || !["vanilla", "horizon"].contains($0.loader.lowercased()) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+    private var filterProfile: String? {
+        guard profileFilterApplies else { return nil }
+        return filterProfiles.first { $0.id == filterProfileID }?.id
+    }
+    // Профіль уже задає версію та завантажувач, тож власні фільтри потрібні лише без нього.
+    private var usesVersionFilter: Bool { kind != "server" && filterProfile == nil }
+    private var usesLoaderFilter: Bool { usesVersionFilter && (kind == "modpack" || kind == "mod") }
     private var activeServerProfile: DiscoverProfile? {
         profiles.first { $0.id == serverProfileID }
             ?? profileID.flatMap { id in profiles.first { $0.id == id } }
@@ -158,6 +177,10 @@ struct DiscoverView: View {
         }
         .task(id: incomingLink) {
             syncServerProfileSelection()
+            if !filterPrepared {
+                filterPrepared = true
+                filterProfileID = profileID ?? ""
+            }
             if let incomingLink {
                 while busy && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(75)) }
                 guard !Task.isCancelled else { return }
@@ -168,7 +191,10 @@ struct DiscoverView: View {
                 await loadPage(0)
             }
         }
-        .onChange(of: profileID) { syncServerProfileSelection() }
+        .onChange(of: profileID) {
+            syncServerProfileSelection()
+            filterProfileID = profileID ?? ""
+        }
         .onChange(of: profiles) { syncServerProfileSelection() }
     }
 
@@ -198,6 +224,20 @@ struct DiscoverView: View {
                         .disabled(busy)
                 }
             }
+            if profileFilterApplies {
+                Picker(tr("Показувати лише сумісне з профілем"), selection: Binding(
+                    get: { filterProfile ?? "" },
+                    set: {
+                        filterProfileID = $0
+                        beginSearch()
+                    }
+                )) {
+                    Text(tr("Для всіх профілів")).tag("")
+                    ForEach(filterProfiles) { Text($0.name).tag($0.id) }
+                }
+                .frame(maxWidth: 460, alignment: .leading)
+                .disabled(busy)
+            }
             DisclosureGroup(tr("Фільтри та сортування")) {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                     GridRow {
@@ -213,7 +253,7 @@ struct DiscoverView: View {
                         .labelsHidden()
                         .frame(maxWidth: 220, alignment: .leading)
                     }
-                    if source == "curseforge" || kind == "modpack" {
+                    if usesVersionFilter {
                         GridRow {
                             Text(tr("Версія Minecraft"))
                                 .foregroundStyle(.secondary)
@@ -224,6 +264,8 @@ struct DiscoverView: View {
                                 .frame(maxWidth: 220, alignment: .leading)
                                 .onSubmit { beginSearch() }
                         }
+                    }
+                    if usesLoaderFilter {
                         GridRow {
                             Text(tr("Завантажувач"))
                                 .foregroundStyle(.secondary)
@@ -268,6 +310,7 @@ struct DiscoverView: View {
                             sort = ""
                             gameVersion = ""
                             loader = ""
+                            filterProfileID = ""
                             beginSearch()
                         }
                         .padding(.top, 4)
@@ -281,7 +324,10 @@ struct DiscoverView: View {
             .animation(reduceMotion ? nil : .default, value: resultsRevision)
             HStack {
                 if busy { ProgressView().controlSize(.small) }
-                if !status.isEmpty { Text(status).foregroundStyle(.red) }
+                if !busy, !status.isEmpty, status == failure, results.isEmpty {
+                    Button(tr("Спробувати знову")) { beginSearch() }
+                }
+                if !status.isEmpty { Text(status).foregroundStyle(status == failure ? Color.red : Color.secondary) }
                 Spacer()
                 pagination
             }
@@ -362,7 +408,7 @@ struct DiscoverView: View {
                         } else {
                             projectReleaseControls(hit)
                         }
-                        if !status.isEmpty { Text(status).font(.callout).foregroundStyle(.red) }
+                        if !status.isEmpty { Text(status).font(.callout).foregroundStyle(status == failure ? Color.red : Color.secondary) }
                     }
                     .padding(18)
                     .frame(maxWidth: 440, alignment: .leading)
@@ -503,7 +549,7 @@ struct DiscoverView: View {
             VStack(alignment: .leading) {
                 titleWithModrinthLink(hit.name, url: projectDetails?.url, font: .headline, lineLimit: 1)
                 if let author = hit.author { Text(author).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                if !status.isEmpty { Text(status).font(.caption).lineLimit(1).foregroundStyle(.red) }
+                if !status.isEmpty { Text(status).font(.caption).lineLimit(1).foregroundStyle(status == failure ? Color.red : Color.secondary) }
             }
             Spacer()
             if hit.kind != "modpack" {
@@ -854,7 +900,7 @@ struct DiscoverView: View {
                     }
                 }
             }
-            if !status.isEmpty { Text(status).foregroundStyle(.red) }
+            if !status.isEmpty { Text(status).foregroundStyle(status == failure ? Color.red : Color.secondary) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -866,13 +912,11 @@ struct DiscoverView: View {
         submittedQuery = query
         submittedKind = kind
         submittedSource = source
-        target = kind == "modpack" || kind == "server" ? nil : profileID
+        target = filterProfile
         appliedFilters = ["source": source]
         if !sort.isEmpty { appliedFilters["sort"] = sort }
-        if source == "curseforge" || kind == "modpack" {
-            if !gameVersion.isEmpty { appliedFilters["game_version"] = gameVersion }
-            if !loader.isEmpty { appliedFilters["loader"] = loader }
-        }
+        if usesVersionFilter, !gameVersion.isEmpty { appliedFilters["game_version"] = gameVersion }
+        if usesLoaderFilter, !loader.isEmpty { appliedFilters["loader"] = loader }
         Task { await loadPage(0) }
     }
 
@@ -982,7 +1026,10 @@ struct DiscoverView: View {
         busy = true
         status = message
         defer { busy = false }
-        do { try await action() } catch { status = error.localizedDescription }
+        do { try await action() } catch {
+            failure = error.localizedDescription
+            status = failure
+        }
     }
 
     private func installProfileSheet(_ project: ProjectSelection) -> some View {

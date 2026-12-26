@@ -62,7 +62,15 @@ public sealed partial class MainWindow
                 };
                 ToolTipService.SetToolTip(cardButton, shot.filename);
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cardButton, shot.filename);
-                cardButton.Click += async (_, _) => await ViewProjectScreenshots(paths, position);
+                cardButton.Click += async (_, _) =>
+                {
+                    try { await ViewProjectScreenshots(paths, position, localFiles: true); }
+                    catch (Exception error)
+                    {
+                        Program.WriteCrashLog("ViewProfileScreenshot", error);
+                        ShowAppToast(error.Message, InfoBarSeverity.Error);
+                    }
+                };
                 ScreenshotGrid.Children.Add(cardButton);
             }
             screenshotProfile = key;
@@ -74,7 +82,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void ExportScreenshots(object sender, RoutedEventArgs e) => await Run(async () =>
+    private async void ExportScreenshots(object sender, RoutedEventArgs e) => await RunAction("export_screenshots", async () =>
     {
         if (SelectedProfile is not { } profile) return;
         var picker = new FileSavePicker { SuggestedFileName = "screenshots" };

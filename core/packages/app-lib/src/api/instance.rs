@@ -60,7 +60,8 @@ pub use self::projects::{
     update_managed_modrinth_version, update_project,
 };
 pub use self::run::{
-    QuickPlayType, kill, run, try_update_playtime_by_instance_id,
+    QuickPlayType, kill, record_external_launch, record_external_playtime, run,
+    try_update_playtime_by_instance_id,
 };
 pub use self::screenshot_groups::{
     ScreenshotGroup, ScreenshotGroupImport, ScreenshotGroupMembershipUpdate,

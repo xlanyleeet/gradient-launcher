@@ -21,8 +21,9 @@ public sealed partial class MainWindow
     private string? loadedTabTarget;
     private ContentEntry[] loadedContent = [];
     private bool showPackContent;
+    private string contentViewMode = "list";
 
-    private void ChangeContentSearch(object sender, TextChangedEventArgs args)
+    private void ChangeContentSearch(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
         if (ready && SelectedProfile is { } profile && Equals(Details.SelectedItem, ContentTab))
             RenderContentRows(profile);
@@ -34,11 +35,42 @@ public sealed partial class MainWindow
             RenderContentRows(profile);
     }
 
+    private void ChangeContentSort(object sender, SelectionChangedEventArgs args)
+    {
+        if (ready && SelectedProfile is { } profile && Equals(Details.SelectedItem, ContentTab))
+            RenderContentRows(profile);
+    }
+
+    private void ApplyContentViewMode(string mode, bool save)
+    {
+        var normalized = mode == "grid" ? "grid" : "list";
+        contentViewMode = normalized;
+        UpdateSegmentedControl(
+            (ContentListViewButton, ContentListViewIndicator, normalized == "list"),
+            (ContentGridViewButton, ContentGridViewIndicator, normalized == "grid"));
+        if (save && appearance.ContentViewMode != normalized)
+        {
+            appearance = appearance with { ContentViewMode = normalized };
+            try { appearance.Save(); }
+            catch { }
+        }
+        if (ready && SelectedProfile is { } profile && Equals(Details.SelectedItem, ContentTab))
+            RenderContentRows(profile);
+    }
+
+    private void SetContentListView(object sender, RoutedEventArgs e) => ApplyContentViewMode("list", save: true);
+
+    private void SetContentGridView(object sender, RoutedEventArgs e) => ApplyContentViewMode("grid", save: true);
+
     private async void DetailChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!ready || closed) return;
         try { await LoadSelected(); }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error)
+        {
+            nextStatusSeverity = InfoBarSeverity.Error;
+            Status.Text = error.Message;
+        }
     }
 
     private async Task LoadProfileTab(Profile profile)
@@ -52,6 +84,12 @@ public sealed partial class MainWindow
         string target = $"{profile.id}/{content}";
         if (loadedTabTarget != target || panel.Children.Count == 0)
         {
+            if (content)
+            {
+                ContentGrid.Children.Clear();
+                ContentGrid.Visibility = Visibility.Collapsed;
+                ContentRows.Visibility = Visibility.Visible;
+            }
             panel.Children.Clear();
             panel.Children.Add(new TextBlock { Text = Tr("Завантажуємо…") });
         }
@@ -106,8 +144,10 @@ public sealed partial class MainWindow
     private void RenderContentRows(Profile profile)
     {
         ContentRows.Children.Clear();
+        ContentGrid.Children.Clear();
         var query = ContentSearch.Text.Trim();
         var filterTag = (ContentKindFilter.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
+        var sortTag = (ContentSort.SelectedItem as ComboBoxItem)?.Tag as string ?? "name_asc";
         RefreshUpdateAllButton(profile);
 
         var filtered = loadedContent.Where(entry =>
@@ -124,11 +164,43 @@ public sealed partial class MainWindow
             };
         });
 
-        foreach (var entry in filtered)
-            ContentRows.Children.Add(ContentRow(profile, entry));
+        var sorted = sortTag switch
+        {
+            "name_desc" => filtered.OrderByDescending(e => e.name, StringComparer.CurrentCultureIgnoreCase),
+            "kind" => filtered.OrderBy(e => FormatContentKind(e.kind), StringComparer.CurrentCultureIgnoreCase)
+                .ThenBy(e => e.name, StringComparer.CurrentCultureIgnoreCase),
+            "enabled" => filtered.OrderByDescending(e => e.enabled)
+                .ThenBy(e => e.name, StringComparer.CurrentCultureIgnoreCase),
+            "updates" => filtered.OrderByDescending(e => e.has_update)
+                .ThenBy(e => e.name, StringComparer.CurrentCultureIgnoreCase),
+            _ => filtered.OrderBy(e => e.name, StringComparer.CurrentCultureIgnoreCase),
+        };
 
-        if (ContentRows.Children.Count == 0)
+        var items = sorted.ToArray();
+        ContentCountText.Text = Tr("Знайдено елементів: {0}", items.Length);
+
+        if (items.Length == 0)
+        {
+            ContentGrid.Visibility = Visibility.Collapsed;
+            ContentRows.Visibility = Visibility.Visible;
             ContentRows.Children.Add(BuildContentEmptyState(profile, loadedContent.Length > 0));
+            return;
+        }
+
+        if (contentViewMode == "grid")
+        {
+            ContentRows.Visibility = Visibility.Collapsed;
+            ContentGrid.Visibility = Visibility.Visible;
+            foreach (var entry in items)
+                ContentGrid.Children.Add(ContentCard(profile, entry));
+        }
+        else
+        {
+            ContentGrid.Visibility = Visibility.Collapsed;
+            ContentRows.Visibility = Visibility.Visible;
+            foreach (var entry in items)
+                ContentRows.Children.Add(ContentRow(profile, entry));
+        }
     }
 
     private Border BuildContentEmptyState(Profile profile, bool hasAnyContent)
@@ -207,6 +279,7 @@ public sealed partial class MainWindow
             {
                 ContentSearch.Text = "";
                 ContentKindFilter.SelectedIndex = 0;
+                ContentSort.SelectedIndex = 0;
             };
             stack.Children.Add(reset);
         }
@@ -285,35 +358,16 @@ public sealed partial class MainWindow
         return border;
     }
 
-    private Border ContentRow(Profile profile, ContentEntry entry)
+    private static string ContentKindGlyph(string kind) => kind switch
     {
-        var grid = new Grid { ColumnSpacing = 12 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        "resourcepack" => "\uEB9F",
+        "shaderpack" => "\uE706",
+        "datapack" => "\uE8F1",
+        _ => "\uE74C"
+    };
 
-        var glyph = entry.kind switch
-        {
-            "resourcepack" => "\uEB9F",
-            "shaderpack" => "\uE706",
-            "datapack" => "\uE8F1",
-            _ => "\uE74C"
-        };
-        var iconBorder = new Border
-        {
-            Width = 36,
-            Height = 36,
-            CornerRadius = new CornerRadius(8),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = new FontIcon { Glyph = glyph, FontSize = 16, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
-        };
-        ApplyResourceStyle(iconBorder, "DynamicSubtleBorderStyle");
-        grid.Children.Add(iconBorder);
-
-        var info = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        info.Children.Add(new TextBlock { Text = entry.name, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
-        info.Children.Add(new TextBlock { Text = entry.file, FontSize = 12, Opacity = 0.65, TextTrimming = TextTrimming.CharacterEllipsis });
-
+    private StackPanel BuildContentBadges(ContentEntry entry)
+    {
         var badges = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(0, 2, 0, 0) };
         badges.Children.Add(MakeContentPill(FormatContentKind(entry.kind)));
         if (!string.IsNullOrWhiteSpace(entry.version))
@@ -322,10 +376,11 @@ public sealed partial class MainWindow
             badges.Children.Add(MakeContentPill(Tr("Керований")));
         if (entry.has_update)
             badges.Children.Add(MakeContentPill(Tr("Оновлення"), accent: true));
-        info.Children.Add(badges);
-        Grid.SetColumn(info, 1);
-        grid.Children.Add(info);
+        return badges;
+    }
 
+    private StackPanel BuildContentActions(Profile profile, ContentEntry entry, Func<Border?> getCard, Panel containerPanel)
+    {
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         var hasPath = !string.IsNullOrWhiteSpace(entry.path);
         var isManaged = entry.locked || entry.synced || entry.pack_default;
@@ -338,7 +393,6 @@ public sealed partial class MainWindow
                 : null);
 
         var current = entry;
-        Border? card = null;
 
         var updateBtn = new Button
         {
@@ -356,15 +410,15 @@ public sealed partial class MainWindow
         updateBtn.Click += async (_, _) =>
         {
             updateBtn.IsEnabled = false;
-            var ok = false;
+            string? newPath = null;
             await Run(async () =>
             {
-                await core.Call<JsonElement>(new { method = "update_content", id = profile.id, path = current.path });
-                ok = true;
+                newPath = await core.Call<string>(new { method = "update_content", id = profile.id, path = current.path });
             }, waitForCore: true);
-            if (ok)
+            if (newPath is not null)
             {
-                var updated = current with { has_update = false };
+                // Оновлений файл зазвичай має іншу назву: старий шлях більше не існує.
+                var updated = current with { has_update = false, path = newPath, file = newPath[(newPath.LastIndexOf('/') + 1)..] };
                 var idx = Array.IndexOf(loadedContent, current);
                 if (idx >= 0) loadedContent[idx] = updated;
                 current = updated;
@@ -442,7 +496,7 @@ public sealed partial class MainWindow
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, Tr("Видалити"));
         ToolTipService.SetToolTip(remove, lockTip ?? Tr("Видалити"));
-        remove.Click += async (_, _) => await Run(async () =>
+        remove.Click += async (_, _) => await RunAction($"remove_content/{profile.id}/{current.path}", async () =>
         {
             if (SelectedProfile?.id != profile.id) return;
             var dialog = new ContentDialog
@@ -461,10 +515,17 @@ public sealed partial class MainWindow
             {
                 await core.Call<JsonElement>(new { method = "remove_content", id = profile.id, path = current.path });
                 loadedContent = loadedContent.Where(item => item != current).ToArray();
-                if (card is not null) ContentRows.Children.Remove(card);
+                if (getCard() is { } target) containerPanel.Children.Remove(target);
                 RefreshUpdateAllButton(profile);
-                if (ContentRows.Children.Count == 0)
+                // Рахуємо до того, як у порожній список додасться картка-підказка.
+                var remaining = containerPanel.Children.Count;
+                if (remaining == 0)
+                {
+                    ContentGrid.Visibility = Visibility.Collapsed;
+                    ContentRows.Visibility = Visibility.Visible;
                     ContentRows.Children.Add(BuildContentEmptyState(profile, loadedContent.Length > 0));
+                }
+                ContentCountText.Text = Tr("Знайдено елементів: {0}", remaining);
             }
             catch
             {
@@ -473,6 +534,36 @@ public sealed partial class MainWindow
             }
         });
         actions.Children.Add(remove);
+        return actions;
+    }
+
+    private Border ContentRow(Profile profile, ContentEntry entry)
+    {
+        var grid = new Grid { ColumnSpacing = 12 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var iconBorder = new Border
+        {
+            Width = 36,
+            Height = 36,
+            CornerRadius = new CornerRadius(8),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new FontIcon { Glyph = ContentKindGlyph(entry.kind), FontSize = 16, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+        };
+        ApplyResourceStyle(iconBorder, "DynamicSubtleBorderStyle");
+        grid.Children.Add(iconBorder);
+
+        var info = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        info.Children.Add(new TextBlock { Text = entry.name, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        info.Children.Add(new TextBlock { Text = entry.file, FontSize = 12, Opacity = 0.65, TextTrimming = TextTrimming.CharacterEllipsis });
+        info.Children.Add(BuildContentBadges(entry));
+        Grid.SetColumn(info, 1);
+        grid.Children.Add(info);
+
+        Border? card = null;
+        var actions = BuildContentActions(profile, entry, () => card, ContentRows);
         Grid.SetColumn(actions, 2);
         grid.Children.Add(actions);
 
@@ -482,6 +573,55 @@ public sealed partial class MainWindow
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(14, 10, 14, 10),
             Child = grid
+        };
+        ApplyResourceStyle(card, "DynamicCardBorderStyle");
+        return card;
+    }
+
+    private Border ContentCard(Profile profile, ContentEntry entry)
+    {
+        var root = new Grid { RowSpacing = 8 };
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var header = new Grid { ColumnSpacing = 10 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var iconBorder = new Border
+        {
+            Width = 36,
+            Height = 36,
+            CornerRadius = new CornerRadius(8),
+            VerticalAlignment = VerticalAlignment.Top,
+            Child = new FontIcon { Glyph = ContentKindGlyph(entry.kind), FontSize = 16, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+        };
+        ApplyResourceStyle(iconBorder, "DynamicSubtleBorderStyle");
+        header.Children.Add(iconBorder);
+
+        var info = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Top };
+        info.Children.Add(new TextBlock { Text = entry.name, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        info.Children.Add(new TextBlock { Text = entry.file, FontSize = 11.5, Opacity = 0.65, TextTrimming = TextTrimming.CharacterEllipsis });
+        info.Children.Add(BuildContentBadges(entry));
+        Grid.SetColumn(info, 1);
+        header.Children.Add(info);
+        root.Children.Add(header);
+
+        Border? card = null;
+        var actions = BuildContentActions(profile, entry, () => card, ContentGrid);
+        actions.HorizontalAlignment = HorizontalAlignment.Right;
+        Grid.SetRow(actions, 1);
+        root.Children.Add(actions);
+
+        card = new Border
+        {
+            Width = 310,
+            Height = 124,
+            Margin = new Thickness(0, 0, 10, 10),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(14, 10, 14, 10),
+            Child = root
         };
         ApplyResourceStyle(card, "DynamicCardBorderStyle");
         return card;
@@ -579,10 +719,9 @@ public sealed partial class MainWindow
             var play = new Button { Content = Tr("Відкрити світ") };
             if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accentStyle) && accentStyle is Style accent)
                 play.Style = accent;
-            play.Click += async (_, _) => await MutateProfile(profile, new { method = "open_world", id = profile.id, world = world.id });
+            play.Click += async (_, _) => await MutateProfile(new { method = "open_world", id = profile.id, world = world.id });
             var backup = new Button { Content = Tr("Резервна копія") };
-            backup.Click += async (_, _) => await MutateProfile(profile,
-                new { method = "backup_world", id = profile.id, world = world.id },
+            backup.Click += async (_, _) => await MutateProfile(new { method = "backup_world", id = profile.id, world = world.id },
                 Tr("Резервну копію створено."));
             actions.Children.Add(play);
             actions.Children.Add(backup);
@@ -609,7 +748,7 @@ public sealed partial class MainWindow
         return row;
     }
 
-    private async void AddContentFile(object sender, RoutedEventArgs e) => await Run(async () =>
+    private async void AddContentFile(object sender, RoutedEventArgs e) => await RunAction("add_content", async () =>
     {
         if (sender is not FrameworkElement { Tag: string kind } || SelectedProfile is not { } profile) return;
         var picker = new FileOpenPicker();
@@ -625,7 +764,7 @@ public sealed partial class MainWindow
         if (SelectedProfile is not { running: false, quarantined: false } profile) return;
         UpdateAllContentButton.IsEnabled = false;
         Status.Text = Tr("Оновлюємо контент…");
-        var result = await core.Call<UpdateAllResult>(new { method = "update_all_content", id = profile.id });
+        var result = await core.Call<UpdateAllResult>(new { method = "update_all_content", id = profile.id, include_pack = IsPackEditingUnlocked(profile.id) });
         loadedTab = null;
         Status.Text = result.failed > 0
             ? Tr("Оновлено: {0}, помилок: {1}.", result.updated, result.failed)
@@ -660,16 +799,13 @@ public sealed partial class MainWindow
         "mod" => Tr("Мод"),
         "modpack" => Tr("Модпак"),
         "resourcepack" => Tr("Ресурспак"),
-        "shader" => Tr("Шейдер"),
+        "shader" or "shaderpack" => Tr("Шейдер"),
         "datapack" => Tr("Датапак"),
         _ => kind
     };
 
-    private Task MutateProfile(Profile profile, object request, string message = "") => Run(async () =>
-    {
-        if (SelectedProfile?.id == profile.id)
-            await ApplyProfileChange(request, message);
-    });
+    private Task MutateProfile(object request, string message = "") =>
+        RunAction(JsonSerializer.Serialize(request), () => ApplyProfileChange(request, message));
 
     private async Task ApplyProfileChange(object request, string message = "")
     {

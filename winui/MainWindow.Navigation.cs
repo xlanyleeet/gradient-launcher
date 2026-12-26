@@ -347,7 +347,7 @@ public sealed partial class MainWindow
                     await core.Call<JsonElement>(new { method = "import", path = mrpackPath });
                     ShowAppToast(Tr("Імпорт модпаку розпочато."));
                     await Update();
-                });
+                }, waitForCore: true);
                 dialog.Hide();
             }
             catch (Exception ex)
@@ -489,6 +489,7 @@ public sealed partial class MainWindow
 
     private void ShowDownloadsPage()
     {
+        RememberPage("downloads");
         SettingsPage.Visibility = DiscoverPage.Visibility = SkinsPage.Visibility = ProfileSettingsPage.Visibility = LibraryHome.Visibility = ProjectPage.Visibility = LibraryPage.Visibility = Visibility.Collapsed;
         DownloadsPage.Visibility = Visibility.Visible;
         BackButton.Visibility = Visibility.Visible;
@@ -500,6 +501,7 @@ public sealed partial class MainWindow
 
     private void ShowProfile(string id)
     {
+        RememberPage("profile", id);
         var changed = selectedProfileId != id;
         selectedProfileId = id;
         SettingsPage.Visibility = DiscoverPage.Visibility = SkinsPage.Visibility = ProfileSettingsPage.Visibility = LibraryHome.Visibility = ProjectPage.Visibility = DownloadsPage.Visibility = Visibility.Collapsed;
@@ -510,11 +512,78 @@ public sealed partial class MainWindow
             Details.SelectedItem = ContentTab;
             ContentSearch.Text = "";
             ContentKindFilter.SelectedIndex = 0;
+            ContentSort.SelectedIndex = 0;
             LibraryPage.ChangeView(null, 0, null, true);
         }
         AnimatePageEntrance(LibraryPage);
         Navigation.SelectedItem = profileNavigationItems.FirstOrDefault(item => Equals(item.Tag, selectedProfileId))
             ?? LibraryNavigation;
+    }
+
+    private sealed record PageEntry(string Page, string? ProfileId = null);
+
+    // Сторінки, з яких прийшли сюди. Бібліотека — корінь: перехід до неї очищує історію.
+    private readonly List<PageEntry> pageHistory = [];
+    private bool restoringPage;
+
+    private PageEntry CurrentPage()
+    {
+        if (LibraryPage.Visibility == Visibility.Visible || ProfileSettingsPage.Visibility == Visibility.Visible)
+            return new("profile", selectedProfileId);
+        if (DiscoverPage.Visibility == Visibility.Visible || ProjectPage.Visibility == Visibility.Visible)
+            return new("discover");
+        if (DownloadsPage.Visibility == Visibility.Visible) return new("downloads");
+        if (SettingsPage.Visibility == Visibility.Visible) return new("settings");
+        return new(SkinsPage.Visibility == Visibility.Visible ? "skins" : "library");
+    }
+
+    // Викликати до того, як зміниться видимість сторінок і вибраний профіль.
+    private void RememberPage(string page, string? profileId = null)
+    {
+        if (restoringPage) return;
+        var current = CurrentPage();
+        if (current == new PageEntry(page, profileId)) return;
+        if (current.Page == "library") pageHistory.Clear();
+        pageHistory.Add(current);
+        if (pageHistory.Count > 30) pageHistory.RemoveAt(0);
+    }
+
+    private async Task GoBackAsync()
+    {
+        while (pageHistory.Count > 0)
+        {
+            var target = pageHistory[^1];
+            pageHistory.RemoveAt(pageHistory.Count - 1);
+            var profile = library.FirstOrDefault(entry => entry.id == target.ProfileId);
+            if (target.Page == "profile" && profile is null) continue; // профіль уже видалено
+            if (target.Page == "library") break;
+
+            // Прапорець потрібен лише синхронній частині переходу: саме вона викликає RememberPage.
+            Task opening;
+            restoringPage = true;
+            try
+            {
+                opening = target.Page switch
+                {
+                    "profile" => OpenProfileDetails(profile!),
+                    "discover" => OpenDiscover(),
+                    "settings" => OpenSettings(),
+                    "skins" => OpenSkinsPageAsync(),
+                    _ => ShowDownloadsAsync(),
+                };
+            }
+            finally { restoringPage = false; }
+            await opening;
+            return;
+        }
+        ShowLibrary();
+        _ = LoadQuickPlayBackgroundAsync();
+
+        Task ShowDownloadsAsync()
+        {
+            ShowDownloadsPage();
+            return Task.CompletedTask;
+        }
     }
 
     private async void BackToLibrary(object sender, RoutedEventArgs args)
@@ -531,8 +600,12 @@ public sealed partial class MainWindow
             ShowDiscoverPage();
             return;
         }
-        ShowLibrary();
-        _ = LoadQuickPlayBackgroundAsync();
+        try { await GoBackAsync(); }
+        catch (Exception ex)
+        {
+            Program.WriteCrashLog("GoBack", ex);
+            ShowAppToast(ex.Message, InfoBarSeverity.Error);
+        }
     }
 
     private void SubmitProfileSearch(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
@@ -542,6 +615,7 @@ public sealed partial class MainWindow
 
     private void ShowLibrary()
     {
+        pageHistory.Clear();
         SettingsPage.Visibility = Visibility.Collapsed;
         DiscoverPage.Visibility = Visibility.Collapsed;
         SkinsPage.Visibility = Visibility.Collapsed;

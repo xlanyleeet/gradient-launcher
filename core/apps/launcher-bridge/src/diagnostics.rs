@@ -100,7 +100,10 @@ pub(super) fn analyze(log: &str) -> Value {
             "EXCEPTION_ACCESS_VIOLATION",
             "GLFW error",
             "Pixel format not accelerated",
-            "OpenGL",
+            "driver does not appear to support OpenGL",
+            "no OpenGL context",
+            "No OpenGL context",
+            "Failed to create OpenGL context",
         ],
     ) {
         return json!({
@@ -546,6 +549,14 @@ mod tests {
         );
         assert_eq!(res["detected"], true);
         assert_eq!(res["kind"], "dependency");
+    }
+
+    #[test]
+    fn opengl_mention_is_not_a_driver_crash() {
+        let res = analyze("[Render thread/INFO]: OpenGL Version: 4.6.0 NVIDIA 580.88");
+        assert_eq!(res["detected"], false);
+        let res = analyze("WGL: The driver does not appear to support OpenGL");
+        assert_eq!(res["kind"], "gpu");
     }
 
     #[test]

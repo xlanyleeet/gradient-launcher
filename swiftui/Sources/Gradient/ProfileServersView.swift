@@ -57,6 +57,8 @@ struct ProfileServersView: View {
     @State private var editor: Edit?
     @State private var pendingRemoval: Entry?
     @State private var status = ""
+    // Текст останньої помилки: лише він показується червоним, а не будь-який статус.
+    @State private var failure = ""
     @State private var busy = false
     @State private var pingTask: Task<Void, Never>?
 
@@ -72,7 +74,7 @@ struct ProfileServersView: View {
             }
             if entries.isEmpty && !busy && status.isEmpty { Text(tr("Серверів ще немає.")) }
             if busy { ProgressView().controlSize(.small) }
-            if !status.isEmpty { Text(status).foregroundStyle(.red) }
+            if !status.isEmpty { Text(status).foregroundStyle(status == failure ? Color.red : Color.secondary) }
             ForEach(entries) { server in
                 serverCard(server)
             }
@@ -272,7 +274,10 @@ struct ProfileServersView: View {
         busy = true
         status = ""
         defer { busy = false }
-        do { try await action() } catch { status = error.localizedDescription }
+        do { try await action() } catch {
+            failure = error.localizedDescription
+            status = failure
+        }
     }
 }
 

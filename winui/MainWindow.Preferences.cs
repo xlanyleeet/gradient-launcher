@@ -38,9 +38,8 @@ public sealed partial class MainWindow
     {
         extraPreferences = preferences;
         RefreshCopyDetails();
-        CompactLibrary.Visibility = preferences.compact_instance_cards ? Visibility.Visible : Visibility.Collapsed;
-        LibraryCards.Visibility = preferences.compact_instance_cards ? Visibility.Collapsed : Visibility.Visible;
-        UpdateLibraryViewButtons(preferences.compact_instance_cards);
+        var mode = preferences.compact_instance_cards ? "list" : (appearance.LibraryViewMode == "tiles" ? "tiles" : "grid");
+        ApplyLibraryViewMode(mode, save: false);
         int position = Details.Items.IndexOf(LogTab) + 1;
         foreach (var (tab, visible) in new[]
         {
@@ -106,11 +105,9 @@ public sealed partial class MainWindow
         var option9 = Toggle("Повертати вікно після виходу з Minecraft", values.refocus_on_game_close);
         var option10 = Toggle("Підтверджувати імпорт локальних модпаків", values.warn_on_unknown_modpacks);
         var option11 = Toggle("Показувати відомості для копіювання", values.always_show_copy_details);
-        var save = new Button { Content = Tr("Зберегти"), HorizontalAlignment = HorizontalAlignment.Right };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
-        save.Click += async (_, _) => await Run(async () =>
+        var autoSave = CreateAutoSave(() => Run(async () =>
         {
-            save.IsEnabled = false;
             try
             {
                 var current = extraPreferences ?? values;
@@ -128,39 +125,68 @@ public sealed partial class MainWindow
                     warn_on_unknown_modpacks = option10.IsOn,
                     always_show_copy_details = option11.IsOn,
                 };
+                if (next == current) return;
                 await PreferenceCall<JsonElement>(new { action = "save", values = next });
                 ApplyPreferences(next);
-                SetSettingsStatus(status, Tr("Налаштування збережено."));
+                SetSettingsStatus(status, Tr("Збережено автоматично"));
             }
-            catch (Exception error) { SetSettingsStatus(status, error.Message); }
-            finally { save.IsEnabled = true; }
-        }, waitForCore: true);
-        form.Children.Add(save);
+            catch (Exception error) { ShowPreferenceError(status, error.Message); }
+        }, waitForCore: true));
+        foreach (var toggle in new[] { option1, option2, option3, option4, option5, option6, option7, option8, option9, option10, option11 })
+            toggle.Toggled += (_, _) => autoSave.Schedule();
         form.Children.Add(status);
         BehaviorSection.Content = form;
     }, waitForCore: true);
 
-    private void UpdateLibraryViewButtons(bool compact)
+    private void ShowPreferenceError(TextBlock status, string message)
     {
-        var accent = Application.Current.Resources.TryGetValue("AccentButtonStyle", out var res) && res is Style s ? s : null;
-        LibraryCardsViewButton.Style = !compact ? accent : null;
-        LibraryListViewButton.Style = compact ? accent : null;
+        SetSettingsStatus(status, message);
+        // Сторінку вже могли закрити, тоді рядка під формою ніхто не побачить.
+        if (SettingsPage.Visibility != Visibility.Visible) ShowAppToast(message, InfoBarSeverity.Error);
+    }
+
+    private void ApplyLibraryViewMode(string mode, bool save)
+    {
+        var normalized = mode is "list" or "tiles" ? mode : "grid";
+        libraryViewMode = normalized;
+        CompactLibrary.Visibility = normalized == "list" ? Visibility.Visible : Visibility.Collapsed;
+        LibraryCards.Visibility = normalized == "grid" ? Visibility.Visible : Visibility.Collapsed;
+        LibraryTiles.Visibility = normalized == "tiles" ? Visibility.Visible : Visibility.Collapsed;
+        UpdateSegmentedControl(
+            (LibraryListViewButton, LibraryListViewIndicator, normalized == "list"),
+            (LibraryCardsViewButton, LibraryCardsViewIndicator, normalized == "grid"),
+            (LibraryTilesViewButton, LibraryTilesViewIndicator, normalized == "tiles"));
+        if (save && appearance.LibraryViewMode != normalized)
+        {
+            appearance = appearance with { LibraryViewMode = normalized };
+            try { appearance.Save(); }
+            catch { }
+        }
     }
 
     private async void SetLibraryCardsView(object sender, RoutedEventArgs e)
-        => await SetCompactLibraryAsync(false);
+    {
+        ApplyLibraryViewMode("grid", save: true);
+        await SetCompactLibraryAsync(false);
+    }
 
     private async void SetLibraryListView(object sender, RoutedEventArgs e)
-        => await SetCompactLibraryAsync(true);
+    {
+        ApplyLibraryViewMode("list", save: true);
+        await SetCompactLibraryAsync(true);
+    }
+
+    private async void SetLibraryTilesView(object sender, RoutedEventArgs e)
+    {
+        ApplyLibraryViewMode("tiles", save: true);
+        await SetCompactLibraryAsync(false);
+    }
 
     private Task SetCompactLibraryAsync(bool compact) => Run(async () =>
     {
         var current = extraPreferences ?? await PreferenceCall<NativePreferences>(new { action = "read" });
         if (current.compact_instance_cards == compact)
-        {
-            UpdateLibraryViewButtons(compact);
             return;
-        }
         var next = current with { compact_instance_cards = compact };
         ApplyPreferences(next);
         await PreferenceCall<JsonElement>(new { action = "save", values = next });
@@ -198,11 +224,9 @@ public sealed partial class MainWindow
         var downloads = Input("Одночасні завантаження", values.max_concurrent_downloads.ToString());
         var writes = Input("Одночасні записи", values.max_concurrent_writes.ToString());
         form.Children.Add(new TextBlock { Text = Tr("Ліміти застосовуються після перезапуску Gradient."), TextWrapping = TextWrapping.Wrap });
-        var save = new Button { Content = Tr("Зберегти"), HorizontalAlignment = HorizontalAlignment.Right };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
-        save.Click += async (_, _) => await Run(async () =>
+        var autoSave = CreateAutoSave(() => Run(async () =>
         {
-            save.IsEnabled = false;
             try
             {
                 var variables = env.Text.Split(new[] { "\r\n", "\n", "\r" }, StringSplitOptions.RemoveEmptyEntries)
@@ -221,14 +245,20 @@ public sealed partial class MainWindow
                     custom_env_vars = variables,
                     hooks = new LaunchHooks(Command(pre.Text), Command(wrapper.Text), Command(post.Text)),
                 };
+                // Масиви в записі порівнюються за посиланням, тому звіряємо вміст.
+                if (JsonSerializer.Serialize(next) == JsonSerializer.Serialize(current))
+                {
+                    SetSettingsStatus(status, "");
+                    return;
+                }
                 await PreferenceCall<JsonElement>(new { action = "save", values = next });
                 ApplyPreferences(next);
-                SetSettingsStatus(status, Tr("Налаштування збережено."));
+                SetSettingsStatus(status, Tr("Збережено автоматично"));
             }
-            catch (Exception error) { SetSettingsStatus(status, error.Message); }
-            finally { save.IsEnabled = true; }
-        }, waitForCore: true);
-        form.Children.Add(save);
+            catch (Exception error) { ShowPreferenceError(status, error.Message); }
+        }, waitForCore: true));
+        foreach (var field in new[] { env, pre, wrapper, post, downloads, writes })
+            field.TextChanged += (_, _) => autoSave.Schedule();
         form.Children.Add(status);
         AdvancedLaunchSection.Content = form;
     }, waitForCore: true);

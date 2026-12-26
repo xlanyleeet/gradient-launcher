@@ -40,7 +40,7 @@ pub fn open_export_profile_dialog(ctx: &AppContext, profile_id: &str) {
     scroll.set_child(Some(&list));
     body.append(&scroll);
 
-    let export_btn = gtk4::Button::with_label("Експортувати .mrpack");
+    let export_btn = gtk4::Button::with_label(&tr("Експортувати .mrpack"));
     export_btn.add_css_class("suggested-action");
     export_btn.add_css_class("pill");
     export_btn.set_halign(Align::End);
@@ -69,7 +69,7 @@ pub fn open_export_profile_dialog(ctx: &AppContext, profile_id: &str) {
             {
                 Ok(candidates) => {
                     for c in candidates {
-                        let row = adw::ActionRow::builder().title(&c.path).build();
+                        let row = adw::ActionRow::builder().use_markup(false).title(&c.path).build();
                         let check = gtk4::CheckButton::new();
                         check.set_active(c.default_selected);
                         check.set_sensitive(!c.disabled);
@@ -90,7 +90,7 @@ pub fn open_export_profile_dialog(ctx: &AppContext, profile_id: &str) {
                     }
                     export_btn.set_sensitive(true);
                 }
-                Err(err) => ctx.show_toast(&err),
+                Err(err) => ctx.show_error(&err),
             }
         });
     }
@@ -100,7 +100,7 @@ pub fn open_export_profile_dialog(ctx: &AppContext, profile_id: &str) {
     let dialog_weak = dialog.downgrade();
     export_btn.connect_clicked(move |_| {
         let save_dlg = gtk4::FileDialog::builder()
-            .title("Зберегти модпак")
+            .title(tr("Зберегти модпак"))
             .initial_name("modpack.mrpack")
             .build();
         let ctx = ctx_exp.clone();
@@ -126,12 +126,12 @@ pub fn open_export_profile_dialog(ctx: &AppContext, profile_id: &str) {
                             .await
                         {
                             Ok(_) => {
-                                ctx.show_toast("Профіль експортовано.");
+                                ctx.show_toast(&tr("Профіль експортовано."));
                                 if let Some(d) = dialog_weak.upgrade() {
                                     d.close();
                                 }
                             }
-                            Err(err) => ctx.show_toast(&err),
+                            Err(err) => ctx.show_error(&err),
                         }
                     });
                 }
@@ -165,23 +165,24 @@ pub fn open_import_launcher_dialog(ctx: &AppContext) {
     let launchers = ["PrismLauncher", "MultiMC", "ATLauncher", "GDLauncher", "CurseForge"];
     let launcher_model = gtk4::StringList::new(&launchers);
     let launcher_row = adw::ComboRow::builder()
-        .title("Лаунчер")
+        .title(tr("Лаунчер"))
         .model(&launcher_model)
         .build();
     group.add(&launcher_row);
 
     let folder_row = adw::ActionRow::builder()
-        .title("Папка даних лаунчера")
-        .subtitle("Не вибрано")
+        .use_markup(false)
+        .title(tr("Папка даних лаунчера"))
+        .subtitle(tr("Не вибрано"))
         .build();
-    let pick_btn = gtk4::Button::with_label("Вибрати папку");
+    let pick_btn = gtk4::Button::with_label(&tr("Вибрати папку"));
     pick_btn.set_valign(Align::Center);
     folder_row.add_suffix(&pick_btn);
     group.add(&folder_row);
 
-    let instance_model = gtk4::StringList::new(&["Спочатку виберіть папку"]);
+    let instance_model = gtk4::StringList::new(&[&tr("Спочатку виберіть папку")]);
     let instance_row = adw::ComboRow::builder()
-        .title("Профіль для імпорту")
+        .title(tr("Профіль для імпорту"))
         .model(&instance_model)
         .sensitive(false)
         .build();
@@ -249,7 +250,7 @@ pub fn open_import_launcher_dialog(ctx: &AppContext) {
                         instance_row.set_sensitive(false);
                         import_btn.set_sensitive(false);
                     }
-                    Err(err) => ctx.show_toast(&err),
+                    Err(err) => ctx.show_error(&err),
                 }
             });
         }
@@ -324,7 +325,7 @@ pub fn open_import_launcher_dialog(ctx: &AppContext) {
                 }
                 Err(err) => {
                     btn_c.set_sensitive(true);
-                    ctx.show_toast(&err);
+                    ctx.show_error(&err);
                 }
             }
         });
@@ -354,10 +355,10 @@ pub fn open_groups_dialog(ctx: &AppContext, profile_id: &str) {
 
     let create_row = gtk4::Box::new(Orientation::Horizontal, 8);
     let new_entry = gtk4::Entry::builder()
-        .placeholder_text("Нова група...")
+        .placeholder_text(tr("Нова група..."))
         .hexpand(true)
         .build();
-    let create_btn = gtk4::Button::with_label("Створити");
+    let create_btn = gtk4::Button::with_label(&tr("Створити"));
     create_row.append(&new_entry);
     create_row.append(&create_btn);
     body.append(&create_row);
@@ -370,7 +371,7 @@ pub fn open_groups_dialog(ctx: &AppContext, profile_id: &str) {
     scroll.set_child(Some(&list));
     body.append(&scroll);
 
-    let save_btn = gtk4::Button::with_label("Зберегти");
+    let save_btn = gtk4::Button::with_label(&tr("Зберегти"));
     save_btn.add_css_class("suggested-action");
     save_btn.add_css_class("pill");
     save_btn.set_halign(Align::End);
@@ -402,7 +403,7 @@ pub fn open_groups_dialog(ctx: &AppContext, profile_id: &str) {
                     .await
                 {
                     for g in groups {
-                        let row = adw::ActionRow::builder().title(&g.name).build();
+                        let row = adw::ActionRow::builder().use_markup(false).title(&g.name).build();
                         let check = gtk4::CheckButton::new();
                         check.set_active(g.selected);
                         if g.selected {
@@ -449,7 +450,7 @@ pub fn open_groups_dialog(ctx: &AppContext, profile_id: &str) {
                         new_entry.set_text("");
                         load();
                     }
-                    Err(err) => ctx.show_toast(&err),
+                    Err(err) => ctx.show_error(&err),
                 }
             });
         });
@@ -474,12 +475,12 @@ pub fn open_groups_dialog(ctx: &AppContext, profile_id: &str) {
                 .await
             {
                 Ok(_) => {
-                    ctx.show_toast("Групи оновлено.");
+                    ctx.show_toast(&tr("Групи оновлено."));
                     if let Some(d) = dialog_weak.upgrade() {
                         d.close();
                     }
                 }
-                Err(err) => ctx.show_toast(&err),
+                Err(err) => ctx.show_error(&err),
             }
         });
     });

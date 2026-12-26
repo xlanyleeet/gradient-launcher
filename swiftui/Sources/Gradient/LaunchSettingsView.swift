@@ -47,6 +47,8 @@ struct LaunchSettingsView: View {
     @State private var loaded = false
     @State private var busy = false
     @State private var status = ""
+    // Текст останньої помилки: лише він показується червоним, а не будь-який статус.
+    @State private var failure = ""
     @State private var showJava = false
     @State private var updateInfo: UpdateInfo?
     @State private var updateError: String?
@@ -159,7 +161,7 @@ struct LaunchSettingsView: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(!loaded || busy || values == nil)
             }
-            if !status.isEmpty { Text(status).foregroundStyle(.red) }
+            if !status.isEmpty { Text(status).foregroundStyle(status == failure ? Color.red : Color.secondary) }
         }
         .formStyle(.grouped)
     }
@@ -393,7 +395,8 @@ struct LaunchSettingsView: View {
             loaded = true
             status = ""
         } catch {
-            status = error.localizedDescription
+            failure = error.localizedDescription
+            status = failure
         }
     }
 
@@ -405,7 +408,8 @@ struct LaunchSettingsView: View {
             _ = try await core.send(SaveLaunchSettings(values: values), as: EmptyReply.self)
             status = tr("Налаштування збережено.")
         } catch {
-            status = error.localizedDescription
+            failure = error.localizedDescription
+            status = failure
         }
     }
 }

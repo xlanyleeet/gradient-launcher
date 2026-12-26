@@ -11,7 +11,7 @@ use libadwaita::prelude::*;
 use serde_json::json;
 
 use crate::core_client::runtime;
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_args};
 use crate::models::{DiscoverHit, DiscoverProjectDetail, DiscoverResponse, DiscoverVersion};
 use crate::views::whats_new::render_markdown_into;
 use crate::views::{AppContext, attach_escape_close, launch_web_url};
@@ -67,6 +67,8 @@ async fn fetch_https_image_bytes(img_url: String, max_bytes: usize) -> Option<Ve
         .and_then(Result::ok)
 }
 
+const LOADERS: [&str; 4] = ["fabric", "forge", "neoforge", "quilt"];
+
 #[derive(Clone)]
 pub struct DiscoverView {
     pub root: gtk4::Box,
@@ -75,6 +77,8 @@ pub struct DiscoverView {
     source_drop: gtk4::DropDown,
     kind_drop: gtk4::DropDown,
     sort_drop: gtk4::DropDown,
+    version_entry: gtk4::SearchEntry,
+    loader_drop: gtk4::DropDown,
     spinner: gtk4::Spinner,
     results_list: gtk4::ListBox,
     load_more_btn: gtk4::Button,
@@ -139,6 +143,7 @@ impl DiscoverView {
             &tr("Моди"),
             &tr("Ресурспаки"),
             &tr("Шейдери"),
+            &tr("Пакети даних"),
             &tr("Сервери"),
         ]);
         filter_row.append(&kind_drop);
@@ -150,6 +155,19 @@ impl DiscoverView {
             &tr("Нові"),
         ]);
         filter_row.append(&sort_drop);
+
+        let version_entry = gtk4::SearchEntry::builder()
+            .placeholder_text(&tr("Версія Minecraft"))
+            .width_chars(16)
+            .search_delay(500)
+            .build();
+        filter_row.append(&version_entry);
+
+        let mut loader_names = vec![tr("Усі завантажувачі")];
+        loader_names.extend(LOADERS.iter().map(|key| crate::views::loader_display_name(key).to_owned()));
+        let loader_names: Vec<&str> = loader_names.iter().map(String::as_str).collect();
+        let loader_drop = gtk4::DropDown::from_strings(&loader_names);
+        filter_row.append(&loader_drop);
         controls.append(&filter_row);
         root.append(&controls);
 
@@ -177,6 +195,8 @@ impl DiscoverView {
             source_drop,
             kind_drop,
             sort_drop,
+            version_entry,
+            loader_drop,
             spinner,
             results_list,
             load_more_btn: load_more_btn.clone(),
@@ -209,14 +229,32 @@ impl DiscoverView {
         }
         {
             let v = view.clone();
-            view.kind_drop.connect_selected_notify(move |_| v.search());
+            view.kind_drop.connect_selected_notify(move |_| {
+                v.update_filter_visibility();
+                v.search();
+            });
         }
         {
             let v = view.clone();
             view.sort_drop.connect_selected_notify(move |_| v.search());
         }
+        {
+            let v = view.clone();
+            view.version_entry.connect_search_changed(move |_| v.search());
+        }
+        {
+            let v = view.clone();
+            view.loader_drop.connect_selected_notify(move |_| v.search());
+        }
 
         view
+    }
+
+    /// Версія не стосується серверів, а завантажувач — лише модпаків і модів.
+    fn update_filter_visibility(&self) {
+        let kind = self.selected_kind();
+        self.version_entry.set_visible(kind != "server");
+        self.loader_drop.set_visible(matches!(kind, "modpack" | "mod"));
     }
 
     pub fn ensure_loaded(&self) {
@@ -239,7 +277,8 @@ impl DiscoverView {
             1 => "mod",
             2 => "resourcepack",
             3 => "shader",
-            4 => "server",
+            4 => "datapack",
+            5 => "server",
             _ => "modpack",
         }
     }
@@ -272,6 +311,12 @@ impl DiscoverView {
         let source = self.selected_source();
         let kind = self.selected_kind();
         let sort = self.selected_sort();
+        let version = Some(self.version_entry.text().trim().to_owned())
+            .filter(|version| kind != "server" && !version.is_empty());
+        let loader = (self.loader_drop.selected() as usize)
+            .checked_sub(1)
+            .and_then(|index| LOADERS.get(index))
+            .filter(|_| matches!(kind, "modpack" | "mod"));
         let gen = self.search_gen.get().wrapping_add(1);
         self.search_gen.set(gen);
         self.spinner.set_visible(true);
@@ -287,6 +332,12 @@ impl DiscoverView {
                 "kind": kind,
                 "sort": sort,
             });
+            if let Some(version) = version {
+                payload["game_version"] = json!(version);
+            }
+            if let Some(loader) = loader {
+                payload["loader"] = json!(loader);
+            }
             if let Some(off) = offset {
                 payload["offset"] = json!(off.to_string());
             }
@@ -305,7 +356,7 @@ impl DiscoverView {
                 }
                 Err(err) => {
                     if append {
-                        this.ctx.show_toast(&err);
+                        this.ctx.show_error(&err);
                     } else {
                         this.next_offset.set(None);
                         this.load_more_btn.set_visible(false);
@@ -321,6 +372,7 @@ impl DiscoverView {
             self.results_list.remove(&child);
         }
         let row = adw::ActionRow::builder()
+            .use_markup(false)
             .title(&tr("Не вдалося завантажити каталог"))
             .subtitle(err)
             .build();
@@ -364,6 +416,8 @@ impl DiscoverView {
                 reset_btn.connect_clicked(move |_| {
                     this.search_entry.set_text("");
                     this.sort_drop.set_selected(0);
+                    this.version_entry.set_text("");
+                    this.loader_drop.set_selected(0);
                     this.search();
                 });
                 empty_box.append(&reset_btn);
@@ -393,6 +447,7 @@ impl DiscoverView {
                 format!("{} — {}", meta_parts.join(" · "), hit.description)
             };
             let row = adw::ActionRow::builder()
+                .use_markup(false)
                 .title(&hit.name)
                 .subtitle(&subtitle)
                 .subtitle_lines(2)
@@ -517,7 +572,7 @@ impl DiscoverView {
                                 this.prompt_install(id, name, kind, source);
                             }
                         }
-                        Err(err) => this.ctx.show_toast(&err),
+                        Err(err) => this.ctx.show_error(&err),
                     }
                 });
             }
@@ -582,7 +637,7 @@ impl DiscoverView {
                         let ctx_w = this.ctx.clone();
                         web_btn.connect_clicked(move |_| {
                             if let Err(err) = launch_web_url(&ctx_w.window, &url) {
-                                ctx_w.show_toast(&err);
+                                ctx_w.show_error(&err);
                             }
                         });
                         header.pack_start(&web_btn);
@@ -662,7 +717,7 @@ impl DiscoverView {
                     dlg.set_content(Some(&toolbar));
                     dlg.present();
                 }
-                Err(err) => this.ctx.show_toast(&err),
+                Err(err) => this.ctx.show_error(&err),
             }
         });
     }
@@ -671,19 +726,19 @@ impl DiscoverView {
         let profiles = self.ctx.profiles.borrow().clone();
         if profiles.is_empty() {
             self.ctx
-                .show_toast("Спочатку створіть профіль у бібліотеці для входу на сервер.");
+                .show_toast(&tr("Спочатку створіть профіль у бібліотеці для входу на сервер."));
             return;
         }
         let dlg = adw::MessageDialog::new(
             Some(&self.ctx.window),
-            Some(&format!("Приєднатися до {name}")),
-            Some(&format!("Адреса: {address}")),
+            Some(&tr_args("Приєднатися до {0}", &[&name])),
+            Some(&tr_args("Адреса: {0}", &[&address])),
         );
         let names: Vec<&str> = profiles.iter().map(|p| p.name.as_str()).collect();
         let drop = gtk4::DropDown::from_strings(&names);
         dlg.set_extra_child(Some(&drop));
-        dlg.add_response("cancel", "Скасувати");
-        dlg.add_response("join", "Грати");
+        dlg.add_response("cancel", &tr("Скасувати"));
+        dlg.add_response("join", &tr("Грати"));
         dlg.set_response_appearance("join", adw::ResponseAppearance::Suggested);
 
         let ctx = self.ctx.clone();
@@ -704,7 +759,7 @@ impl DiscoverView {
                             }))
                             .await
                         {
-                            ctx.show_toast(&err);
+                            ctx.show_error(&err);
                         } else {
                             ctx.refresh_library();
                         }
@@ -743,6 +798,7 @@ impl DiscoverView {
 
             for profile in profiles {
                 let row = adw::ActionRow::builder()
+                    .use_markup(false)
                     .title(&profile.name)
                     .subtitle(&format!("{} · {}", profile.version, crate::views::loader_display_name(&profile.loader)))
                     .build();
@@ -830,7 +886,7 @@ impl DiscoverView {
                                             this.ctx.refresh_library();
                                         }
                                         Err(err) => {
-                                            this.ctx.show_toast(&err);
+                                            this.ctx.show_error(&err);
                                             btn_u.set_sensitive(true);
                                             btn_u.set_label(&tr("Встановити"));
                                         }
@@ -852,7 +908,7 @@ impl DiscoverView {
                                     );
                                 }
                                 Err(err) => {
-                                    this.ctx.show_toast(&err);
+                                    this.ctx.show_error(&err);
                                     btn_u.set_sensitive(true);
                                     btn_u.set_label(&tr("Встановити"));
                                 }
@@ -933,6 +989,7 @@ impl DiscoverView {
                                 format!("{} · MC {}", v.channel, v.game_versions.join(", "))
                             };
                             let row = adw::ActionRow::builder()
+                                .use_markup(false)
                                 .title(&v.name)
                                 .subtitle(&sub)
                                 .build();
@@ -970,16 +1027,14 @@ impl DiscoverView {
                                         .await
                                     {
                                         Ok(_) => {
-                                            ctx.show_toast(&format!(
-                                                "Встановлення «{pname}» ({ver_name}) додано в чергу."
-                                            ));
+                                            ctx.show_toast(&tr_args("Встановлення «{0}» ({1}) додано в чергу.", &[&pname, &ver_name]));
                                             ctx.open_queue();
                                             ctx.refresh_library();
                                             if let Some(d) = dlg_w.upgrade() {
                                                 d.close();
                                             }
                                         }
-                                        Err(err) => ctx.show_toast(&err),
+                                        Err(err) => ctx.show_error(&err),
                                     }
                                 });
                             });
@@ -989,11 +1044,12 @@ impl DiscoverView {
                     }
                     Ok(_) => {
                         let empty = adw::ActionRow::builder()
+                            .use_markup(false)
                             .title(&tr("Сумісні версії не знайдено"))
                             .build();
                         ver_list.append(&empty);
                     }
-                    Err(err) => ctx.show_toast(&err),
+                    Err(err) => ctx.show_error(&err),
                 }
             });
         }
@@ -1032,6 +1088,7 @@ impl DiscoverView {
                 format!("{} · MC {}", v.channel, v.game_versions.join(", "))
             };
             let row = adw::ActionRow::builder()
+                .use_markup(false)
                 .title(&v.name)
                 .subtitle(&sub)
                 .build();
@@ -1088,7 +1145,7 @@ impl DiscoverView {
                         Err(err) => {
                             b.set_sensitive(true);
                             b.set_label(&tr("Встановити"));
-                            ctx.show_toast(&err);
+                            ctx.show_error(&err);
                         }
                     }
                 });

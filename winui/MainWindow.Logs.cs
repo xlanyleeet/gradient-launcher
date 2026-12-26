@@ -22,6 +22,7 @@ public sealed partial class MainWindow
 
     private static readonly ArchivedLog liveLog = new("", "Live");
     private string? logProfileId;
+    private bool fillingLogPicker;
     private ArchivedLog? displayedLog;
     private string? crashActionKind;
     private string? crashModHint;
@@ -30,8 +31,8 @@ public sealed partial class MainWindow
 
     private async void LogChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (ready && SelectedProfile is { } profile && Equals(Details.SelectedItem, LogTab))
-            await Run(() => LoadLog(profile));
+        if (ready && !fillingLogPicker && SelectedProfile is { } profile && Equals(Details.SelectedItem, LogTab))
+            await Run(() => LoadLog(profile), waitForCore: true);
     }
 
     private async Task LoadLog(Profile profile)
@@ -43,8 +44,13 @@ public sealed partial class MainWindow
                 ? LogPicker.SelectedItem as ArchivedLog : null;
             var logs = await core.Call<ArchivedLog[]>(new { method = "log_history", id = profile.id });
             if (SelectedProfile?.id != profile.id || !Equals(Details.SelectedItem, LogTab)) return;
-            LogPicker.ItemsSource = logs.Prepend(liveLog).ToArray();
-            LogPicker.SelectedItem = logs.FirstOrDefault(log => log == previous) ?? liveLog;
+            fillingLogPicker = true;
+            try
+            {
+                LogPicker.ItemsSource = logs.Prepend(liveLog).ToArray();
+                LogPicker.SelectedItem = logs.FirstOrDefault(log => log == previous) ?? liveLog;
+            }
+            finally { fillingLogPicker = false; }
             LogPicker.IsEnabled = true;
             logProfileId = key;
             displayedLog = null;
@@ -59,7 +65,7 @@ public sealed partial class MainWindow
         {
             rawLog = output ?? "";
             var hasContent = !string.IsNullOrWhiteSpace(rawLog);
-            RenderFilteredLog(autoScroll: source == liveLog);
+            RenderFilteredLog(autoScroll: source == liveLog, newSource: displayedLog != source);
             AnalyzeCrashButton.IsEnabled = hasContent;
             UploadLogButton.IsEnabled = hasContent;
             ClearLogsButton.IsEnabled = !profile.running;
@@ -91,9 +97,11 @@ public sealed partial class MainWindow
         if (ready) RenderFilteredLog(autoScroll: false);
     }
 
-    private void RenderFilteredLog(bool autoScroll = false)
+    private void RenderFilteredLog(bool autoScroll = false, bool newSource = false)
     {
         if (GameLog is null || LogSearchBox is null || LogLevelPicker is null) return;
+        // Хто відгорнув лог угору, той його читає: повертаємо в кінець лише тих, хто вже там.
+        var follow = newSource || LogScroll.VerticalOffset >= LogScroll.ScrollableHeight - 24;
         if (string.IsNullOrWhiteSpace(rawLog))
         {
             GameLog.Text = Tr("Лог порожній.");
@@ -124,8 +132,11 @@ public sealed partial class MainWindow
             var filtered = string.Join("\n", lines);
             GameLog.Text = string.IsNullOrWhiteSpace(filtered) ? Tr("Нічого не знайдено.") : filtered;
         }
-        if (autoScroll && LogAutoScrollToggle.IsChecked == true && Equals(Details.SelectedItem, LogTab))
-            LibraryPage.ChangeView(null, LibraryPage.ScrollableHeight, null, true);
+        if (autoScroll && follow && LogAutoScrollToggle.IsChecked == true && Equals(Details.SelectedItem, LogTab))
+        {
+            LogScroll.UpdateLayout();
+            LogScroll.ChangeView(null, LogScroll.ScrollableHeight, null, true);
+        }
     }
 
     private async void ClearLogsClick(object sender, RoutedEventArgs e)

@@ -14,13 +14,14 @@ namespace Gradient;
 
 public sealed partial class MainWindow : Window
 {
-    public sealed record Profile(string id, string name, string version, string loader, string? last_played, bool running, bool quarantined, string? icon, ulong play_seconds = 0, bool is_modpack = false)
+    public sealed record Profile(string id, string name, string version, string loader, string? last_played, bool running, bool quarantined, string? icon, ulong play_seconds = 0, bool is_modpack = false, long? last_played_at = null)
     {
         public bool ShowPlayTime { get; init; }
         public string GameLabel => ShowPlayTime
             ? $"{loader} {version} · {Tr("Час гри: {0} хв", play_seconds / 60)}"
             : $"{loader} {version}";
         public BitmapImage? IconSource => GetCachedProfileIcon(icon);
+        public Visibility PlaceholderVisibility => IconSource is null ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private static readonly Dictionary<string, BitmapImage> ProfileIconCache = new(StringComparer.OrdinalIgnoreCase);
@@ -42,6 +43,7 @@ public sealed partial class MainWindow : Window
     private TrayIcon? trayIcon;
     private CancellationTokenSource? libraryDebounceCts;
     private CancellationTokenSource? logDebounceCts;
+    private bool liveLogRefreshPending;
     private Profile[] library = [];
     private Job[] jobs = [];
     private string? selectedProfileId;
@@ -94,6 +96,8 @@ public sealed partial class MainWindow : Window
         WindowTitleBar.SizeChanged += (_, _) => UpdateTitleBar();
         BackButton.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => UpdateTitleBar());
         OfflineBadge.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => UpdateTitleBar());
+        // Видимість змінюється раніше, ніж позначка отримує розмір, тож місце для неї рахуємо і після розкладки.
+        OfflineBadge.SizeChanged += (_, _) => UpdateTitleBar();
         BackButton.PointerEntered += (_, _) => AnimatedIcon.SetState(BackArrow, "PointerOver");
         BackButton.PointerExited += (_, _) => AnimatedIcon.SetState(BackArrow, "Normal");
         BackButton.AddHandler(UIElement.PointerPressedEvent,
@@ -135,7 +139,7 @@ public sealed partial class MainWindow : Window
             presenter.PreferredMinimumHeight = 600;
         }
         core.EventReceived += OnCoreEvent;
-        AppWindow.Closing += (_, args) =>
+        AppWindow.Closing += (sender, args) =>
         {
             if (!forceClose && HasActiveWork)
             {
@@ -143,6 +147,12 @@ public sealed partial class MainWindow : Window
                 closeWhenIdle = true;
                 AppWindow.Hide();
                 trayIcon?.Show();
+                _ = FlushSettingsAsync();
+            }
+            else if (!forceClose && (pendingProfileSettings is not null || autoSaves.Any(save => save.Pending)))
+            {
+                args.Cancel = true;
+                _ = SaveProfileSettingsAndCloseAsync();
             }
         };
         Closed += (_, _) =>
@@ -164,6 +174,7 @@ public sealed partial class MainWindow : Window
             skinToastCts?.Cancel();
             skinToastCts?.Dispose();
             profileSettingsSaveTimer?.Stop();
+            foreach (var save in autoSaves) save.Cancel();
             ProfileIconCache.Clear();
             if (!busy) core.Dispose();
         };
@@ -180,7 +191,7 @@ public sealed partial class MainWindow : Window
             try { ApplyPreferences(await PreferenceCall<NativePreferences>(new { action = "read" })); }
             catch (IOException) { }
             await Update();
-        });
+        }, waitForCore: true);
         StartupProgress.Visibility = Visibility.Collapsed;
         started.TrySetResult();
         _ = RefreshAccountAvatarBackgroundAsync();
@@ -295,6 +306,19 @@ public sealed partial class MainWindow : Window
             severity = InfoBarSeverity.Error;
         }
 
+        // Банери є лише в бібліотеці та профілі. Деінде те саме повідомлення показує сповіщення,
+        // а сам статус очищується, щоб не з'явитися пізніше на сторінці, якої він не стосується.
+        var bannerVisible = LibraryHome.Visibility == Visibility.Visible || LibraryPage.Visibility == Visibility.Visible;
+        if (!bannerVisible)
+        {
+            ShowAppToast(text, severity);
+            Status.Text = "";
+            return;
+        }
+        // Прокручений профіль ховає банер над верхнім краєм.
+        if (severity == InfoBarSeverity.Error && LibraryPage.Visibility == Visibility.Visible && LibraryPage.VerticalOffset > 400)
+            ShowAppToast(text, severity);
+
         var title = severity == InfoBarSeverity.Error ? Tr("Помилка") : "";
         foreach (var banner in new[] { LibraryStatusBanner, ProfileStatusBanner })
         {
@@ -406,7 +430,7 @@ public sealed partial class MainWindow : Window
                     if (incoming.status is "succeeded" or "failed" or "canceled" or "interrupted")
                     {
                         var targetName = incoming.instance_id is { } id
-                            ? library.FirstOrDefault(p => p.id == id)?.name ?? id
+                            ? library.FirstOrDefault(p => p.id == id)?.name ?? Tr("Завдання встановлення")
                             : Tr("Модпак");
                         if (incoming.status == "succeeded")
                         {
@@ -446,13 +470,16 @@ public sealed partial class MainWindow : Window
         _ = DebounceAsync(100, cts.Token, () => Run(Update, waitForCore: true));
     }
 
+    // Оновлює лог не частіше ніж раз на 150 мс. Нові події не відкладають уже заплановане
+    // оновлення: інакше лог завмирав би, поки гра пише без пауз.
     private void ScheduleLiveLogRefresh()
     {
-        logDebounceCts?.Cancel();
-        logDebounceCts?.Dispose();
-        var cts = logDebounceCts = new CancellationTokenSource();
-        _ = DebounceAsync(150, cts.Token, async () =>
+        if (liveLogRefreshPending) return;
+        liveLogRefreshPending = true;
+        logDebounceCts ??= new CancellationTokenSource();
+        _ = DebounceAsync(150, logDebounceCts.Token, async () =>
         {
+            liveLogRefreshPending = false;
             if (LibraryPage.Visibility == Visibility.Visible &&
                 Equals(Details.SelectedItem, LogTab) &&
                 SelectedProfile is { } profile &&
@@ -530,6 +557,28 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private readonly HashSet<string> activeActions = [];
+
+    // Дія користувача чекає на ядро, а не губиться. Повторний клік по тій самій дії,
+    // поки вона чекає або виконується, ігнорується. Без waitForCore дія йде паралельно:
+    // ядро обробляє запити одночасно, тож пауза чи зупинка не чекають на довгу операцію.
+    private async Task RunAction(string key, Func<Task> action, bool waitForCore = true)
+    {
+        if (closed || !activeActions.Add(key)) return;
+        try
+        {
+            if (waitForCore) await Run(action, waitForCore: true);
+            else await action();
+        }
+        catch (Exception error) when (!waitForCore)
+        {
+            if (closed) return;
+            if (error is CoreLockedException locked) ShowCoreLockedBanner(locked.Message);
+            else ShowAppToast(error.Message, InfoBarSeverity.Error);
+        }
+        finally { activeActions.Remove(key); }
+    }
+
     private void ShowCoreLockedBanner(string message)
     {
         CoreStatusBanner.Message = message;
@@ -573,17 +622,22 @@ public sealed partial class MainWindow : Window
     {
         var next = await core.Call<Profile[]>(new { method = "library" });
         HideCoreLockedBanner();
-        if (!library.SequenceEqual(next))
+        var libraryChanged = !libraryLoaded || !library.SequenceEqual(next);
+        if (libraryChanged)
         {
             ObserveGameWindows(next);
             library = next;
+            libraryLoaded = true;
             FilterProfiles();
         }
         await LoadSelected();
         var queue = await core.Call<Job[]>(new { method = "queue" });
-        if (jobs.SequenceEqual(queue) && Jobs.Children.Count > 0) return;
-        jobs = queue;
-        DrawJobs();
+        if (libraryChanged || !jobs.SequenceEqual(queue) || Jobs.Children.Count == 0)
+        {
+            jobs = queue;
+            DrawJobs();
+        }
+        // Кінець гри не змінює чергу, але лаунчер у треї має закритися й тоді.
         CloseIfIdle();
     }
 
@@ -609,13 +663,49 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    // Доки бібліотеку не завантажено, «порожня» означала б неправду.
+    private bool libraryLoaded;
+    private string libraryViewMode = "grid";
+
     private void FilterProfiles()
     {
         var ordered = library.OrderBy(p => p.name, StringComparer.CurrentCultureIgnoreCase).ToArray();
-        var filtered = ordered.Where(p => p.name.Contains(Search.Text, StringComparison.CurrentCultureIgnoreCase)).ToArray();
-        var cards = filtered.Select(profile => profile with { ShowPlayTime = extraPreferences?.show_play_time == true }).ToArray();
+        var query = Search.Text.Trim();
+        var loaderFilter = (LibraryLoaderFilter.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
+        var sortTag = (LibrarySort.SelectedItem as ComboBoxItem)?.Tag as string ?? "name_asc";
+
+        var matching = library.Where(p =>
+        {
+            if (!string.IsNullOrEmpty(query) &&
+                !p.name.Contains(query, StringComparison.CurrentCultureIgnoreCase) &&
+                !p.version.Contains(query, StringComparison.CurrentCultureIgnoreCase) &&
+                !p.loader.Contains(query, StringComparison.CurrentCultureIgnoreCase))
+                return false;
+
+            return loaderFilter switch
+            {
+                "all" => true,
+                "modpack" => p.is_modpack,
+                _ => string.Equals(p.loader, loaderFilter, StringComparison.OrdinalIgnoreCase),
+            };
+        });
+
+        var sorted = sortTag switch
+        {
+            "name_desc" => matching.OrderByDescending(p => p.name, StringComparer.CurrentCultureIgnoreCase),
+            "last_played" => matching.OrderByDescending(p => p.last_played_at ?? 0)
+                .ThenBy(p => p.name, StringComparer.CurrentCultureIgnoreCase),
+            "playtime" => matching.OrderByDescending(p => p.play_seconds)
+                .ThenBy(p => p.name, StringComparer.CurrentCultureIgnoreCase),
+            _ => matching.OrderBy(p => p.name, StringComparer.CurrentCultureIgnoreCase),
+        };
+
+        var cards = sorted.Select(profile => profile with { ShowPlayTime = extraPreferences?.show_play_time == true }).ToArray();
         LibraryCards.ItemsSource = cards;
         CompactLibrary.ItemsSource = cards;
+        LibraryTiles.ItemsSource = cards;
+        LibraryCountText.Text = Tr("Знайдено профілів: {0}", cards.Length);
+        UpdateLibraryEmptyState(cards.Length);
         var sidebar = showAllProfiles ? ordered : ordered.Take(SidebarLimit).ToArray();
         MoreProfilesNavigation.Visibility = library.Length > SidebarLimit ? Visibility.Visible : Visibility.Collapsed;
         var moreLabel = Tr(showAllProfiles ? "Менше" : "Більше");
@@ -652,6 +742,57 @@ public sealed partial class MainWindow : Window
     {
         if (!ready) return;
         FilterProfiles();
+        // Поле стоїть у заголовку на всіх сторінках, а результати видно лише в бібліотеці.
+        if (e.Reason == AutoSuggestionBoxTextChangeReason.UserInput && sender.Text.Trim().Length > 0 &&
+            LibraryHome.Visibility != Visibility.Visible)
+            ShowLibrary();
+    }
+
+    private void UpdateLibraryEmptyState(int found)
+    {
+        LibraryEmptyState.Visibility = libraryLoaded && found == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var empty = library.Length == 0;
+        LibraryEmptyIcon.Glyph = empty ? "\uE8F1" : "\uE721";
+        LibraryEmptyTitle.Text = Tr(empty ? "Бібліотека порожня" : "Нічого не знайдено");
+        LibraryEmptyDescription.Text = Tr(empty
+            ? "Створіть новий профіль Minecraft або імпортуйте модпак .mrpack."
+            : "Спробуйте змінити пошуковий запит або фільтри.");
+        LibraryEmptyAction.Content = Tr(empty ? "Додати профіль" : "Скинути фільтри");
+    }
+
+    private async void LibraryEmptyActionClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (library.Length == 0)
+            {
+                await ShowAddProfileDialogAsync();
+                return;
+            }
+            Search.Text = "";
+            LibraryLoaderFilter.SelectedIndex = 0;
+            FilterProfiles();
+        }
+        catch (Exception ex)
+        {
+            Program.WriteCrashLog("LibraryEmptyAction", ex);
+            ShowAppToast(ex.Message, InfoBarSeverity.Error);
+        }
+    }
+
+    private void LibraryFilterOrSortChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ready) return;
+        FilterProfiles();
+        var next = appearance with
+        {
+            LibraryFilter = (LibraryLoaderFilter.SelectedItem as ComboBoxItem)?.Tag as string ?? "all",
+            LibrarySort = (LibrarySort.SelectedItem as ComboBoxItem)?.Tag as string ?? "name_asc",
+        };
+        if (next == appearance) return;
+        appearance = next;
+        try { appearance.Save(); }
+        catch { }
     }
 
     private async Task LoadSelected()
@@ -706,6 +847,8 @@ public sealed partial class MainWindow : Window
             loadedContent = [];
             UpdateAllContentButton.Visibility = Visibility.Collapsed;
             ContentRows.Children.Clear();
+            ContentGrid.Children.Clear();
+            ContentCountText.Text = "";
             WorldRows.Children.Clear();
             AddModButton.IsEnabled = false;
             return;
@@ -789,7 +932,7 @@ public sealed partial class MainWindow : Window
         foreach (var job in jobs)
         {
             var targetName = job.instance_id is { } instanceId
-                ? library.FirstOrDefault(p => p.id == instanceId)?.name ?? instanceId
+                ? library.FirstOrDefault(p => p.id == instanceId)?.name ?? Tr("Завдання встановлення")
                 : Tr("Модпак");
             var statusLabel = InstallLabel(job.status);
             var phaseLabel = InstallLabel(job.phase);
@@ -882,15 +1025,15 @@ public sealed partial class MainWindow : Window
     private void AddAction(StackPanel row, Job job, string action, string label)
     {
         var button = new Button { Content = label };
-        button.Click += async (_, _) => await Run(async () =>
+        button.Click += async (_, _) => await RunAction($"job/{job.job_id}/{action}", async () =>
         {
             await core.Call<JsonElement>(new { method = "job", id = job.job_id, action });
-            await Update();
-        });
+            if (!closed) ScheduleLibraryRefresh();
+        }, waitForCore: false);
         row.Children.Add(button);
     }
 
-    private async void Refresh(object sender, RoutedEventArgs e) => await Run(async () =>
+    private async void Refresh(object sender, RoutedEventArgs e) => await RunAction("refresh", async () =>
     {
         coverId = null;
         sizeProfileId = null;
@@ -922,29 +1065,39 @@ public sealed partial class MainWindow : Window
 
     private async void Play(object sender, RoutedEventArgs e)
     {
-        if (SelectedProfile is not { } profile) return;
-        await Run(async () =>
+        if (SelectedProfile is { } profile) await ToggleGameAsync(profile);
+    }
+
+    private async Task ToggleGameAsync(Profile profile)
+    {
+        // Стан кнопки змінюється одразу, навіть якщо запуск чекає на іншу операцію ядра.
+        if (preparingProfileId == profile.id || stoppingProfileId == profile.id) return;
+        Status.Text = "";
+        var stop = profile.running;
+        if (stop) stoppingProfileId = profile.id;
+        else preparingProfileId = profile.id;
+        UpdatePlayButton(SelectedProfile);
+        try
         {
-            Status.Text = "";
-            if (profile.running)
-                stoppingProfileId = profile.id;
-            else
-                preparingProfileId = profile.id;
-            UpdatePlayButton(SelectedProfile);
-            try
+            await RunAction($"{(stop ? "stop" : "play")}/{profile.id}", async () =>
             {
-                await core.Call<JsonElement>(new { method = profile.running ? "stop" : "play", id = profile.id });
+                await core.Call<JsonElement>(new { method = stop ? "stop" : "play", id = profile.id });
+                if (closed) return;
+                if (stop)
+                {
+                    ScheduleLibraryRefresh();
+                    return;
+                }
                 if (preparingProfileId == profile.id) preparingProfileId = null;
-                if (stoppingProfileId == profile.id) stoppingProfileId = null;
                 await Update();
-            }
-            finally
-            {
-                if (preparingProfileId == profile.id) preparingProfileId = null;
-                if (stoppingProfileId == profile.id) stoppingProfileId = null;
-                UpdatePlayButton(SelectedProfile);
-            }
-        });
+            }, waitForCore: !stop);
+        }
+        finally
+        {
+            if (!stop && preparingProfileId == profile.id) preparingProfileId = null;
+            if (stop && stoppingProfileId == profile.id) stoppingProfileId = null;
+            if (!closed) UpdatePlayButton(SelectedProfile);
+        }
     }
 
     private async void Import(object sender, RoutedEventArgs e)
@@ -1276,24 +1429,30 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    // Останній відкритий профіль лишається вибраним і на інших сторінках,
+    // тому файл додається, лише коли видно сторінку самого профілю.
+    private Profile? DropTargetProfile()
+    {
+        if (LibraryPage.Visibility != Visibility.Visible && ProfileSettingsPage.Visibility != Visibility.Visible)
+        {
+            ShowAppToast(Tr("Відкрийте профіль, щоб додати .jar або .zip."), InfoBarSeverity.Warning);
+            return null;
+        }
+        if (SelectedProfile is { running: false, quarantined: false } profile) return profile;
+        ShowAppToast(Tr("Виберіть зупинений профіль, щоб додати файл."), InfoBarSeverity.Warning);
+        return null;
+    }
+
     private async Task AddDroppedContentAsync(string path, string kind)
     {
-        if (SelectedProfile is not { running: false, quarantined: false } profile)
-        {
-            Status.Text = Tr("Виберіть зупинений профіль, щоб додати файл.");
-            return;
-        }
+        if (DropTargetProfile() is not { } profile) return;
         await Run(() => ApplyProfileChange(new { method = "add_content", id = profile.id, path, kind },
             Tr("Файл додано до профілю.")), waitForCore: true);
     }
 
     private async Task AddDroppedZipAsync(string path, string fileName)
     {
-        if (SelectedProfile is not { running: false, quarantined: false } profile)
-        {
-            Status.Text = Tr("Виберіть зупинений профіль, щоб додати файл.");
-            return;
-        }
+        if (DropTargetProfile() is not { } profile) return;
         await Run(async () =>
         {
             var picker = new ComboBox

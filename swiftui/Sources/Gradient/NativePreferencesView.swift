@@ -54,6 +54,8 @@ struct NativePreferencesView: View {
     @State private var values: NativePreferences?
     @State private var environment = ""
     @State private var status = ""
+    // Текст останньої помилки: лише він показується червоним, а не будь-який статус.
+    @State private var failure = ""
     @State private var busy = false
 
     var body: some View {
@@ -65,7 +67,7 @@ struct NativePreferencesView: View {
                 Button(tr("Зберегти")) { Task { await save() } }
                     .disabled(busy)
             }
-            if !status.isEmpty { Text(status).foregroundStyle(.red) }
+            if !status.isEmpty { Text(status).foregroundStyle(status == failure ? Color.red : Color.secondary) }
         }
         .formStyle(.grouped)
         .task {
@@ -74,7 +76,10 @@ struct NativePreferencesView: View {
                 let loaded = try await PreferenceBridge.call(core, "read", as: NativePreferences.self)
                 environment = loaded.custom_env_vars.map { $0.joined(separator: "=") }.joined(separator: "\n")
                 values = loaded
-            } catch { status = error.localizedDescription }
+            } catch {
+                failure = error.localizedDescription
+                status = failure
+            }
         }
     }
 
@@ -134,7 +139,8 @@ struct NativePreferencesView: View {
             $0.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
         }
         guard values.custom_env_vars.allSatisfy({ $0.count == 2 }) else {
-            status = tr("Змінні середовища · NAME=VALUE")
+            failure = tr("Змінні середовища · NAME=VALUE")
+            status = failure
             return
         }
         busy = true
@@ -143,7 +149,10 @@ struct NativePreferencesView: View {
             _ = try await PreferenceBridge.call(core, "save", values: values, as: EmptyReply.self)
             NotificationCenter.default.post(name: PreferenceBridge.didSave, object: nil)
             status = tr("Налаштування збережено.")
-        } catch { status = error.localizedDescription }
+        } catch {
+            failure = error.localizedDescription
+            status = failure
+        }
     }
 }
 
@@ -166,6 +175,8 @@ struct StoragePreferencesView: View {
     @State private var usage: Usage?
     @State private var limit = ""
     @State private var status = ""
+    // Текст останньої помилки: лише він показується червоним, а не будь-який статус.
+    @State private var failure = ""
     @State private var busy = false
 
     var body: some View {
@@ -196,7 +207,7 @@ struct StoragePreferencesView: View {
                     .foregroundStyle(.secondary)
             }
             if busy { ProgressView().controlSize(.small) }
-            if !status.isEmpty { Text(status).foregroundStyle(.red) }
+            if !status.isEmpty { Text(status).foregroundStyle(status == failure ? Color.red : Color.secondary) }
         }
         .formStyle(.grouped)
         .disabled(busy)
@@ -204,7 +215,10 @@ struct StoragePreferencesView: View {
             do {
                 locations = try await PreferenceBridge.call(core, "locations", as: Locations.self)
                 try await refreshUsage()
-            } catch { status = error.localizedDescription }
+            } catch {
+                failure = error.localizedDescription
+                status = failure
+            }
         }
     }
 
@@ -274,7 +288,10 @@ struct StoragePreferencesView: View {
             do {
                 try await operation()
                 if status.isEmpty { status = tr("Дію виконано.") }
-            } catch { status = error.localizedDescription }
+            } catch {
+                failure = error.localizedDescription
+                status = failure
+            }
         }
     }
 }

@@ -154,6 +154,34 @@ pub(crate) async fn add_instance_recent_playtime(
     Ok(())
 }
 
+/// Додає час гри лише до місцевого лічильника, без надсилання в аналітику Modrinth.
+pub(crate) async fn add_instance_local_playtime(
+    instance_id: &str,
+    seconds: u64,
+    pool: &SqlitePool,
+) -> crate::Result<()> {
+    if seconds == 0 {
+        return Ok(());
+    }
+
+    sqlx::query(
+        "
+		UPDATE instances
+		SET
+			submitted_time_played = MAX(submitted_time_played, 0) + ?,
+			modified = ?
+		WHERE id = ?
+		",
+    )
+    .bind(playtime_to_storage(seconds, "submitted_time_played")?)
+    .bind(Utc::now().timestamp())
+    .bind(instance_id)
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
 pub(crate) async fn mark_instance_playtime_submitted(
     instance_id: &str,
     recent_time_played: u64,

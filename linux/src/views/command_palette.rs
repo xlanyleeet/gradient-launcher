@@ -4,7 +4,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use serde_json::json;
 
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_args};
 use crate::views::settings::open_settings_window;
 use crate::views::whats_new::open_whats_new_window;
 use crate::views::AppContext;
@@ -77,8 +77,9 @@ pub fn open_command_palette(ctx: &AppContext) {
                     && !profiles.is_empty()
                 {
                     let row = adw::ActionRow::builder()
-                        .title(&format!("Вставити й підключитись: {addr}"))
-                        .subtitle(&format!("Через профіль «{}»", profiles[0].name))
+                        .use_markup(false)
+                        .title(tr_args("Вставити й підключитись: {0}", &[&addr]))
+                        .subtitle(tr_args("Через профіль «{0}»", &[&profiles[0].name]))
                         .activatable(true)
                         .build();
                     row.add_prefix(&gtk4::Image::from_icon_name("network-server-symbolic"));
@@ -100,7 +101,7 @@ pub fn open_command_palette(ctx: &AppContext) {
                                 }))
                                 .await
                             {
-                                ctx.show_toast(&err);
+                                ctx.show_error(&err);
                             } else {
                                 ctx.refresh_library();
                                 if let Some(d) = dlg_w.upgrade() {
@@ -122,13 +123,14 @@ pub fn open_command_palette(ctx: &AppContext) {
                     continue;
                 }
                 let row = adw::ActionRow::builder()
+                    .use_markup(false)
                     .title(&p.name)
                     .subtitle(&format!("{} · {}", p.version, p.loader))
                     .activatable(true)
                     .build();
                 row.add_prefix(&gtk4::Image::from_icon_name("applications-games-symbolic"));
 
-                let play_btn = gtk4::Button::with_label(if p.running { "Зупинити" } else { "Грати" });
+                let play_btn = gtk4::Button::with_label(&tr(if p.running { "Зупинити" } else { "Грати" }));
                 play_btn.set_valign(Align::Center);
                 if !p.running {
                     play_btn.add_css_class("suggested-action");
@@ -148,7 +150,7 @@ pub fn open_command_palette(ctx: &AppContext) {
                             .call::<serde_json::Value>(json!({ "method": method, "id": pid }))
                             .await
                         {
-                            ctx.show_toast(&err);
+                            ctx.show_error(&err);
                         }
                         ctx.refresh_library();
                         if let Some(d) = dlg_w.upgrade() {
@@ -180,12 +182,14 @@ pub fn open_command_palette(ctx: &AppContext) {
                 ("Що нового", "whats_new"),
             ];
             for (title, target) in nav_items {
+                let title = tr(title);
                 if !q.is_empty() && !title.to_lowercase().contains(&q) {
                     continue;
                 }
                 let row = adw::ActionRow::builder()
+                    .use_markup(false)
                     .title(title)
-                    .subtitle("Перейти до розділу")
+                    .subtitle(tr("Перейти до розділу"))
                     .activatable(true)
                     .build();
                 let ctx_n = ctx.clone();

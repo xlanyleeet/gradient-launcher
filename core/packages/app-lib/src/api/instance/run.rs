@@ -347,6 +347,31 @@ pub async fn kill(instance_id: &str) -> crate::Result<()> {
     Ok(())
 }
 
+/// Записує дату запуску гри, яку запустив не `process_manager` (наприклад, Horizon).
+pub async fn record_external_launch(instance_id: &str) -> crate::Result<()> {
+    let state = State::get().await?;
+    crate::state::instances::commands::set_instance_last_played(
+        instance_id,
+        chrono::Utc::now(),
+        &state.pool,
+    )
+    .await
+}
+
+/// Додає час гри, яку запустив не `process_manager`.
+pub async fn record_external_playtime(
+    instance_id: &str,
+    seconds: u64,
+) -> crate::Result<()> {
+    let state = State::get().await?;
+    crate::state::instances::commands::add_instance_local_playtime(
+        instance_id,
+        seconds,
+        &state.pool,
+    )
+    .await
+}
+
 #[tracing::instrument]
 pub async fn try_update_playtime_by_instance_id(
     instance_id: &str,

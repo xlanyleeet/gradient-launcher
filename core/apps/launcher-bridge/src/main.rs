@@ -135,6 +135,9 @@ enum Request {
     },
     UpdateAllContent {
         id: String,
+        /// Чи дозволив користувач змінювати стандартний контент модпака.
+        #[serde(default)]
+        include_pack: bool,
     },
     ModpackVersions {
         id: String,
@@ -566,6 +569,67 @@ async fn require_stopped(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Єдиний шлях запуску гри: під блокуванням профілю та з урахуванням Horizon.
+async fn launch_game(
+    id: &str,
+    quick_play: Option<horizon::QuickPlay>,
+) -> Result<()> {
+    horizon::load_profiles_if_needed().await?;
+    let lock = instance_lock(id).await;
+    let _guard = lock.lock().await;
+    require_stopped(id).await?;
+    if horizon::is_horizon_profile(id) {
+        let profile = instance::get(id).await?.ok_or("Профіль не знайдено.")?;
+        return horizon::launch_profile(id, &profile, quick_play).await;
+    }
+    let target = match quick_play {
+        None => instance::QuickPlayType::None,
+        Some(horizon::QuickPlay::World(world)) => instance::QuickPlayType::Singleplayer(world),
+        Some(horizon::QuickPlay::Server(address)) => instance::QuickPlayType::Server(
+            theseus::server_address::ServerAddress::Unresolved(address),
+        ),
+    };
+    Box::pin(instance::run(id, target)).await?;
+    Ok(())
+}
+
+/// Контент, що належить модпаку: інтерфейс показує його захищеним.
+fn is_pack_default(item: &theseus::data::ContentItem) -> bool {
+    item.file_path.is_empty()
+        || matches!(
+            item.source_kind.map(|kind| kind.as_str()),
+            Some("modrinth_modpack" | "imported_modpack" | "shared_instance" | "server_project")
+        )
+}
+
+/// Версії завантажувача для версії гри; порожньо, якщо він її не підтримує.
+fn loader_version_ids(manifest: &theseus::metadata::Manifest, game_version: &str) -> Vec<String> {
+    // Fabric і Quilt тримають спільний список в окремому записі-заповнювачі.
+    const SHARED_ENTRY: &str = "${modrinth.gameVersion}";
+    let loaders_of = |id: &str| {
+        let entry = manifest.game_versions.iter().find(|v| v.id == id)?;
+        if !entry.loaders.is_empty() {
+            return Some(entry.loaders.as_slice());
+        }
+        let group_id = entry.version_group.as_deref()?;
+        manifest
+            .version_groups
+            .iter()
+            .find(|group| group.id == group_id)
+            .map(|group| group.loaders.as_slice())
+    };
+    if !manifest.game_versions.iter().any(|v| v.id == game_version) {
+        return Vec::new();
+    }
+    loaders_of(game_version)
+        .or_else(|| loaders_of(SHARED_ENTRY))
+        .unwrap_or(&[])
+        .iter()
+        .take(100)
+        .map(|v| v.id.clone())
+        .collect()
+}
+
 enum LoaderChoice {
     Theseus(theseus::data::ModLoader),
     Horizon,
@@ -743,7 +807,6 @@ async fn handle(
     request: Request,
     login: &tokio::sync::Mutex<PendingLogin>,
     shutting_down: &AtomicBool,
-    out_tx: &tokio::sync::mpsc::Sender<Value>,
 ) -> Result<Value> {
     let _update_gate = if starts_new_work(&request) {
         let guard = UPDATE_GATE.read().await;
@@ -968,10 +1031,10 @@ async fn handle(
         }
         Request::UpdateContent { id, path } => {
             require_stopped(&id).await?;
-            instance::update_project(&id, &path, None).await?;
-            Value::Null
+            // Файл оновленого контенту зазвичай має іншу назву: клієнтам потрібен новий шлях.
+            json!(instance::update_project(&id, &path, None).await?)
         }
-        Request::UpdateAllContent { id } => {
+        Request::UpdateAllContent { id, include_pack } => {
             require_stopped(&id).await?;
             let items = instance::get_content_items(&id, None).await?;
             let mut updated = 0u32;
@@ -979,6 +1042,7 @@ async fn handle(
             let mut errors: Vec<Value> = Vec::new();
             for item in items {
                 if item.has_update
+                    && (include_pack || !is_pack_default(&item))
                     && !item.locked
                     && item.synced_pack.is_none()
                     && !item.file_path.is_empty()
@@ -1289,29 +1353,7 @@ async fn handle(
                         return Ok(json!([]));
                     }
                     let manifest = theseus::metadata::get_loader_versions(loader.as_str()).await?;
-                    let loaders = if let Some(entry) = manifest.game_versions.iter().find(|v| v.id == game_version) {
-                        if !entry.loaders.is_empty() {
-                            entry.loaders.as_slice()
-                        } else if let Some(group_id) = entry.version_group.as_deref() {
-                            manifest
-                                .version_groups
-                                .iter()
-                                .find(|group| group.id == group_id)
-                                .map(|group| group.loaders.as_slice())
-                                .unwrap_or(&[])
-                        } else {
-                            &[]
-                        }
-                    } else {
-                        manifest
-                            .game_versions
-                            .iter()
-                            .find(|v| !v.loaders.is_empty())
-                            .map(|v| v.loaders.as_slice())
-                            .unwrap_or(&[])
-                    };
-                    let ids: Vec<_> = loaders.iter().take(100).map(|v| v.id.clone()).collect();
-                    json!(ids)
+                    json!(loader_version_ids(&manifest, &game_version))
                 }
             }
         }
@@ -1424,6 +1466,8 @@ async fn handle(
                     "version": entry.applied_content_set.game_version,
                     "loader": if is_hz { json!("horizon") } else { json!(entry.applied_content_set.loader) },
                     "last_played": profile.last_played.map(local_date),
+                    // Точний час для сортування: у даті немає порядку в межах дня.
+                    "last_played_at": profile.last_played.map(|date| date.timestamp()),
                     "play_seconds": profile.submitted_time_played.saturating_add(profile.recent_time_played),
                     "running": is_running,
                     "quarantined": entry.quarantined,
@@ -1493,20 +1537,7 @@ async fn handle(
             Value::Null
         }
         Request::Play { id } => {
-            horizon::load_profiles_if_needed().await?;
-            let lock = instance_lock(&id).await;
-            let _guard = lock.lock().await;
-            if !process::get_by_instance_id(&id).await?.is_empty() || horizon::is_running(&id).await {
-                return Err(
-                    "Minecraft is already running for this profile".into()
-                );
-            }
-            if horizon::is_horizon_profile(&id) {
-                let profile = instance::get(&id).await?.ok_or("Профіль не знайдено.")?;
-                horizon::launch_profile(&id, &profile, out_tx.clone()).await?;
-            } else {
-                Box::pin(instance::run(&id, instance::QuickPlayType::None)).await?;
-            }
+            launch_game(&id, None).await?;
             Value::Null
         }
         Request::Stop { id } => {
@@ -1557,6 +1588,7 @@ async fn handle(
             }
             items.sort_by_cached_key(|item| item.file_name.to_lowercase());
             json!(items.into_iter().map(|item| {
+                let pack_default = is_pack_default(&item);
                 let can_choose_version = item.project_type == theseus::data::ProjectType::Mod
                     && item.project.is_some() && !item.locked && item.synced_pack.is_none();
                 let name = item.project.map(|project| project.title)
@@ -1574,8 +1606,7 @@ async fn handle(
                     "locked": item.locked,
                     "has_update": item.has_update,
                     "synced": item.synced_pack.is_some(),
-                    "pack_default": item.file_path.is_empty() || matches!(item.source_kind.map(|kind| kind.as_str()),
-                        Some("modrinth_modpack" | "imported_modpack" | "shared_instance" | "server_project")),
+                    "pack_default": pack_default,
                     "kind": item.project_type,
                     "can_choose_version": can_choose_version,
                 })
@@ -1651,26 +1682,19 @@ async fn handle(
             Value::Null
         }
         Request::JoinServer { id, server } => {
-            require_stopped(&id).await?;
             let (_, address, _) = find_server(&id, &server, false).await?;
-            Box::pin(instance::run(&id, instance::QuickPlayType::Server(
-                theseus::server_address::ServerAddress::Unresolved(address)
-            ))).await?;
+            launch_game(&id, Some(horizon::QuickPlay::Server(address))).await?;
             Value::Null
         }
         Request::JoinServerAddress { id, address } => {
-            require_stopped(&id).await?;
             let address = address.trim().to_owned();
             theseus::server_address::parse_server_address(&address)?;
-            Box::pin(instance::run(&id, instance::QuickPlayType::Server(
-                theseus::server_address::ServerAddress::Unresolved(address)
-            ))).await?;
+            launch_game(&id, Some(horizon::QuickPlay::Server(address))).await?;
             Value::Null
         }
         Request::OpenWorld { id, world } => {
-            require_stopped(&id).await?;
             let world = local_world(&id, &world).await?;
-            Box::pin(instance::run(&id, instance::QuickPlayType::Singleplayer(world.world_id().to_owned()))).await?;
+            launch_game(&id, Some(horizon::QuickPlay::World(world.world_id().to_owned()))).await?;
             Value::Null
         }
         Request::BackupWorld { id, world } => {
@@ -1825,6 +1849,7 @@ where
 
     let event_tx = out_tx.clone();
     let mut events = event_state.subscribe();
+    let mut horizon_events = horizon::subscribe();
     let forwarder = tokio::spawn(async move {
         let mut log_throttles: HashMap<String, Instant> = HashMap::new();
         let mut pending_logs: HashSet<String> = HashSet::new();
@@ -1887,6 +1912,22 @@ where
                         } else if event_tx.send(value).await.is_err() {
                             break;
                         }
+                    }
+                }
+                res = horizon_events.recv() => {
+                    let value = match res {
+                        Ok(value) => value,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            json!({ "event": "instance", "instance_id": "" })
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    };
+                    if value["event"] == "log" {
+                        if event_tx.try_send(value).is_err() && event_tx.is_closed() {
+                            break;
+                        }
+                    } else if event_tx.send(value).await.is_err() {
+                        break;
                     }
                 }
                 _ = flush_tick.tick(), if !pending_logs.is_empty() => {
@@ -1993,7 +2034,7 @@ where
                         .and_then(|value| value.as_u64());
                     match serde_json::from_value::<Request>(raw) {
                         Ok(request) => {
-                            Box::pin(handle(request, &login, &shutting_down, &out_tx_worker)).await
+                            Box::pin(handle(request, &login, &shutting_down)).await
                         }
                         Err(error) => Err(error.into()),
                     }
@@ -2121,6 +2162,30 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loader_versions_match_the_requested_game_version() {
+        let loader = |id: &str| json!({ "id": id, "url": "", "stable": true });
+        // Fabric: спільний список у записі-заповнювачі.
+        let fabric = serde_json::from_value(json!({ "gameVersions": [
+            { "id": "${modrinth.gameVersion}", "stable": true, "loaders": [loader("0.20.1")] },
+            { "id": "1.21", "stable": true, "loaders": [] },
+        ] })).unwrap();
+        assert_eq!(loader_version_ids(&fabric, "1.21"), ["0.20.1"]);
+        assert!(loader_version_ids(&fabric, "1.2.5").is_empty());
+
+        // Forge: власний список або група версій.
+        let forge = serde_json::from_value(json!({
+            "gameVersions": [
+                { "id": "1.20.1", "stable": true, "loaders": [loader("47.4.0")] },
+                { "id": "1.21", "stable": true, "versionGroup": "g", "loaders": [] },
+            ],
+            "versionGroups": [{ "id": "g", "loaders": [loader("51.0.0")] }],
+        })).unwrap();
+        assert_eq!(loader_version_ids(&forge, "1.20.1"), ["47.4.0"]);
+        assert_eq!(loader_version_ids(&forge, "1.21"), ["51.0.0"]);
+        assert!(loader_version_ids(&forge, "99.9").is_empty());
+    }
 
     #[test]
     fn jvm_args_roundtrip_preserves_spaces_and_quotes() {

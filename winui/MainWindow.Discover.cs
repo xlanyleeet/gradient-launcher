@@ -61,6 +61,11 @@ public sealed partial class MainWindow
     private uint? discoverOffset;
     private uint currentOffset;
     private double discoverScrollOffset;
+    private string discoverViewMode = "list";
+    private bool hasDiscoverHits;
+    private bool resettingDiscoverFilters;
+
+    private ListViewBase ActiveDiscoverResults => discoverViewMode == "grid" ? DiscoverResultsGrid : DiscoverResults;
 
     private static ScrollViewer? FindScrollViewer(DependencyObject element)
     {
@@ -105,6 +110,7 @@ public sealed partial class MainWindow
 
     private void ShowDiscoverPage()
     {
+        RememberPage("discover");
         var returningFromProject = ProjectPage.Visibility == Visibility.Visible;
         ProjectPage.Visibility = Visibility.Collapsed;
         SettingsPage.Visibility = Visibility.Collapsed;
@@ -119,8 +125,8 @@ public sealed partial class MainWindow
         DiscoverQuery.Focus(FocusState.Programmatic);
         if (returningFromProject)
         {
-            DiscoverResults.UpdateLayout();
-            FindScrollViewer(DiscoverResults)?.ChangeView(null, discoverScrollOffset, null, true);
+            ActiveDiscoverResults.UpdateLayout();
+            FindScrollViewer(ActiveDiscoverResults)?.ChangeView(null, discoverScrollOffset, null, true);
             AnimatePageEntrance(DiscoverPage);
         }
         else
@@ -132,6 +138,7 @@ public sealed partial class MainWindow
     private async Task OpenDiscover()
     {
         ShowDiscoverPage();
+        UpdateDiscoverFilters();
         var search = CurrentDiscoverSearch();
         if (discoverSearch != search)
             await SubmitDiscoverSearch();
@@ -150,8 +157,39 @@ public sealed partial class MainWindow
     private async void DiscoverSearch(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs e) =>
         await SubmitDiscoverSearch();
 
-    private async void DiscoverSearchClick(object sender, RoutedEventArgs e) =>
+    private void ApplyDiscoverViewMode(string mode, bool save)
+    {
+        var normalized = mode == "grid" ? "grid" : "list";
+        discoverViewMode = normalized;
+        DiscoverResults.Visibility = hasDiscoverHits && normalized == "list" ? Visibility.Visible : Visibility.Collapsed;
+        DiscoverResultsGrid.Visibility = hasDiscoverHits && normalized == "grid" ? Visibility.Visible : Visibility.Collapsed;
+        UpdateSegmentedControl(
+            (DiscoverListViewButton, DiscoverListViewIndicator, normalized == "list"),
+            (DiscoverGridViewButton, DiscoverGridViewIndicator, normalized == "grid"));
+        if (save && appearance.DiscoverViewMode != normalized)
+        {
+            appearance = appearance with { DiscoverViewMode = normalized };
+            try { appearance.Save(); }
+            catch { }
+        }
+    }
+
+    private void SetDiscoverListView(object sender, RoutedEventArgs e) => ApplyDiscoverViewMode("list", save: true);
+
+    private void SetDiscoverGridView(object sender, RoutedEventArgs e) => ApplyDiscoverViewMode("grid", save: true);
+
+    private async void DiscoverFilterChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ready || resettingDiscoverFilters || DiscoverPage.Visibility != Visibility.Visible) return;
         await SubmitDiscoverSearch();
+    }
+
+    private async void DiscoverGameVersionKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    {
+        if (e.Key != Windows.System.VirtualKey.Enter) return;
+        e.Handled = true;
+        await SubmitDiscoverSearch();
+    }
 
     private bool IsCurseForge => DiscoverSource.SelectedIndex == 1;
 
@@ -169,9 +207,60 @@ public sealed partial class MainWindow
         await SubmitDiscoverSearch();
     }
 
+    public sealed record DiscoverProfileOption(string Id, string Label);
+
+    private bool syncingDiscoverProfiles;
+    // Профіль, під сумісність з яким фільтрується каталог; null — без фільтра.
+    private string? discoverProfileId;
+    // Останній відкритий профіль, який уже підставлено у фільтр: ручний вибір лишається,
+    // доки користувач не відкриє інший профіль.
+    private string? discoverPresetId;
+
+    private string? DiscoverTargetProfile => DiscoverProfileFilter.Visibility == Visibility.Visible &&
+        DiscoverProfileFilter.SelectedItem is DiscoverProfileOption { Id.Length: > 0 } item ? item.Id : null;
+
+    private void RefreshDiscoverProfiles()
+    {
+        if (discoverPresetId != selectedProfileId)
+            discoverPresetId = discoverProfileId = selectedProfileId;
+        var applies = !IsCurseForge && discoverKind is not ("modpack" or "server");
+        var items = new List<DiscoverProfileOption> { new("", Tr("Для всіх профілів")) };
+        // Vanilla й Horizon не мають завантажувача модів, тож фільтрувати моди за ними нічим.
+        items.AddRange(library
+            .Where(profile => discoverKind != "mod" || profile.loader is not ("vanilla" or "horizon"))
+            .OrderBy(profile => profile.name, StringComparer.CurrentCultureIgnoreCase)
+            .Select(profile => new DiscoverProfileOption(profile.id, Tr("Для профілю: {0}", profile.name))));
+        syncingDiscoverProfiles = true;
+        try
+        {
+            // Метод викликається і з події самого списку, а замінювати його елементи в цей момент не можна.
+            if (DiscoverProfileFilter.ItemsSource is not DiscoverProfileOption[] shown || !shown.SequenceEqual(items))
+                DiscoverProfileFilter.ItemsSource = items.ToArray();
+            var index = Math.Max(0, items.FindIndex(item => item.Id == discoverProfileId));
+            if (DiscoverProfileFilter.SelectedIndex != index) DiscoverProfileFilter.SelectedIndex = index;
+        }
+        finally { syncingDiscoverProfiles = false; }
+        DiscoverProfileFilter.Visibility = applies ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void DiscoverProfileChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ready || syncingDiscoverProfiles) return;
+        discoverProfileId = DiscoverTargetProfile;
+        UpdateDiscoverFilters();
+        await SubmitDiscoverSearch();
+    }
+
+    // Профіль уже задає версію та завантажувач, тож власні фільтри потрібні лише без нього.
+    private bool UsesVersionFilter => IsCurseForge || discoverKind == "modpack" ||
+        (discoverKind != "server" && DiscoverTargetProfile is null);
+    private bool UsesLoaderFilter => UsesVersionFilter && discoverKind is "modpack" or "mod";
+
     private void UpdateDiscoverFilters()
     {
-        DiscoverPackFilters.Visibility = IsCurseForge || discoverKind == "modpack" ? Visibility.Visible : Visibility.Collapsed;
+        RefreshDiscoverProfiles();
+        DiscoverPackFilters.Visibility = UsesVersionFilter ? Visibility.Visible : Visibility.Collapsed;
+        DiscoverLoader.Visibility = UsesLoaderFilter ? Visibility.Visible : Visibility.Collapsed;
         DiscoverPopularity.Content = Tr(discoverKind == "server" ? "За активністю гравців" : "За завантаженнями");
         DiscoverOpenLink.Visibility = IsCurseForge ? Visibility.Collapsed : Visibility.Visible;
         DiscoverQuery.PlaceholderText = IsCurseForge ? Tr("Знайти на CurseForge") : Tr("Знайти на Modrinth");
@@ -188,14 +277,10 @@ public sealed partial class MainWindow
     private SearchSpec CurrentDiscoverSearch()
     {
         var kind = discoverKind;
-        var profileId = kind is "modpack" or "server"
-            || (kind == "mod" && SelectedProfile is { loader: "vanilla" or "horizon" })
-            ? null
-            : SelectedProfile?.id;
-        return new SearchSpec(DiscoverQuery.Text.Trim(), kind, profileId,
+        return new SearchSpec(DiscoverQuery.Text.Trim(), kind, DiscoverTargetProfile,
             (DiscoverSort.SelectedItem as ComboBoxItem)?.Tag as string,
-            IsCurseForge || kind == "modpack" ? DiscoverGameVersion.Text.Trim() : null,
-            IsCurseForge || kind == "modpack" ? (DiscoverLoader.SelectedItem as ComboBoxItem)?.Tag as string : null, IsCurseForge);
+            UsesVersionFilter ? DiscoverGameVersion.Text.Trim() : null,
+            UsesLoaderFilter ? (DiscoverLoader.SelectedItem as ComboBoxItem)?.Tag as string : null, IsCurseForge);
     }
 
     private Task SubmitDiscoverSearch()
@@ -221,8 +306,11 @@ public sealed partial class MainWindow
 
     private async Task SearchDiscover(SearchSpec search, uint offset)
     {
-        DiscoverStatus.Text = Tr("Шукаємо…");
-        DiscoverResults.IsEnabled = false;
+        lastDiscoverRequest = (search, offset);
+        DiscoverStatus.Text = "";
+        DiscoverErrorState.Visibility = Visibility.Collapsed;
+        DiscoverProgress.Visibility = Visibility.Visible;
+        DiscoverResults.IsEnabled = DiscoverResultsGrid.IsEnabled = false;
         DiscoverBack.IsEnabled = DiscoverMore.IsEnabled = false;
         SearchPage page;
         try
@@ -235,21 +323,30 @@ public sealed partial class MainWindow
                 sort = search.Sort, game_version = search.GameVersion, loader = search.Loader
             });
         }
-        catch
+        catch (Exception error)
         {
             ClearDiscoverResults();
-            throw;
+            if (error is CoreLockedException) throw;
+            DiscoverErrorText.Text = error.Message;
+            DiscoverErrorState.Visibility = Visibility.Visible;
+            return;
         }
-        finally { DiscoverResults.IsEnabled = true; }
+        finally
+        {
+            DiscoverResults.IsEnabled = DiscoverResultsGrid.IsEnabled = true;
+            DiscoverProgress.Visibility = Visibility.Collapsed;
+        }
         if (search.Kind != discoverKind || search.CurseForge != IsCurseForge) return;
         discoverSearch = search;
         currentOffset = offset;
         discoverOffset = page.next_offset;
         DiscoverResults.ItemsSource = page.hits;
-        var hasHits = page.hits.Length > 0;
-        DiscoverResults.Visibility = hasHits ? Visibility.Visible : Visibility.Collapsed;
-        DiscoverEmptyState.Visibility = hasHits ? Visibility.Collapsed : Visibility.Visible;
-        if (hasHits) FadeIn(DiscoverResults);
+        DiscoverResultsGrid.ItemsSource = page.hits;
+        hasDiscoverHits = page.hits.Length > 0;
+        ApplyDiscoverViewMode(discoverViewMode, save: false);
+        DiscoverEmptyState.Visibility = hasDiscoverHits ? Visibility.Collapsed : Visibility.Visible;
+        DiscoverCountText.Text = Tr("Знайдено на сторінці: {0}", page.hits.Length);
+        if (hasDiscoverHits) FadeIn(ActiveDiscoverResults);
         var number = offset == 0 ? 1 : (offset - 1) / 20 + 2;
         DiscoverCurrentPage.Text = number.ToString();
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(DiscoverCurrentPage, Tr("Поточна сторінка {0}", number));
@@ -259,30 +356,52 @@ public sealed partial class MainWindow
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(DiscoverMore, Tr("Сторінка {0}", number + 1));
         DiscoverBack.Visibility = offset > 0 ? Visibility.Visible : Visibility.Collapsed;
         DiscoverMore.Visibility = discoverOffset.HasValue ? Visibility.Visible : Visibility.Collapsed;
-        DiscoverPagination.Visibility = offset > 0 || discoverOffset.HasValue || hasHits ? Visibility.Visible : Visibility.Collapsed;
+        DiscoverPagination.Visibility = offset > 0 || discoverOffset.HasValue || hasDiscoverHits ? Visibility.Visible : Visibility.Collapsed;
         DiscoverBack.IsEnabled = offset > 0;
         DiscoverMore.IsEnabled = discoverOffset.HasValue;
         DiscoverStatus.Text = "";
+    }
+
+    private (SearchSpec Search, uint Offset)? lastDiscoverRequest;
+
+    private async void RetryDiscoverSearch(object sender, RoutedEventArgs e)
+    {
+        if (lastDiscoverRequest is { } request)
+            await DiscoverAction(() => SearchDiscover(request.Search, request.Offset));
     }
 
     private void ClearDiscoverResults()
     {
         discoverSearch = null;
         discoverOffset = null;
+        hasDiscoverHits = false;
         DiscoverPagination.Visibility = Visibility.Collapsed;
         DiscoverEmptyState.Visibility = Visibility.Collapsed;
-        DiscoverResults.Visibility = Visibility.Visible;
+        DiscoverResults.Visibility = Visibility.Collapsed;
+        DiscoverResultsGrid.Visibility = Visibility.Collapsed;
         DiscoverResults.ItemsSource = null;
+        DiscoverResultsGrid.ItemsSource = null;
+        DiscoverCountText.Text = "";
         DiscoverBack.IsEnabled = false;
         DiscoverMore.IsEnabled = false;
     }
 
     private async void ResetDiscoverFilters(object sender, RoutedEventArgs e)
     {
-        DiscoverQuery.Text = "";
-        DiscoverSort.SelectedIndex = 0;
-        DiscoverGameVersion.Text = "";
-        DiscoverLoader.SelectedIndex = 0;
+        resettingDiscoverFilters = true;
+        try
+        {
+            DiscoverQuery.Text = "";
+            DiscoverSort.SelectedIndex = 0;
+            DiscoverGameVersion.Text = "";
+            DiscoverLoader.SelectedIndex = 0;
+            discoverProfileId = null;
+            UpdateDiscoverFilters();
+        }
+        finally
+        {
+            resettingDiscoverFilters = false;
+        }
         await SubmitDiscoverSearch();
     }
 
@@ -428,7 +547,7 @@ public sealed partial class MainWindow
 
     private StackPanel BeginProjectPage(string title, string? subtitle, string description, string? icon, string? banner, string? url)
     {
-        discoverScrollOffset = FindScrollViewer(DiscoverResults)?.VerticalOffset ?? 0;
+        discoverScrollOffset = FindScrollViewer(ActiveDiscoverResults)?.VerticalOffset ?? 0;
         ProjectContent.Children.Clear();
         DiscoverPage.Visibility = Visibility.Collapsed;
         ProjectPage.Visibility = Visibility.Visible;
@@ -832,10 +951,12 @@ public sealed partial class MainWindow
         await ShowDialogAsync(dialog);
     }
 
-    private async Task ViewProjectScreenshots(string[] screenshots, int position)
+    // Локальні файли дозволені лише для скриншотів профілю: адреси з каталогу приходять з мережі.
+    private async Task ViewProjectScreenshots(string[] screenshots, int position, bool localFiles = false)
     {
+        var scheme = localFiles ? Uri.UriSchemeFile : Uri.UriSchemeHttps;
         var validScreenshots = screenshots
-            .Select(path => Uri.TryCreate(path, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps ? uri : null)
+            .Select(path => Uri.TryCreate(path, UriKind.Absolute, out var uri) && uri.Scheme == scheme ? uri : null)
             .Where(uri => uri is not null)
             .Select(uri => uri!)
             .ToArray();

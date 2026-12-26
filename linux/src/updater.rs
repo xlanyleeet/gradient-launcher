@@ -13,6 +13,7 @@ use tar::Archive;
 use uuid::Uuid;
 
 use crate::core_client::{CoreClient, runtime};
+use crate::i18n::{tr, tr_args};
 
 const ALLOWED_RELEASE_PATH_PREFIX: &str = "/xlanyleeet/gradient-launcher/releases/download/";
 const UPDATE_PUBLIC_KEY_B64: Option<&str> = option_env!("GRADIENT_UPDATE_PUBLIC_KEY");
@@ -56,7 +57,7 @@ async fn download_and_apply(core: &CoreClient, download_url: &str) -> Result<Upd
         .spawn(async move {
             let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
                 if attempt.previous().len() >= 5 {
-                    return attempt.error("Забагато перенаправлень при завантаженні оновлення.");
+                    return attempt.error(tr("Забагато перенаправлень при завантаженні оновлення."));
                 }
                 let url = attempt.url();
                 let host = url.host_str().unwrap_or_default();
@@ -69,7 +70,7 @@ async fn download_and_apply(core: &CoreClient, download_url: &str) -> Result<Upd
                 if url.scheme() == "https" && allowed_host {
                     attempt.follow()
                 } else {
-                    attempt.error("Перенаправлення на недовірене джерело оновлення заблоковано.")
+                    attempt.error(tr("Перенаправлення на недовірене джерело оновлення заблоковано."))
                 }
             });
 
@@ -84,14 +85,14 @@ async fn download_and_apply(core: &CoreClient, download_url: &str) -> Result<Upd
                 .get(&url)
                 .send()
                 .await
-                .map_err(|e| format!("Помилка завантаження оновлення: {e}"))?;
+                .map_err(|e| tr_args("Помилка завантаження оновлення: {0}", &[&e]))?;
             if !resp.status().is_success() {
-                return Err(format!("Сервер повернув помилку {}", resp.status()));
+                return Err(tr_args("Сервер повернув помилку {0}", &[&resp.status()]));
             }
             let bytes = resp
                 .bytes()
                 .await
-                .map_err(|e| format!("Помилка читання пакета оновлення: {e}"))?;
+                .map_err(|e| tr_args("Помилка читання пакета оновлення: {0}", &[&e]))?;
 
             if let Some(appimage_path) = appimage_env.filter(|_| url.ends_with(".AppImage")) {
                 verify_appimage_bytes(&bytes)?;
@@ -159,7 +160,7 @@ async fn download_and_apply(core: &CoreClient, download_url: &str) -> Result<Upd
                             if staged_bins.is_empty() {
                                 let _ = std::fs::remove_dir_all(&stage);
                                 return Err(
-                                    "Архів оновлення не містить виконуваних файлів.".to_owned()
+                                    tr("Архів оновлення не містить виконуваних файлів.")
                                 );
                             }
 
@@ -199,17 +200,14 @@ async fn fetch_and_verify_sha256(
         .get(&sha_url)
         .send()
         .await
-        .map_err(|e| format!("Не вдалося завантажити контрольну суму SHA-256: {e}"))?;
+        .map_err(|e| tr_args("Не вдалося завантажити контрольну суму SHA-256: {0}", &[&e]))?;
     if !sha_resp.status().is_success() {
-        return Err(format!(
-            "Контрольна сума SHA-256 недоступна (HTTP {}).",
-            sha_resp.status()
-        ));
+        return Err(tr_args("Контрольна сума SHA-256 недоступна (HTTP {0}).", &[&sha_resp.status()]));
     }
     let sha_text = sha_resp
         .text()
         .await
-        .map_err(|e| format!("Помилка читання контрольної суми SHA-256: {e}"))?;
+        .map_err(|e| tr_args("Помилка читання контрольної суми SHA-256: {0}", &[&e]))?;
     let expected = parse_sha256_hex(&sha_text)?;
     verify_sha256(bytes, &expected)
 }
@@ -217,10 +215,7 @@ async fn fetch_and_verify_sha256(
 fn ensure_regular_file(path: &Path) -> Result<(), String> {
     let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !meta.file_type().is_file() {
-        return Err(format!(
-            "Файл оновлення {} не є звичайним файлом.",
-            path.display()
-        ));
+        return Err(tr_args("Файл оновлення {0} не є звичайним файлом.", &[&path.display()]));
     }
     Ok(())
 }
@@ -229,29 +224,29 @@ fn verify_elf_file(path: &Path) -> Result<(), String> {
     let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut header = [0u8; 4];
     file.read_exact(&mut header)
-        .map_err(|_| "Файл оновлення має некоректний формат ELF.".to_owned())?;
+        .map_err(|_| tr("Файл оновлення має некоректний формат ELF."))?;
     verify_appimage_bytes(&header)
 }
 
 pub fn validate_download_url(download_url: &str) -> Result<(), String> {
     let parsed = url::Url::parse(download_url)
-        .map_err(|_| "Некоректне посилання для оновлення.".to_owned())?;
+        .map_err(|_| tr("Некоректне посилання для оновлення."))?;
     if parsed.scheme() != "https" {
-        return Err("Посилання на оновлення має використовувати HTTPS.".to_owned());
+        return Err(tr("Посилання на оновлення має використовувати HTTPS."));
     }
     if !parsed.username().is_empty() || parsed.password().is_some() || parsed.port().is_some() {
-        return Err("Некоректне посилання для оновлення.".to_owned());
+        return Err(tr("Некоректне посилання для оновлення."));
     }
     let host = parsed.host_str().unwrap_or_default();
     if host != "github.com" || !parsed.path().starts_with(ALLOWED_RELEASE_PATH_PREFIX) {
-        return Err(format!("Недовірене джерело оновлення: {host}"));
+        return Err(tr_args("Недовірене джерело оновлення: {0}", &[&host]));
     }
     Ok(())
 }
 
 pub fn verify_appimage_bytes(bytes: &[u8]) -> Result<(), String> {
     if bytes.len() < 4 || !bytes.starts_with(b"\x7fELF") {
-        return Err("Завантажений AppImage має некоректний формат ELF.".to_owned());
+        return Err(tr("Завантажений AppImage має некоректний формат ELF."));
     }
     Ok(())
 }
@@ -263,7 +258,7 @@ pub fn parse_sha256_hex(raw: &str) -> Result<String, String> {
         .unwrap_or_default()
         .to_ascii_lowercase();
     if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("Некоректний формат контрольної суми SHA-256.".to_owned());
+        return Err(tr("Некоректний формат контрольної суми SHA-256."));
     }
     Ok(token)
 }
@@ -272,7 +267,7 @@ pub fn verify_sha256(bytes: &[u8], expected_hex: &str) -> Result<(), String> {
     let digest = Sha256::digest(bytes);
     let actual = digest.iter().map(|b| format!("{b:02x}")).collect::<String>();
     if actual != expected_hex {
-        return Err("Контрольна сума SHA-256 оновлення не збігається.".to_owned());
+        return Err(tr("Контрольна сума SHA-256 оновлення не збігається."));
     }
     Ok(())
 }
@@ -283,19 +278,16 @@ async fn verify_ed25519_signature(
     data: &[u8],
 ) -> Result<(), String> {
     let Some(public_key_b64) = update_public_key() else {
-        return Err("Ця збірка не містить ключа перевірки підпису оновлень.".to_owned());
+        return Err(tr("Ця збірка не містить ключа перевірки підпису оновлень."));
     };
     let sig_url = format!("{url}.sig");
     let resp = client
         .get(&sig_url)
         .send()
         .await
-        .map_err(|e| format!("Не вдалося завантажити підпис оновлення: {e}"))?;
+        .map_err(|e| tr_args("Не вдалося завантажити підпис оновлення: {0}", &[&e]))?;
     if !resp.status().is_success() {
-        return Err(format!(
-            "Файл підпису оновлення недоступний (HTTP {}).",
-            resp.status()
-        ));
+        return Err(tr_args("Файл підпису оновлення недоступний (HTTP {0}).", &[&resp.status()]));
     }
     let sig_b64 = resp.text().await.map_err(|e| e.to_string())?;
     verify_ed25519_bytes(data, &sig_b64, public_key_b64)
@@ -308,16 +300,16 @@ pub fn verify_ed25519_bytes(
 ) -> Result<(), String> {
     let pk = base64::engine::general_purpose::STANDARD
         .decode(public_key_b64.trim())
-        .map_err(|_| "Некоректний публічний ключ оновлення.".to_owned())?;
+        .map_err(|_| tr("Некоректний публічний ключ оновлення."))?;
     let sig = base64::engine::general_purpose::STANDARD
         .decode(signature_b64.trim())
-        .map_err(|_| "Некоректний підпис оновлення.".to_owned())?;
+        .map_err(|_| tr("Некоректний підпис оновлення."))?;
     if pk.len() != 32 || sig.len() != 64 {
-        return Err("Некоректна довжина ключа або підпису оновлення.".to_owned());
+        return Err(tr("Некоректна довжина ключа або підпису оновлення."));
     }
     ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &pk)
         .verify(data, &sig)
-        .map_err(|_| "Криптографічний підпис оновлення недійсний.".to_owned())
+        .map_err(|_| tr("Криптографічний підпис оновлення недійсний."))
 }
 
 fn is_dir_writable(dir: &Path) -> bool {

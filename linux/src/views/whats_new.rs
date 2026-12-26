@@ -4,7 +4,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use serde_json::json;
 
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_args};
 use crate::models::WhatsNewInfo;
 use crate::views::{AppContext, attach_escape_close, launch_web_url};
 
@@ -69,7 +69,7 @@ pub fn open_whats_new_window(ctx: &AppContext) {
         };
 
         if !version.is_empty() {
-            dlg_c.set_title(Some(&format!("Що нового — {version}")));
+            dlg_c.set_title(Some(&tr_args("Що нового — {0}", &[&version])));
         }
 
         while let Some(child) = box_c.first_child() {
@@ -92,7 +92,7 @@ pub fn open_whats_new_window(ctx: &AppContext) {
             github_c.set_visible(true);
             github_c.connect_clicked(move |_| {
                 if let Err(err) = launch_web_url(&ctx_url.window, &url) {
-                    ctx_url.show_toast(&err);
+                    ctx_url.show_error(&err);
                 }
             });
         }

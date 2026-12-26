@@ -75,6 +75,7 @@ pub fn open_accounts_window(ctx: &AppContext) {
                                 tr("Збережений акаунт")
                             };
                             let row = adw::ActionRow::builder()
+                                .use_markup(false)
                                 .title(&acc.name)
                                 .subtitle(&subtitle)
                                 .build();
@@ -97,7 +98,7 @@ pub fn open_accounts_window(ctx: &AppContext) {
                                             }))
                                             .await
                                         {
-                                            ctx.show_toast(&err);
+                                            ctx.show_error(&err);
                                         } else {
                                             ctx.refresh_accounts();
                                             if let Some(cb) = reload_u.borrow().as_ref() {
@@ -138,7 +139,7 @@ pub fn open_accounts_window(ctx: &AppContext) {
                                                 }))
                                                 .await
                                             {
-                                                ctx.show_toast(&err);
+                                                ctx.show_error(&err);
                                             } else {
                                                 ctx.refresh_accounts();
                                                 if let Some(cb) = reload_inner.borrow().as_ref() {
@@ -155,12 +156,13 @@ pub fn open_accounts_window(ctx: &AppContext) {
                     }
                     Ok(_) => {
                         let empty = adw::ActionRow::builder()
+                            .use_markup(false)
                             .title(&tr("Немає збережених акаунтів"))
                             .subtitle(&tr("Увійдіть через Microsoft або створіть офлайн-профіль."))
                             .build();
                         list_box.append(&empty);
                     }
-                    Err(err) => ctx.show_toast(&err),
+                    Err(err) => ctx.show_error(&err),
                 }
             });
         })
@@ -225,7 +227,7 @@ pub fn open_offline_login_dialog(ctx: &AppContext) {
                         ctx.show_toast(&tr("Офлайн-акаунт додано."));
                         ctx.refresh_accounts();
                     }
-                    Err(err) => ctx.show_toast(&err),
+                    Err(err) => ctx.show_error(&err),
                 }
             });
         }
@@ -243,13 +245,13 @@ pub fn open_microsoft_login_dialog(ctx: &AppContext) {
         {
             Ok(url) => url,
             Err(err) => {
-                ctx_start.show_toast(&err);
+                ctx_start.show_error(&err);
                 return;
             }
         };
 
         if let Err(err) = launch_oauth_url(&ctx_start.window, &auth_url) {
-            ctx_start.show_toast(&err);
+            ctx_start.show_error(&err);
             return;
         }
 
@@ -271,7 +273,7 @@ pub fn open_microsoft_login_dialog(ctx: &AppContext) {
         let ctx_reopen = ctx_start.clone();
         reopen_btn.connect_clicked(move |_| {
             if let Err(err) = launch_oauth_url(&ctx_reopen.window, &url_clone) {
-                ctx_reopen.show_toast(&err);
+                ctx_reopen.show_error(&err);
             }
         });
         box_extra.append(&reopen_btn);
@@ -300,14 +302,14 @@ pub fn open_microsoft_login_dialog(ctx: &AppContext) {
                                 .await
                             {
                                 Ok(_) => {
-                                    ctx.show_toast("Вхід у Microsoft виконано.");
+                                    ctx.show_toast(&tr("Вхід у Microsoft виконано."));
                                     ctx.refresh_accounts();
                                 }
-                                Err(err) => ctx.show_toast(&err),
+                                Err(err) => ctx.show_error(&err),
                             }
                         });
                     }
-                    Err(err) => ctx.show_toast(&err),
+                    Err(err) => ctx.show_error(&err),
                 }
             } else {
                 glib::spawn_future_local(async move {

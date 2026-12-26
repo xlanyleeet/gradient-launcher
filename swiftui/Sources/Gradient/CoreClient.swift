@@ -52,7 +52,11 @@ actor CoreClient {
         line.append(10)
         guard let input else { throw CoreError(tr("Канал ядра закрито.")) }
 
-        let timeoutSeconds = Self.isLongOperation(method) ? 600 : 60
+        // Ремонт сховища й експорт діагностики передають назву операції в request.action.
+        let operation = method == "preferences"
+            ? (payloadObject["request"] as? [String: Any])?["action"] as? String
+            : method
+        let timeoutSeconds = Self.isLongOperation(operation) ? 600 : 60
         let timeoutTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(timeoutSeconds))
             guard !Task.isCancelled else { return }
@@ -80,7 +84,7 @@ actor CoreClient {
 
     private static func isLongOperation(_ method: String?) -> Bool {
         switch method {
-        case "download_java_runtime", "store_repair", "export_debug",
+        case "download_java_runtime", "store_repair", "store_cleanup", "export_debug",
              "update_all_content", "import", "import_profile",
              "update_modpack", "export_profile", "backup_world",
              "discover", "play", "open_world", "join_server", "join_server_address",
@@ -123,20 +127,14 @@ actor CoreClient {
         isSuspendedForUpdate = false
     }
 
-    func shutdown() {
+    /// Закриває канал до ядра, але не зупиняє його: ядро саме завершиться, коли закінчаться
+    /// гра та встановлення, а новий клієнт зможе до нього під’єднатися.
+    func detach() {
         readerTask?.cancel()
         readerTask = nil
         stderrTask?.cancel()
         stderrTask = nil
         try? input?.close()
-        input = nil
-        if let child = process {
-            if child.isRunning {
-                child.terminate()
-                child.waitUntilExit()
-            }
-            process = nil
-        }
         failPendingReplies(id: connectionID)
     }
 

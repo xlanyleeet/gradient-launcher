@@ -19,7 +19,9 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use crate::core_client::CoreClient;
-use crate::i18n::tr;
+use serde_json::json;
+
+use crate::i18n::{tr, tr_args};
 use crate::models::{PreferencesValues, Profile};
 
 #[derive(Clone)]
@@ -27,10 +29,15 @@ pub struct AppContext {
     pub core: CoreClient,
     pub window: adw::ApplicationWindow,
     pub toast_overlay: adw::ToastOverlay,
+    /// Модальне вікно налаштувань: поки воно відкрите, сповіщення показуємо в ньому,
+    /// бо головне вікно за ним не видно.
+    pub toast_window: glib::WeakRef<adw::PreferencesWindow>,
     pub profiles: Rc<RefCell<Vec<Profile>>>,
     pub on_open_profile: Rc<RefCell<Option<Box<dyn Fn(Profile)>>>>,
     pub on_back_library: Rc<RefCell<Option<Box<dyn Fn()>>>>,
     pub on_refresh_library: Rc<RefCell<Option<Box<dyn Fn()>>>>,
+    /// Викликається, коли бібліотека отримала свіжий список профілів.
+    pub on_profiles_loaded: Rc<RefCell<Option<Box<dyn Fn(&[Profile])>>>>,
     pub on_refresh_accounts: Rc<RefCell<Option<Box<dyn Fn()>>>>,
     pub on_open_queue: Rc<RefCell<Option<Box<dyn Fn()>>>>,
     pub on_open_skins: Rc<RefCell<Option<Box<dyn Fn()>>>>,
@@ -41,9 +48,129 @@ pub struct AppContext {
 
 impl AppContext {
     pub fn show_toast(&self, message: &str) {
-        let toast = adw::Toast::new(message);
-        toast.set_timeout(4);
-        self.toast_overlay.add_toast(toast);
+        let toast = adw::Toast::builder()
+            .use_markup(false)
+            .title(message)
+            .timeout(4)
+            .build();
+        self.present_toast(toast);
+    }
+
+    /// Помилка: довше на екрані, а повний текст можна відкрити й скопіювати.
+    pub fn show_error(&self, message: &str) {
+        let toast = adw::Toast::builder()
+            .use_markup(false)
+            .title(message)
+            .timeout(12)
+            .priority(adw::ToastPriority::High)
+            .button_label(tr("Докладніше"))
+            .build();
+        let ctx = self.clone();
+        let text = message.to_owned();
+        toast.connect_button_clicked(move |_| ctx.show_error_details(&text));
+        self.present_toast(toast);
+    }
+
+    fn show_error_details(&self, message: &str) {
+        let parent = self
+            .settings_window()
+            .map(|win| win.upcast::<gtk4::Window>())
+            .unwrap_or_else(|| self.window.clone().upcast());
+        let dialog = adw::MessageDialog::new(Some(&parent), Some(&tr("Помилка")), Some(message));
+        dialog.add_response("copy", &tr("Копіювати"));
+        dialog.add_response("close", &tr("Закрити"));
+        dialog.set_default_response(Some("close"));
+        dialog.set_close_response("close");
+        let text = message.to_owned();
+        dialog.connect_response(None, move |_, response| {
+            if response == "copy" {
+                if let Some(display) = gdk::Display::default() {
+                    display.clipboard().set_text(&text);
+                }
+            }
+        });
+        dialog.present();
+    }
+
+    fn settings_window(&self) -> Option<adw::PreferencesWindow> {
+        self.toast_window.upgrade().filter(|win| win.is_visible())
+    }
+
+    fn present_toast(&self, toast: adw::Toast) {
+        match self.settings_window() {
+            Some(win) => win.add_toast(toast),
+            None => self.toast_overlay.add_toast(toast),
+        }
+    }
+
+    pub fn open_folder(&self, profile_id: &str) {
+        let ctx = self.clone();
+        let id = profile_id.to_owned();
+        glib::spawn_future_local(async move {
+            match ctx
+                .core
+                .call::<String>(json!({ "method": "profile_folder", "id": id }))
+                .await
+            {
+                Ok(path) => {
+                    let uri = gio::File::for_path(&path).uri();
+                    gtk4::UriLauncher::new(&uri).launch(
+                        Some(&ctx.window),
+                        gio::Cancellable::NONE,
+                        |_| {},
+                    );
+                }
+                Err(err) => ctx.show_error(&err),
+            }
+        });
+    }
+
+    pub fn duplicate_profile(&self, profile_id: &str) {
+        let ctx = self.clone();
+        let id = profile_id.to_owned();
+        glib::spawn_future_local(async move {
+            match ctx
+                .core
+                .call::<serde_json::Value>(json!({ "method": "duplicate_profile", "id": id }))
+                .await
+            {
+                Ok(_) => {
+                    ctx.show_toast(&tr("Профіль дубльовано."));
+                    ctx.refresh_library();
+                }
+                Err(err) => ctx.show_error(&err),
+            }
+        });
+    }
+
+    pub fn confirm_remove_profile(&self, profile: &Profile) {
+        let ctx = self.clone();
+        let id = profile.id.clone();
+        confirm_dialog(
+            &self.window,
+            &tr("Видалити профіль?"),
+            &tr_args("Профіль «{0}» та всі його файли буде видалено.", &[&profile.name]),
+            &tr("Видалити"),
+            true,
+            move || {
+                let ctx = ctx.clone();
+                let id = id.clone();
+                glib::spawn_future_local(async move {
+                    match ctx
+                        .core
+                        .call::<serde_json::Value>(json!({ "method": "remove_profile", "id": id }))
+                        .await
+                    {
+                        Ok(_) => {
+                            ctx.show_toast(&tr("Профіль видалено."));
+                            ctx.back_to_library();
+                            ctx.refresh_library();
+                        }
+                        Err(err) => ctx.show_error(&err),
+                    }
+                });
+            },
+        );
     }
 
     pub fn open_profile(&self, profile: Profile) {
@@ -61,6 +188,12 @@ impl AppContext {
     pub fn refresh_library(&self) {
         if let Some(cb) = self.on_refresh_library.borrow().as_ref() {
             cb();
+        }
+    }
+
+    pub fn profiles_loaded(&self, profiles: &[Profile]) {
+        if let Some(cb) = self.on_profiles_loaded.borrow().as_ref() {
+            cb(profiles);
         }
     }
 

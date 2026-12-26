@@ -10,7 +10,7 @@ use libadwaita::prelude::*;
 use serde_json::json;
 
 use crate::core_client::runtime;
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_args};
 use crate::models::{
     ContentItem, CrashAnalysis, InstalledModVersionsResponse, LogHistoryEntry,
     ModpackVersionsResponse, PreferencesValues, ProcessMemoryInfo, Profile, ProfileFileEntry,
@@ -77,6 +77,12 @@ pub struct ProfileView {
     show_pack_content: std::rc::Rc<std::cell::Cell<bool>>,
     allow_pack_edit: std::rc::Rc<std::cell::Cell<bool>>,
     loading_cfg: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Профіль, чиї значення зараз показує форма налаштувань. `None`, поки форма завантажується.
+    cfg_profile: Rc<RefCell<Option<String>>>,
+    /// Змінюється з кожним завантаженням форми чи списку версій, щоб відкидати застарілі відповіді.
+    cfg_generation: Rc<std::cell::Cell<u64>>,
+    /// Зміна версії гри чи завантажувача, яка ще чекає на список версій завантажувача.
+    cfg_pending: Rc<RefCell<Option<serde_json::Value>>>,
     log_debounce_pending: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
@@ -129,18 +135,18 @@ impl ProfileView {
         top_bar.append(&play_btn);
 
         let more_menu = gio::Menu::new();
-        more_menu.append(Some("Змінити іконку"), Some("profile.icon"));
-        more_menu.append(Some("Групи"), Some("profile.groups"));
-        more_menu.append(Some("Оновити модпак"), Some("profile.update-modpack"));
-        more_menu.append(Some("Експортувати .mrpack"), Some("profile.export"));
-        more_menu.append(Some("Створити ярлик (.desktop)"), Some("profile.shortcut"));
-        more_menu.append(Some("Перейменувати"), Some("profile.rename"));
-        more_menu.append(Some("Дублювати"), Some("profile.duplicate"));
-        more_menu.append(Some("Видалити профіль"), Some("profile.remove"));
+        more_menu.append(Some(&tr("Змінити іконку")), Some("profile.icon"));
+        more_menu.append(Some(&tr("Групи")), Some("profile.groups"));
+        more_menu.append(Some(&tr("Оновити модпак")), Some("profile.update-modpack"));
+        more_menu.append(Some(&tr("Експортувати .mrpack")), Some("profile.export"));
+        more_menu.append(Some(&tr("Створити ярлик (.desktop)")), Some("profile.shortcut"));
+        more_menu.append(Some(&tr("Перейменувати")), Some("profile.rename"));
+        more_menu.append(Some(&tr("Дублювати")), Some("profile.duplicate"));
+        more_menu.append(Some(&tr("Видалити профіль")), Some("profile.remove"));
         let more_btn = gtk4::MenuButton::builder()
             .icon_name("view-more-symbolic")
             .menu_model(&more_menu)
-            .tooltip_text("Дії профілю")
+            .tooltip_text(tr("Дії профілю"))
             .build();
         top_bar.append(&more_btn);
 
@@ -173,8 +179,8 @@ impl ProfileView {
         content_tab.set_margin_end(20);
 
         let content_toolbar = gtk4::Box::new(Orientation::Horizontal, 8);
-        let add_mod_btn = gtk4::Button::with_label("Додати файл (.jar / .zip)");
-        let zip_kind_drop = gtk4::DropDown::from_strings(&["Ресурспак (.zip)", "Шейдер (.zip)", "Датапак (.zip)"]);
+        let add_mod_btn = gtk4::Button::with_label(&tr("Додати файл (.jar / .zip)"));
+        let zip_kind_drop = gtk4::DropDown::from_strings(&[&tr("Ресурспак (.zip)"), &tr("Шейдер (.zip)"), &tr("Датапак (.zip)")]);
         let update_all_btn = gtk4::Button::with_label(&tr("Оновити все"));
         update_all_btn.add_css_class("suggested-action");
         let refresh_content_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
@@ -192,7 +198,7 @@ impl ProfileView {
         content_scroll.set_vexpand(true);
         content_scroll.set_child(Some(&content_list));
         content_tab.append(&content_scroll);
-        stack.add_titled_with_icon(&content_tab, Some("content"), "Контент", "application-x-addon-symbolic");
+        stack.add_titled_with_icon(&content_tab, Some("content"), &tr("Контент"), "application-x-addon-symbolic");
 
         // 2. Worlds Tab
         let worlds_tab = gtk4::Box::new(Orientation::Vertical, 12);
@@ -216,7 +222,7 @@ impl ProfileView {
         servers_tab.set_margin_start(20);
         servers_tab.set_margin_end(20);
         let servers_toolbar = gtk4::Box::new(Orientation::Horizontal, 8);
-        let add_server_btn = gtk4::Button::with_label("Додати сервер");
+        let add_server_btn = gtk4::Button::with_label(&tr("Додати сервер"));
         add_server_btn.add_css_class("suggested-action");
         servers_toolbar.append(&add_server_btn);
         servers_tab.append(&servers_toolbar);
@@ -228,7 +234,7 @@ impl ProfileView {
         servers_scroll.set_vexpand(true);
         servers_scroll.set_child(Some(&servers_list));
         servers_tab.append(&servers_scroll);
-        stack.add_titled_with_icon(&servers_tab, Some("servers"), "Сервери", "network-server-symbolic");
+        stack.add_titled_with_icon(&servers_tab, Some("servers"), &tr("Сервери"), "network-server-symbolic");
 
         // 4. Screenshots Tab
         let shots_tab = gtk4::Box::new(Orientation::Vertical, 12);
@@ -264,7 +270,7 @@ impl ProfileView {
         files_tab.set_margin_end(20);
         let files_toolbar = gtk4::Box::new(Orientation::Horizontal, 8);
         let files_up_btn = gtk4::Button::from_icon_name("go-up-symbolic");
-        files_up_btn.set_tooltip_text(Some("На рівень вище"));
+        files_up_btn.set_tooltip_text(Some(&tr("На рівень вище")));
         let files_breadcrumbs = gtk4::Box::new(Orientation::Horizontal, 2);
         files_breadcrumbs.set_valign(Align::Center);
         let files_bc_scroll = gtk4::ScrolledWindow::new();
@@ -272,12 +278,12 @@ impl ProfileView {
         files_bc_scroll.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Never);
         files_bc_scroll.set_child(Some(&files_breadcrumbs));
         let files_search_entry = gtk4::SearchEntry::new();
-        files_search_entry.set_placeholder_text(Some("Пошук файлів"));
+        files_search_entry.set_placeholder_text(Some(&tr("Пошук файлів")));
         files_search_entry.set_width_chars(22);
         let files_folder_btn = gtk4::Button::from_icon_name("folder-open-symbolic");
-        files_folder_btn.set_tooltip_text(Some("Відкрити папку профілю"));
+        files_folder_btn.set_tooltip_text(Some(&tr("Відкрити папку профілю")));
         let refresh_files_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
-        refresh_files_btn.set_tooltip_text(Some("Оновити"));
+        refresh_files_btn.set_tooltip_text(Some(&tr("Оновити")));
         files_toolbar.append(&files_up_btn);
         files_toolbar.append(&files_bc_scroll);
         files_toolbar.append(&files_search_entry);
@@ -342,7 +348,7 @@ impl ProfileView {
         log_scroll.set_vexpand(true);
         log_scroll.set_child(Some(&log_text_view));
         logs_tab.append(&log_scroll);
-        stack.add_titled_with_icon(&logs_tab, Some("logs"), "Логи", "utilities-terminal-symbolic");
+        stack.add_titled_with_icon(&logs_tab, Some("logs"), &tr("Логи"), "utilities-terminal-symbolic");
 
         // 7. Profile Settings Tab
         let cfg_tab = gtk4::Box::new(Orientation::Vertical, 14);
@@ -352,8 +358,8 @@ impl ProfileView {
         cfg_tab.set_margin_end(20);
 
         let cfg_group = adw::PreferencesGroup::builder()
-            .title("Перевизначення запуску профілю")
-            .description("Порожні поля використовують глобальні налаштування.")
+            .title(tr("Перевизначення запуску профілю"))
+            .description(tr("Порожні поля використовують глобальні налаштування."))
             .build();
         let cfg_memory = adw::EntryRow::builder()
             .title(&tr("Пам’ять (МіБ)"))
@@ -402,11 +408,11 @@ impl ProfileView {
             .sensitive(false)
             .build();
         let cfg_show_pack_content = adw::SwitchRow::builder()
-            .title("Показати вбудований контент")
+            .title(tr("Показати вбудований контент"))
             .visible(false)
             .build();
         let cfg_allow_pack_edit = adw::SwitchRow::builder()
-            .title("Дозволити зміну стандартного контенту")
+            .title(tr("Дозволити зміну стандартного контенту"))
             .visible(false)
             .build();
 
@@ -427,7 +433,7 @@ impl ProfileView {
         }
         cfg_tab.append(&cfg_group);
 
-        let auto_lbl = gtk4::Label::new(Some("Зміни зберігаються автоматично."));
+        let auto_lbl = gtk4::Label::new(Some(&tr("Зміни зберігаються автоматично.")));
         auto_lbl.set_halign(Align::Start);
         auto_lbl.add_css_class("caption");
         auto_lbl.add_css_class("muted-label");
@@ -436,7 +442,7 @@ impl ProfileView {
         let cfg_scroll = gtk4::ScrolledWindow::new();
         cfg_scroll.set_vexpand(true);
         cfg_scroll.set_child(Some(&cfg_tab));
-        stack.add_titled_with_icon(&cfg_scroll, Some("settings"), "Параметри", "emblem-system-symbolic");
+        stack.add_titled_with_icon(&cfg_scroll, Some("settings"), &tr("Параметри"), "emblem-system-symbolic");
 
         let view = Self {
             root,
@@ -491,6 +497,9 @@ impl ProfileView {
             show_pack_content: std::rc::Rc::new(std::cell::Cell::new(false)),
             allow_pack_edit: std::rc::Rc::new(std::cell::Cell::new(false)),
             loading_cfg: std::rc::Rc::new(std::cell::Cell::new(false)),
+            cfg_profile: Rc::new(RefCell::new(None)),
+            cfg_generation: Rc::new(std::cell::Cell::new(0)),
+            cfg_pending: Rc::new(RefCell::new(None)),
             log_debounce_pending: std::rc::Rc::new(std::cell::Cell::new(false)),
         };
 
@@ -643,7 +652,11 @@ impl ProfileView {
                     .build();
                 let v = v.clone();
                 let parent_win = v.ctx.window.clone();
+                let target = v.cfg_profile.borrow().clone();
                 dlg.open(Some(&parent_win), gio::Cancellable::NONE, move |res| {
+                    if target.is_none() || *v.cfg_profile.borrow() != target {
+                        return;
+                    }
                     if let Ok(file) = res {
                         if let Some(path) = file.path() {
                             v.cfg_java.set_text(&path.display().to_string());
@@ -775,6 +788,7 @@ impl ProfileView {
         self.cfg_allow_pack_edit.set_active(false);
         self.cfg_allow_pack_edit
             .set_visible(profile.is_modpack == Some(true));
+        self.release_profile_settings();
         *self.current_profile.borrow_mut() = Some(profile.clone());
         if !profile.running {
             self.ram_badge.set_visible(false);
@@ -962,22 +976,22 @@ impl ProfileView {
             == Some(profile_id);
 
         if is_stopping {
-            self.play_btn.set_label("Зупиняємо…");
+            self.play_btn.set_label(&tr("Зупиняємо…"));
             self.play_btn.remove_css_class("suggested-action");
             self.play_btn.add_css_class("destructive-action");
             self.play_btn.set_sensitive(false);
         } else if is_preparing {
-            self.play_btn.set_label("Підготовка…");
+            self.play_btn.set_label(&tr("Підготовка…"));
             self.play_btn.remove_css_class("destructive-action");
             self.play_btn.add_css_class("suggested-action");
             self.play_btn.set_sensitive(false);
         } else if running {
-            self.play_btn.set_label("Зупинити");
+            self.play_btn.set_label(&tr("Зупинити"));
             self.play_btn.remove_css_class("suggested-action");
             self.play_btn.add_css_class("destructive-action");
             self.play_btn.set_sensitive(!quarantined);
         } else {
-            self.play_btn.set_label("Грати");
+            self.play_btn.set_label(&tr("Грати"));
             self.play_btn.remove_css_class("destructive-action");
             self.play_btn.add_css_class("suggested-action");
             self.play_btn.set_sensitive(!quarantined);
@@ -1013,7 +1027,7 @@ impl ProfileView {
                 *this.stopping_profile_id.borrow_mut() = None;
             }
             if let Err(err) = result {
-                this.ctx.show_toast(&err);
+                this.ctx.show_error(&err);
                 this.update_play_button(&profile.id, profile.running, profile.quarantined);
             }
             this.ctx.refresh_library();
@@ -1021,27 +1035,9 @@ impl ProfileView {
     }
 
     fn open_folder(&self) {
-        let Some(id) = self.profile_id() else {
-            return;
-        };
-        let ctx = self.ctx.clone();
-        glib::spawn_future_local(async move {
-            match ctx
-                .core
-                .call::<String>(json!({ "method": "profile_folder", "id": id }))
-                .await
-            {
-                Ok(path) => {
-                    let uri = gio::File::for_path(&path).uri();
-                    gtk4::UriLauncher::new(&uri).launch(
-                        Some(&ctx.window),
-                        gio::Cancellable::NONE,
-                        |_| {},
-                    );
-                }
-                Err(err) => ctx.show_toast(&err),
-            }
-        });
+        if let Some(id) = self.profile_id() {
+            self.ctx.open_folder(&id);
+        }
     }
 
     fn refresh_content(&self) {
@@ -1068,7 +1064,7 @@ impl ProfileView {
                     }
                     this.render_content(&items);
                 }
-                Err(err) => this.ctx.show_toast(&err),
+                Err(err) => this.ctx.show_error(&err),
             }
         });
     }
@@ -1079,8 +1075,9 @@ impl ProfileView {
         }
         if items.is_empty() {
             let empty = adw::ActionRow::builder()
-                .title("Контент відсутній")
-                .subtitle("Додайте моди .jar або пакети ресурсів .zip")
+                .use_markup(false)
+                .title(tr("Контент відсутній"))
+                .subtitle(tr("Додайте моди .jar або пакети ресурсів .zip"))
                 .build();
             self.content_list.append(&empty);
             return;
@@ -1098,6 +1095,7 @@ impl ProfileView {
                 .map(|v| format!("{} · {}", item.file, v))
                 .unwrap_or_else(|| item.file.clone());
             let row = adw::ActionRow::builder()
+                .use_markup(false)
                 .title(&item.name)
                 .subtitle(&subtitle)
                 .build();
@@ -1116,7 +1114,7 @@ impl ProfileView {
             let can_update = can_edit && item.has_update;
 
             if is_managed {
-                let managed = gtk4::Label::new(Some("Керований"));
+                let managed = gtk4::Label::new(Some(&tr("Керований")));
                 managed.add_css_class("pill-badge");
                 managed.add_css_class("badge-loader");
                 managed.set_valign(Align::Center);
@@ -1129,11 +1127,7 @@ impl ProfileView {
             upd_btn.add_css_class("flat");
             upd_btn.set_valign(Align::Center);
             upd_btn.set_sensitive(can_update);
-            upd_btn.set_tooltip_text(Some(if can_update {
-                "Оновити до сумісної версії"
-            } else {
-                "Немає сумісного оновлення"
-            }));
+            upd_btn.set_tooltip_text(Some(&tr(if can_update { "Оновити до сумісної версії" } else { "Немає сумісного оновлення" })));
             if can_update {
                 upd_btn.add_css_class("suggested-action");
                 let ctx = self.ctx.clone();
@@ -1143,26 +1137,29 @@ impl ProfileView {
                     btn.set_sensitive(false);
                     let ctx = ctx.clone();
                     let pid = pid.clone();
+                    let path_ref = path_ref.clone();
                     let path = path_ref.borrow().clone();
                     let btn_c = btn.clone();
                     glib::spawn_future_local(async move {
                         match ctx
                             .core
-                            .call::<serde_json::Value>(json!({
+                            .call::<String>(json!({
                                 "method": "update_content",
                                 "id": pid,
                                 "path": path
                             }))
                             .await
                         {
-                            Ok(_) => {
+                            Ok(new_path) => {
+                                // Оновлений файл зазвичай має іншу назву: старий шлях більше не існує.
+                                *path_ref.borrow_mut() = new_path;
                                 btn_c.remove_css_class("suggested-action");
-                                btn_c.set_tooltip_text(Some("Немає сумісного оновлення"));
-                                ctx.show_toast("Контент оновлено.");
+                                btn_c.set_tooltip_text(Some(&tr("Немає сумісного оновлення")));
+                                ctx.show_toast(&tr("Контент оновлено."));
                             }
                             Err(err) => {
                                 btn_c.set_sensitive(true);
-                                ctx.show_toast(&err);
+                                ctx.show_error(&err);
                             }
                         }
                     });
@@ -1171,7 +1168,7 @@ impl ProfileView {
             row.add_suffix(&upd_btn);
 
             if item.can_choose_version && has_path {
-                let ver_btn = gtk4::Button::with_label("Версія");
+                let ver_btn = gtk4::Button::with_label(&tr("Версія"));
                 ver_btn.set_valign(Align::Center);
                 ver_btn.set_sensitive(can_edit);
                 let this = self.clone();
@@ -1219,7 +1216,7 @@ impl ProfileView {
                             rev_c.set(true);
                             sw_c.set_active(!active);
                             rev_c.set(false);
-                            ctx.show_toast(&err);
+                            ctx.show_error(&err);
                         } else {
                             let mut p = path_ref.borrow_mut();
                             if !active {
@@ -1279,7 +1276,7 @@ impl ProfileView {
                                     .await
                                 {
                                     btn_c.set_sensitive(true);
-                                    this.ctx.show_toast(&err);
+                                    this.ctx.show_error(&err);
                                 } else {
                                     this.content_list.remove(&row_c);
                                 }
@@ -1329,10 +1326,11 @@ impl ProfileView {
                     for opt in resp.options {
                         let is_curr = resp.current_id.as_deref() == Some(opt.id.as_str());
                         let row = adw::ActionRow::builder()
+                            .use_markup(false)
                             .title(&opt.name)
                             .subtitle(&opt.channel)
                             .build();
-                        let btn = gtk4::Button::with_label(if is_curr { "Поточна" } else { "Обрати" });
+                        let btn = gtk4::Button::with_label(&tr(if is_curr { "Поточна" } else { "Обрати" }));
                         btn.set_valign(Align::Center);
                         btn.set_sensitive(!is_curr);
                         let v_clone = this.clone();
@@ -1359,13 +1357,13 @@ impl ProfileView {
                                     .await
                                 {
                                     Ok(_) => {
-                                        v.ctx.show_toast("Версію мода змінено.");
+                                        v.ctx.show_toast(&tr("Версію мода змінено."));
                                         v.refresh_content();
                                         if let Some(d) = dlg_weak.upgrade() {
                                             d.close();
                                         }
                                     }
-                                    Err(err) => v.ctx.show_toast(&err),
+                                    Err(err) => v.ctx.show_error(&err),
                                 }
                             });
                         });
@@ -1379,8 +1377,8 @@ impl ProfileView {
                     dlg.set_content(Some(&toolbar));
                     dlg.present();
                 }
-                Ok(_) => this.ctx.show_toast("Інші сумісні версії не знайдено."),
-                Err(err) => this.ctx.show_toast(&err),
+                Ok(_) => this.ctx.show_toast(&tr("Інші сумісні версії не знайдено.")),
+                Err(err) => this.ctx.show_error(&err),
             }
         });
     }
@@ -1390,7 +1388,7 @@ impl ProfileView {
             return;
         };
         let filter = gtk4::FileFilter::new();
-        filter.set_name(Some("Моди та пакети (*.jar, *.zip)"));
+        filter.set_name(Some(&tr("Моди та пакети (*.jar, *.zip)")));
         filter.add_pattern("*.jar");
         filter.add_pattern("*.zip");
 
@@ -1398,7 +1396,7 @@ impl ProfileView {
         filters.append(&filter);
 
         let dialog = gtk4::FileDialog::builder()
-            .title("Додати контент у профіль")
+            .title(tr("Додати контент у профіль"))
             .filters(&filters)
             .build();
 
@@ -1428,10 +1426,10 @@ impl ProfileView {
             };
             match this.ctx.core.call::<serde_json::Value>(payload).await {
                 Ok(_) => {
-                    this.ctx.show_toast("Файл додано.");
+                    this.ctx.show_toast(&tr("Файл додано."));
                     this.refresh_content();
                 }
-                Err(err) => this.ctx.show_toast(&err),
+                Err(err) => this.ctx.show_error(&err),
             }
         });
     }
@@ -1445,17 +1443,18 @@ impl ProfileView {
             match this
                 .ctx
                 .core
-                .call::<UpdateAllResult>(json!({ "method": "update_all_content", "id": id }))
+                .call::<UpdateAllResult>(json!({
+                    "method": "update_all_content",
+                    "id": id,
+                    "include_pack": this.allow_pack_edit.get()
+                }))
                 .await
             {
                 Ok(res) => {
-                    this.ctx.show_toast(&format!(
-                        "Оновлено: {}, з помилками: {}",
-                        res.updated, res.failed
-                    ));
+                    this.ctx.show_toast(&tr_args("Оновлено: {0}, з помилками: {1}", &[&res.updated, &res.failed]));
                     this.refresh_content();
                 }
-                Err(err) => this.ctx.show_toast(&err),
+                Err(err) => this.ctx.show_error(&err),
             }
         });
     }
@@ -1497,12 +1496,12 @@ impl ProfileView {
                     icon.set_opacity(0.7);
                     empty_box.append(&icon);
 
-                    let title = gtk4::Label::new(Some("Світів ще немає."));
+                    let title = gtk4::Label::new(Some(&tr("Світів ще немає.")));
                     title.add_css_class("title-4");
                     empty_box.append(&title);
 
                     let desc = gtk4::Label::new(Some(
-                        "Запустіть Minecraft і створіть одиночний світ, щоб він з’явився тут.",
+                        &tr("Запустіть Minecraft і створіть одиночний світ, щоб він з’явився тут."),
                     ));
                     desc.add_css_class("muted-label");
                     desc.set_wrap(true);
@@ -1514,14 +1513,14 @@ impl ProfileView {
                     btn_box.set_halign(Align::Center);
                     btn_box.set_margin_top(4);
 
-                    let play_btn = gtk4::Button::with_label("Грати");
+                    let play_btn = gtk4::Button::with_label(&tr("Грати"));
                     play_btn.add_css_class("suggested-action");
                     play_btn.set_sensitive(!running && !quarantined);
                     let v_play = this.clone();
                     play_btn.connect_clicked(move |_| v_play.toggle_play());
                     btn_box.append(&play_btn);
 
-                    let folder_btn = gtk4::Button::with_label("Відкрити папку профілю");
+                    let folder_btn = gtk4::Button::with_label(&tr("Відкрити папку профілю"));
                     let v_folder = this.clone();
                     folder_btn.connect_clicked(move |_| v_folder.open_folder());
                     btn_box.append(&folder_btn);
@@ -1540,15 +1539,16 @@ impl ProfileView {
                         .as_deref()
                         .map(crate::views::format_relative_date)
                         .unwrap_or_default();
-                    let subtitle = format!(
-                        "Остання гра · {}",
-                        if last_text.is_empty() { "—" } else { &last_text }
+                    let subtitle = tr_args(
+                        "Остання гра · {0}",
+                        &[if last_text.is_empty() { &"—" } else { &last_text }],
                     );
                     let row = adw::ActionRow::builder()
+                        .use_markup(false)
                         .title(&world.name)
                         .subtitle(&subtitle)
                         .build();
-                    let open_btn = gtk4::Button::with_label("Відкрити світ");
+                    let open_btn = gtk4::Button::with_label(&tr("Відкрити світ"));
                     open_btn.add_css_class("suggested-action");
                     open_btn.set_valign(Align::Center);
                     open_btn.set_sensitive(!running && !quarantined);
@@ -1569,7 +1569,7 @@ impl ProfileView {
                                 }))
                                 .await
                             {
-                                ctx.show_toast(&err);
+                                ctx.show_error(&err);
                             } else {
                                 ctx.refresh_library();
                             }
@@ -1577,7 +1577,7 @@ impl ProfileView {
                     });
                     row.add_suffix(&open_btn);
 
-                    let backup_btn = gtk4::Button::with_label("Резервна копія");
+                    let backup_btn = gtk4::Button::with_label(&tr("Резервна копія"));
                     backup_btn.set_valign(Align::Center);
                     backup_btn.set_sensitive(!running && !quarantined);
                     let ctx_b = this.ctx.clone();
@@ -1597,8 +1597,8 @@ impl ProfileView {
                                 }))
                                 .await
                             {
-                                Ok(_) => ctx.show_toast("Резервну копію світу створено."),
-                                Err(err) => ctx.show_toast(&err),
+                                Ok(_) => ctx.show_toast(&tr("Резервну копію світу створено.")),
+                                Err(err) => ctx.show_error(&err),
                             }
                         });
                     });
@@ -1629,13 +1629,15 @@ impl ProfileView {
                 }
                 if servers.is_empty() {
                     let empty = adw::ActionRow::builder()
-                        .title("Сервери відсутні")
+                        .use_markup(false)
+                        .title(tr("Сервери відсутні"))
                         .build();
                     this.servers_list.append(&empty);
                     return;
                 }
                 for server in servers {
                     let row = adw::ActionRow::builder()
+                        .use_markup(false)
                         .title(&server.name)
                         .subtitle(&server.address)
                         .build();
@@ -1648,7 +1650,7 @@ impl ProfileView {
                     let ping_btn = gtk4::Button::from_icon_name("network-transmit-receive-symbolic");
                     ping_btn.add_css_class("flat");
                     ping_btn.set_valign(Align::Center);
-                    ping_btn.set_tooltip_text(Some("Перевірити пінг"));
+                    ping_btn.set_tooltip_text(Some(&tr("Перевірити пінг")));
                     let ctx_p = this.ctx.clone();
                     let addr = server.address.clone();
                     let ping_lbl_clone = ping_lbl.clone();
@@ -1667,9 +1669,9 @@ impl ProfileView {
                                     let online = p.online.unwrap_or(0);
                                     let max = p.max.unwrap_or(0);
                                     let ms = p.ping.unwrap_or(0);
-                                    lbl.set_text(&format!("{online}/{max} · {ms} мс"));
+                                    lbl.set_text(&tr_args("{0}/{1} · {2} мс", &[&online, &max, &ms]));
                                 }
-                                Err(_) => lbl.set_text("Недоступний"),
+                                Err(_) => lbl.set_text(&tr("Недоступний")),
                             }
                         });
                     });
@@ -1718,7 +1720,7 @@ impl ProfileView {
                                             .await
                                         {
                                             Ok(_) => this.refresh_servers(),
-                                            Err(err) => this.ctx.show_toast(&err),
+                                            Err(err) => this.ctx.show_error(&err),
                                         }
                                     });
                                 },
@@ -1727,7 +1729,7 @@ impl ProfileView {
                         row.add_suffix(&del_btn);
                     }
 
-                    let join_btn = gtk4::Button::with_label("Підключитися");
+                    let join_btn = gtk4::Button::with_label(&tr("Підключитися"));
                     join_btn.set_valign(Align::Center);
                     let ctx_j = this.ctx.clone();
                     let pid = id.clone();
@@ -1746,7 +1748,7 @@ impl ProfileView {
                                 }))
                                 .await
                             {
-                                ctx.show_toast(&err);
+                                ctx.show_error(&err);
                             } else {
                                 ctx.refresh_library();
                             }
@@ -1810,7 +1812,7 @@ impl ProfileView {
                         .await
                     {
                         Ok(_) => this.refresh_servers(),
-                        Err(err) => this.ctx.show_toast(&err),
+                        Err(err) => this.ctx.show_error(&err),
                     }
                 });
             }
@@ -1887,7 +1889,7 @@ impl ProfileView {
             return;
         };
         let dlg = gtk4::FileDialog::builder()
-            .title("Експортувати скриншоти")
+            .title(tr("Експортувати скриншоти"))
             .initial_name("screenshots.zip")
             .build();
         let ctx = self.ctx.clone();
@@ -1906,8 +1908,8 @@ impl ProfileView {
                             }))
                             .await
                         {
-                            Ok(_) => ctx.show_toast("Скриншоти експортовано в ZIP."),
-                            Err(err) => ctx.show_toast(&err),
+                            Ok(_) => ctx.show_toast(&tr("Скриншоти експортовано в ZIP.")),
+                            Err(err) => ctx.show_error(&err),
                         }
                     });
                 }
@@ -1952,7 +1954,7 @@ impl ProfileView {
                     *this.loaded_files.borrow_mut() = entries;
                     this.render_files();
                 }
-                Err(err) => this.ctx.show_toast(&err),
+                Err(err) => this.ctx.show_error(&err),
             }
         });
     }
@@ -1973,7 +1975,7 @@ impl ProfileView {
             self.files_breadcrumbs.append(&btn);
         };
 
-        add_crumb("Корінь", String::new(), dir.is_empty());
+        add_crumb(&tr("Корінь"), String::new(), dir.is_empty());
         if dir.is_empty() {
             return;
         }
@@ -2017,26 +2019,22 @@ impl ProfileView {
             });
             icon.set_pixel_size(28);
             icon.add_css_class("dim-label");
-            let title = gtk4::Label::new(Some(if has_any {
-                "Нічого не знайдено."
-            } else {
-                "Порожня папка."
-            }));
+            let title = gtk4::Label::new(Some(&tr(if has_any { "Нічого не знайдено." } else { "Порожня папка." })));
             title.add_css_class("heading");
             box_empty.append(&icon);
             box_empty.append(&title);
             if has_any {
-                let reset = gtk4::Button::with_label("Скинути фільтри");
+                let reset = gtk4::Button::with_label(&tr("Скинути фільтри"));
                 reset.set_halign(Align::Center);
                 let this = self.clone();
                 reset.connect_clicked(move |_| this.files_search_entry.set_text(""));
                 box_empty.append(&reset);
             } else {
-                let sub = gtk4::Label::new(Some("У цій папці немає файлів або підпапок."));
+                let sub = gtk4::Label::new(Some(&tr("У цій папці немає файлів або підпапок.")));
                 sub.add_css_class("dim-label");
                 box_empty.append(&sub);
                 if !self.current_files_dir.borrow().is_empty() {
-                    let up = gtk4::Button::with_label("На рівень вище");
+                    let up = gtk4::Button::with_label(&tr("На рівень вище"));
                     up.set_halign(Align::Center);
                     let this = self.clone();
                     up.connect_clicked(move |_| {
@@ -2056,6 +2054,7 @@ impl ProfileView {
 
         for entry in filtered {
             let row = adw::ActionRow::builder()
+                .use_markup(false)
                 .title(&entry.name)
                 .activatable(entry.kind != "symlink")
                 .build();
@@ -2068,7 +2067,7 @@ impl ProfileView {
                 row.add_suffix(&chevron);
             } else {
                 if entry.read_only {
-                    let ro = gtk4::Label::new(Some("Тільки читання"));
+                    let ro = gtk4::Label::new(Some(&tr("Тільки читання")));
                     ro.add_css_class("pill-badge");
                     ro.set_valign(Align::Center);
                     row.add_suffix(&ro);
@@ -2122,7 +2121,7 @@ impl ProfileView {
             let toolbar = adw::ToolbarView::new();
             let header = adw::HeaderBar::new();
 
-            let copy_btn = gtk4::Button::with_label("Зберегти копію");
+            let copy_btn = gtk4::Button::with_label(&tr("Зберегти копію"));
             header.pack_start(&copy_btn);
             {
                 let ctx = this.ctx.clone();
@@ -2131,7 +2130,7 @@ impl ProfileView {
                 let fname = entry.name.clone();
                 copy_btn.connect_clicked(move |_| {
                     let save_dlg = gtk4::FileDialog::builder()
-                        .title("Зберегти копію файлу")
+                        .title(tr("Зберегти копію файлу"))
                         .initial_name(&fname)
                         .build();
                     let ctx = ctx.clone();
@@ -2155,8 +2154,8 @@ impl ProfileView {
                                         }))
                                         .await
                                     {
-                                        Ok(_) => ctx.show_toast("Копію файлу збережено."),
-                                        Err(err) => ctx.show_toast(&err),
+                                        Ok(_) => ctx.show_toast(&tr("Копію файлу збережено.")),
+                                        Err(err) => ctx.show_error(&err),
                                     }
                                 });
                             }
@@ -2184,7 +2183,7 @@ impl ProfileView {
                     body.append(&scroll);
 
                     if !entry.read_only {
-                        let save_btn = gtk4::Button::with_label("Зберегти");
+                        let save_btn = gtk4::Button::with_label(&tr("Зберегти"));
                         save_btn.add_css_class("suggested-action");
                         header.pack_end(&save_btn);
 
@@ -2214,12 +2213,12 @@ impl ProfileView {
                                     .await
                                 {
                                     Ok(_) => {
-                                        ctx.show_toast("Файл збережено.");
+                                        ctx.show_toast(&tr("Файл збережено."));
                                         if let Some(d) = dlg_weak.upgrade() {
                                             d.close();
                                         }
                                     }
-                                    Err(err) => ctx.show_toast(&err),
+                                    Err(err) => ctx.show_error(&err),
                                 }
                             });
                         });
@@ -2359,7 +2358,7 @@ impl ProfileView {
                     *this.raw_log_text.borrow_mut() = text;
                     this.apply_log_filter();
                 }
-                Err(err) => this.ctx.show_toast(&err),
+                Err(err) => this.ctx.show_error(&err),
             }
         });
     }
@@ -2390,7 +2389,7 @@ impl ProfileView {
                             this.refresh_log_history();
                             this.refresh_logs();
                         }
-                        Err(err) => this.ctx.show_toast(&err),
+                        Err(err) => this.ctx.show_error(&err),
                     }
                 });
             },
@@ -2409,20 +2408,20 @@ impl ProfileView {
                 .await
             {
                 Ok(analysis) => {
-                    let title = analysis.title.as_deref().unwrap_or("Аналіз збою");
+                    let title = analysis.title.unwrap_or_else(|| tr("Аналіз збою"));
                     let mut body = analysis.summary.unwrap_or_default();
                     if !analysis.recommendations.is_empty() {
-                        body.push_str("\n\nРекомендації:\n• ");
+                        body.push_str(&format!("\n\n{}\n• ", tr("Рекомендації:")));
                         body.push_str(&analysis.recommendations.join("\n• "));
                     }
                     if body.trim().is_empty() {
-                        body = "Критичних помилок у поточному лозі не виявлено.".to_owned();
+                        body = tr("Критичних помилок у поточному лозі не виявлено.");
                     }
-                    let dlg = adw::MessageDialog::new(Some(&ctx.window), Some(title), Some(&body));
-                    dlg.add_response("ok", "Гаразд");
+                    let dlg = adw::MessageDialog::new(Some(&ctx.window), Some(&title), Some(&body));
+                    dlg.add_response("ok", &tr("Гаразд"));
                     dlg.present();
                 }
-                Err(err) => ctx.show_toast(&err),
+                Err(err) => ctx.show_error(&err),
             }
         });
     }
@@ -2442,17 +2441,52 @@ impl ProfileView {
                     if let Some(display) = gtk4::gdk::Display::default() {
                         display.clipboard().set_text(&res.url);
                     }
-                    ctx.show_toast(&format!("Посилання скопійовано: {}", res.url));
+                    ctx.show_toast(&tr_args("Посилання скопійовано: {0}", &[&res.url]));
                 }
-                Err(err) => ctx.show_toast(&err),
+                Err(err) => ctx.show_error(&err),
             }
         });
+    }
+
+    fn next_cfg_generation(&self) -> u64 {
+        let next = self.cfg_generation.get().wrapping_add(1);
+        self.cfg_generation.set(next);
+        next
+    }
+
+    fn set_cfg_profile(&self, id: Option<String>) {
+        let editable = id.is_some();
+        *self.cfg_profile.borrow_mut() = id;
+        self.cfg_memory.set_sensitive(editable);
+        self.cfg_java.set_sensitive(editable);
+        self.cfg_args.set_sensitive(editable);
+        self.cfg_width.set_sensitive(editable);
+        self.cfg_height.set_sensitive(editable);
+        self.cfg_fullscreen.set_sensitive(editable);
+        self.cfg_game_ver.set_sensitive(editable);
+        self.cfg_loader.set_sensitive(editable);
+        if !editable {
+            self.cfg_loader_ver.set_sensitive(false);
+        }
+    }
+
+    /// Від'єднує форму від попереднього профілю: незбережена зміна йде саме в нього,
+    /// а поля блокуються, доки не завантажаться значення нового профілю.
+    fn release_profile_settings(&self) {
+        self.next_cfg_generation();
+        let pending = self.cfg_pending.borrow_mut().take();
+        if let Some(payload) = pending {
+            self.send_profile_settings(payload);
+        }
+        self.set_cfg_profile(None);
     }
 
     fn load_profile_settings(&self) {
         let Some(id) = self.profile_id() else {
             return;
         };
+        self.release_profile_settings();
+        let generation = self.cfg_generation.get();
         let this = self.clone();
         glib::spawn_future_local(async move {
             let settings_res = this
@@ -2463,12 +2497,18 @@ impl ProfileView {
                     "id": id
                 }))
                 .await;
-            let Ok(s) = settings_res else {
-                return;
-            };
-            if this.profile_id().as_deref() != Some(id.as_str()) {
+            if this.cfg_generation.get() != generation {
                 return;
             }
+            let s = match settings_res {
+                Ok(s) => s,
+                Err(err) => {
+                    // Повторне відкриття вкладки спробує завантажити налаштування знову.
+                    this.loaded_tabs.borrow_mut().remove("settings");
+                    this.ctx.show_error(&err);
+                    return;
+                }
+            };
             let current_game_ver = s.game_version.clone().unwrap_or_default();
             let mut game_versions = this
                 .ctx
@@ -2486,7 +2526,7 @@ impl ProfileView {
                 game_versions.push(String::new());
             }
 
-            if this.profile_id().as_deref() != Some(id.as_str()) {
+            if this.cfg_generation.get() != generation {
                 return;
             }
             this.loading_cfg.set(true);
@@ -2542,7 +2582,16 @@ impl ProfileView {
             .unwrap_or_default()
     }
 
+    fn finish_loader_refresh(&self, save_after: bool) {
+        if save_after {
+            self.save_profile_settings();
+        } else {
+            self.set_cfg_profile(self.profile_id());
+        }
+    }
+
     fn refresh_loader_versions(&self, desired_ver: Option<String>, save_after: bool) {
+        let generation = self.next_cfg_generation();
         let loader = self.selected_loader_key();
         if loader == "vanilla" {
             self.loading_cfg.set(true);
@@ -2554,14 +2603,20 @@ impl ProfileView {
             );
             self.cfg_loader_ver.set_selected(0);
             self.loading_cfg.set(false);
-            if save_after {
-                self.save_profile_settings();
+            self.finish_loader_refresh(save_after);
+            return;
+        }
+        // Поки список не оновився, стара версія не належить до нового вибору.
+        self.cfg_loader_ver.set_sensitive(false);
+        let game_version = self.selected_game_version();
+        if game_version.is_empty() {
+            if !save_after {
+                self.finish_loader_refresh(false);
             }
             return;
         }
-        let game_version = self.selected_game_version();
-        if game_version.is_empty() {
-            return;
+        if save_after {
+            *self.cfg_pending.borrow_mut() = self.profile_settings_payload();
         }
         let this = self.clone();
         let loader_owned = loader.to_owned();
@@ -2576,42 +2631,35 @@ impl ProfileView {
                 }))
                 .await
                 .unwrap_or_default();
+            if this.cfg_generation.get() != generation {
+                return;
+            }
             if let Some(ref d) = desired_ver {
                 if !d.is_empty() && !versions.contains(d) {
                     versions.insert(0, d.clone());
                 }
             }
             this.loading_cfg.set(true);
-            if versions.is_empty() {
-                this.cfg_loader_ver.set_sensitive(false);
-                this.cfg_loader_ver_model.splice(
-                    0,
-                    this.cfg_loader_ver_model.n_items(),
-                    &[&tr("Автоматично")],
-                );
-                this.cfg_loader_ver.set_selected(0);
-            } else {
-                let refs: Vec<&str> = versions.iter().map(String::as_str).collect();
-                this.cfg_loader_ver_model
-                    .splice(0, this.cfg_loader_ver_model.n_items(), &refs);
-                this.cfg_loader_ver.set_sensitive(true);
-                let sel_idx = desired_ver
-                    .as_deref()
-                    .and_then(|d| versions.iter().position(|v| v == d))
-                    .unwrap_or(0) as u32;
-                this.cfg_loader_ver.set_selected(sel_idx);
-            }
+            // Перший пункт завжди «Автоматично»: без явного вибору версія не закріплюється.
+            let automatic = tr("Автоматично");
+            let mut labels: Vec<&str> = vec![&automatic];
+            labels.extend(versions.iter().map(String::as_str));
+            this.cfg_loader_ver_model
+                .splice(0, this.cfg_loader_ver_model.n_items(), &labels);
+            this.cfg_loader_ver.set_sensitive(!versions.is_empty());
+            let sel_idx = desired_ver
+                .as_deref()
+                .and_then(|d| versions.iter().position(|v| v == d))
+                .map_or(0, |index| index as u32 + 1);
+            this.cfg_loader_ver.set_selected(sel_idx);
             this.loading_cfg.set(false);
-            if save_after {
-                this.save_profile_settings();
-            }
+            this.finish_loader_refresh(save_after);
         });
     }
 
-    fn save_profile_settings(&self) {
-        let Some(id) = self.profile_id() else {
-            return;
-        };
+    /// Поточні значення форми для профілю, якому вона належить.
+    fn profile_settings_payload(&self) -> Option<serde_json::Value> {
+        let id = self.cfg_profile.borrow().clone()?;
         let fullscreen = match self.cfg_fullscreen.selected() {
             1 => "true",
             2 => "false",
@@ -2619,7 +2667,10 @@ impl ProfileView {
         };
         let loader = self.selected_loader_key();
         let game_version = self.selected_game_version();
-        let loader_version = if loader == "vanilla" || !self.cfg_loader_ver.is_sensitive() {
+        let loader_version = if loader == "vanilla"
+            || !self.cfg_loader_ver.is_sensitive()
+            || self.cfg_loader_ver.selected() == 0
+        {
             String::new()
         } else {
             self.cfg_loader_ver
@@ -2628,7 +2679,7 @@ impl ProfileView {
                 .map(|s| s.string().to_string())
                 .unwrap_or_default()
         };
-        let payload = json!({
+        Some(json!({
             "method": "save_profile_launch_settings",
             "id": id,
             "memory": self.cfg_memory.text().to_string(),
@@ -2640,7 +2691,18 @@ impl ProfileView {
             "game_version": game_version,
             "loader": loader,
             "loader_version": loader_version,
-        });
+        }))
+    }
+
+    fn save_profile_settings(&self) {
+        let Some(payload) = self.profile_settings_payload() else {
+            return;
+        };
+        self.cfg_pending.borrow_mut().take();
+        self.send_profile_settings(payload);
+    }
+
+    fn send_profile_settings(&self, payload: serde_json::Value) {
         let this = self.clone();
         glib::spawn_future_local(async move {
             match this.ctx.core.call::<serde_json::Value>(payload).await {
@@ -2648,7 +2710,7 @@ impl ProfileView {
                     this.ctx.show_toast(&tr("Параметри профілю збережено."));
                     this.ctx.refresh_library();
                 }
-                Err(err) => this.ctx.show_toast(&err),
+                Err(err) => this.ctx.show_error(&err),
             }
         });
     }
@@ -2658,7 +2720,7 @@ impl ProfileView {
             return;
         };
         let filter = gtk4::FileFilter::new();
-        filter.set_name(Some("Зображення (*.png, *.jpg, *.webp)"));
+        filter.set_name(Some(&tr("Зображення (*.png, *.jpg, *.webp)")));
         filter.add_pattern("*.png");
         filter.add_pattern("*.jpg");
         filter.add_pattern("*.jpeg");
@@ -2667,7 +2729,7 @@ impl ProfileView {
         filters.append(&filter);
 
         let dlg = gtk4::FileDialog::builder()
-            .title("Виберіть іконку профілю")
+            .title(tr("Виберіть іконку профілю"))
             .filters(&filters)
             .build();
         let ctx = self.ctx.clone();
@@ -2687,10 +2749,10 @@ impl ProfileView {
                             .await
                         {
                             Ok(_) => {
-                                ctx.show_toast("Іконку профілю оновлено.");
+                                ctx.show_toast(&tr("Іконку профілю оновлено."));
                                 ctx.refresh_library();
                             }
-                            Err(err) => ctx.show_toast(&err),
+                            Err(err) => ctx.show_error(&err),
                         }
                     });
                 }
@@ -2738,10 +2800,11 @@ impl ProfileView {
                             format!("{} · MC {}", opt.channel, opt.game_versions.join(", "))
                         };
                         let row = adw::ActionRow::builder()
+                            .use_markup(false)
                             .title(&opt.name)
                             .subtitle(&sub)
                             .build();
-                        let btn = gtk4::Button::with_label(if is_curr { "Поточна" } else { "Встановити" });
+                        let btn = gtk4::Button::with_label(&tr(if is_curr { "Поточна" } else { "Встановити" }));
                         btn.set_valign(Align::Center);
                         btn.set_sensitive(!is_curr);
                         let v_clone = this.clone();
@@ -2765,13 +2828,13 @@ impl ProfileView {
                                     .await
                                 {
                                     Ok(_) => {
-                                        v.ctx.show_toast("Оновлення модпаку завершено.");
+                                        v.ctx.show_toast(&tr("Оновлення модпаку завершено."));
                                         v.ctx.refresh_library();
                                         if let Some(d) = dlg_weak.upgrade() {
                                             d.close();
                                         }
                                     }
-                                    Err(err) => v.ctx.show_toast(&err),
+                                    Err(err) => v.ctx.show_error(&err),
                                 }
                             });
                         });
@@ -2785,8 +2848,8 @@ impl ProfileView {
                     dlg.set_content(Some(&toolbar));
                     dlg.present();
                 }
-                Ok(_) => this.ctx.show_toast("Доступних версій модпаку не знайдено."),
-                Err(err) => this.ctx.show_toast(&err),
+                Ok(_) => this.ctx.show_toast(&tr("Доступних версій модпаку не знайдено.")),
+                Err(err) => this.ctx.show_error(&err),
             }
         });
     }
@@ -2815,6 +2878,7 @@ impl ProfileView {
                     }
                     let clean_name = sanitize_desktop_value(&profile.name);
                     let escaped_uri = escape_desktop_exec_arg(&clean_uri);
+                    let launcher = escape_desktop_exec_arg(&sanitize_desktop_value(&launcher_executable()));
                     let save_dlg = gtk4::FileDialog::builder()
                         .title(&tr("Зберегти ярлик профілю"))
                         .initial_name(&format!("{clean_name}.desktop"))
@@ -2824,7 +2888,7 @@ impl ProfileView {
                         if let Ok(file) = res {
                             if let Some(path) = file.path() {
                                 let desktop = format!(
-                                    "[Desktop Entry]\nType=Application\nName={clean_name}\nExec=gradient-linux \"{escaped_uri}\"\nIcon=com.gradient.launcher.native\nTerminal=false\nCategories=Game;\n"
+                                    "[Desktop Entry]\nType=Application\nName={clean_name}\nExec=\"{launcher}\" \"{escaped_uri}\"\nIcon=com.gradient.launcher.native\nTerminal=false\nCategories=Game;\n"
                                 );
                                 match std::fs::write(&path, desktop) {
                                     Ok(_) => ctx_s.show_toast(&tr("Ярлик .desktop збережено.")),
@@ -2834,7 +2898,7 @@ impl ProfileView {
                         }
                     });
                 }
-                Err(err) => ctx.show_toast(&err),
+                Err(err) => ctx.show_error(&err),
             }
         });
     }
@@ -2876,7 +2940,7 @@ impl ProfileView {
                         .await
                     {
                         Ok(_) => this.ctx.refresh_library(),
-                        Err(err) => this.ctx.show_toast(&err),
+                        Err(err) => this.ctx.show_error(&err),
                     }
                 });
             }
@@ -2885,56 +2949,15 @@ impl ProfileView {
     }
 
     fn duplicate_profile(&self) {
-        let Some(id) = self.profile_id() else {
-            return;
-        };
-        let ctx = self.ctx.clone();
-        glib::spawn_future_local(async move {
-            match ctx
-                .core
-                .call::<serde_json::Value>(json!({ "method": "duplicate_profile", "id": id }))
-                .await
-            {
-                Ok(_) => {
-                    ctx.show_toast("Профіль дубльовано.");
-                    ctx.refresh_library();
-                }
-                Err(err) => ctx.show_toast(&err),
-            }
-        });
+        if let Some(id) = self.profile_id() {
+            self.ctx.duplicate_profile(&id);
+        }
     }
 
     fn remove_profile(&self) {
-        let Some(profile) = self.current_profile.borrow().clone() else {
-            return;
-        };
-        let ctx = self.ctx.clone();
-        let window = ctx.window.clone();
-        confirm_dialog(
-            &window,
-            "Видалити профіль?",
-            &format!("Профіль «{}» та всі його файли буде видалено.", profile.name),
-            "Видалити",
-            true,
-            move || {
-                let ctx = ctx.clone();
-                let id = profile.id.clone();
-                glib::spawn_future_local(async move {
-                    match ctx
-                        .core
-                        .call::<serde_json::Value>(json!({ "method": "remove_profile", "id": id }))
-                        .await
-                    {
-                        Ok(_) => {
-                            ctx.show_toast("Профіль видалено.");
-                            ctx.back_to_library();
-                            ctx.refresh_library();
-                        }
-                        Err(err) => ctx.show_toast(&err),
-                    }
-                });
-            },
-        );
+        if let Some(profile) = self.current_profile.borrow().as_ref() {
+            self.ctx.confirm_remove_profile(profile);
+        }
     }
 }
 
@@ -2977,7 +3000,7 @@ fn open_screenshot_lightbox(
     counter_lbl.add_css_class("caption");
     header.pack_start(&counter_lbl);
 
-    let open_ext_btn = gtk4::Button::with_label("Відкрити у переглядачі");
+    let open_ext_btn = gtk4::Button::with_label(&tr("Відкрити у переглядачі"));
     header.pack_end(&open_ext_btn);
     toolbar.add_top_bar(&header);
 
@@ -3170,6 +3193,16 @@ fn format_file_bytes(bytes: u64) -> String {
     } else {
         format!("{:.2} {}", bytes as f64 / (1024.0 * 1024.0 * 1024.0), tr("ГБ"))
     }
+}
+
+/// Шлях для ярлика. В AppImage бінарник лежить у тимчасовій точці монтування,
+/// тому ярлик має вказувати на сам файл AppImage.
+fn launcher_executable() -> String {
+    std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "gradient-linux".to_owned())
 }
 
 fn sanitize_desktop_value(s: &str) -> String {

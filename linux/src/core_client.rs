@@ -11,6 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, oneshot};
 
+use crate::i18n::{tr, tr_args};
 use crate::models::{CoreEvent, InstallJob};
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -67,7 +68,13 @@ impl CoreClient {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
-        let timeout = if is_long_operation(&method) {
+        // Ремонт сховища й експорт діагностики передають назву операції в request.action.
+        let operation = if method == "preferences" {
+            payload["request"]["action"].as_str().unwrap_or("")
+        } else {
+            method.as_str()
+        };
+        let timeout = if is_long_operation(operation) {
             Duration::from_secs(600)
         } else {
             Duration::from_secs(60)
@@ -80,7 +87,7 @@ impl CoreClient {
                 let id = inner.next_id.fetch_add(1, Ordering::Relaxed);
                 let obj = payload
                     .as_object_mut()
-                    .ok_or_else(|| "Некоректний формат запиту до ядра.".to_owned())?;
+                    .ok_or_else(|| tr("Некоректний формат запиту до ядра."))?;
                 obj.insert("req_id".to_owned(), Value::from(id));
                 let line = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
 
@@ -95,29 +102,29 @@ impl CoreClient {
                             .await
                             .map_err(|e| e.to_string())
                     } else {
-                        Err("stdin ядра закрито".to_owned())
+                        Err(tr("stdin ядра закрито"))
                     }
                 };
                 if let Err(err) = write_res {
                     inner.pending.lock().await.remove(&id);
                     reap_process(&inner).await;
-                    return Err(format!("Не вдалося надіслати команду ядру: {err}"));
+                    return Err(tr_args("Не вдалося надіслати команду ядру: {0}", &[&err]));
                 }
 
                 let response = match tokio::time::timeout(timeout, rx).await {
                     Ok(Ok(res)) => res?,
-                    Ok(Err(_)) => return Err("З’єднання з ядром втрачено.".to_owned()),
+                    Ok(Err(_)) => return Err(tr("З’єднання з ядром втрачено.")),
                     Err(_) => {
                         inner.pending.lock().await.remove(&id);
-                        return Err("Час очікування відповіді ядра вичерпано.".to_owned());
+                        return Err(tr("Час очікування відповіді ядра вичерпано."));
                     }
                 };
 
                 serde_json::from_value::<T>(response)
-                    .map_err(|e| format!("Помилка розбору відповіді ядра ({method}): {e}"))
+                    .map_err(|e| tr_args("Помилка розбору відповіді ядра ({0}): {1}", &[&method, &e]))
             })
             .await
-            .map_err(|e| format!("Внутрішня помилка виконання запиту: {e}"))?
+            .map_err(|e| tr_args("Внутрішня помилка виконання запиту: {0}", &[&e]))?
     }
 
     pub async fn retry_start(&self) -> Result<(), String> {
@@ -126,19 +133,40 @@ impl CoreClient {
         runtime()
             .spawn(async move { ensure_started(&inner).await.map(|_| ()) })
             .await
-            .map_err(|e| format!("Внутрішня помилка запуску ядра: {e}"))?
+            .map_err(|e| tr_args("Внутрішня помилка запуску ядра: {0}", &[&e]))?
     }
 
     pub async fn shutdown_async(&self) {
         reap_process(&self.inner).await;
     }
 
-    pub fn shutdown(&self) {
-        let this = self.clone();
-        let _ = runtime().block_on(async move {
-            this.shutdown_async().await;
+    /// Закриває канал до ядра, але не зупиняє його: ядро саме завершиться, коли закінчаться
+    /// гра та встановлення, а новий клієнт зможе до нього під'єднатися.
+    pub fn detach(&self) {
+        let inner = self.inner.clone();
+        runtime().block_on(async move {
+            drop(detach_process(&inner).await);
         });
     }
+
+    /// Те саме, але дає вільному ядру час завершитися, щоб новий клієнт запустив своє.
+    pub async fn detach_async(&self) {
+        let inner = self.inner.clone();
+        let _ = runtime()
+            .spawn(async move {
+                if let Some(mut child) = detach_process(&inner).await {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+                }
+            })
+            .await;
+    }
+}
+
+async fn detach_process(inner: &Arc<CoreClientInner>) -> Option<Child> {
+    let proc_handle = inner.process.lock().await.take()?;
+    let _ = proc_handle.stdin.lock().await.take();
+    let child = proc_handle.child.lock().await.take();
+    child
 }
 
 async fn reap_process(inner: &Arc<CoreClientInner>) {
@@ -201,10 +229,7 @@ async fn start_core_process(inner: &Arc<CoreClientInner>) -> Result<Arc<CoreProc
         .kill_on_drop(false)
         .spawn()
         .map_err(|e| {
-            format!(
-                "Не вдалося запустити gradient-core ({}): {e}",
-                core_path.display()
-            )
+            tr_args("Не вдалося запустити gradient-core ({0}): {1}", &[&core_path.display(), &e])
         })?;
 
     let stdin = match child.stdin.take() {
@@ -212,7 +237,7 @@ async fn start_core_process(inner: &Arc<CoreClientInner>) -> Result<Arc<CoreProc
         None => {
             let _ = child.kill().await;
             let _ = child.wait().await;
-            return Err("Не вдалося відкрити stdin ядра.".to_owned());
+            return Err(tr("Не вдалося відкрити stdin ядра."));
         }
     };
     let stdout = match child.stdout.take() {
@@ -220,7 +245,7 @@ async fn start_core_process(inner: &Arc<CoreClientInner>) -> Result<Arc<CoreProc
         None => {
             let _ = child.kill().await;
             let _ = child.wait().await;
-            return Err("Не вдалося відкрити stdout ядра.".to_owned());
+            return Err(tr("Не вдалося відкрити stdout ядра."));
         }
     };
     let stderr = child.stderr.take();
@@ -245,12 +270,12 @@ async fn start_core_process(inner: &Arc<CoreClientInner>) -> Result<Arc<CoreProc
         Ok(Err(e)) => {
             let _ = child.kill().await;
             let _ = child.wait().await;
-            return Err(format!("Помилка читання stdout ядра: {e}"));
+            return Err(tr_args("Помилка читання stdout ядра: {0}", &[&e]));
         }
         Err(_) => {
             let _ = child.kill().await;
             let _ = child.wait().await;
-            return Err("Ядро не відповіло вчасно під час запуску.".to_owned());
+            return Err(tr("Ядро не відповіло вчасно під час запуску."));
         }
     };
 
@@ -258,9 +283,9 @@ async fn start_core_process(inner: &Arc<CoreClientInner>) -> Result<Arc<CoreProc
         let _ = child.wait().await;
         let diag = format_stderr(&inner.stderr_lines).await;
         return Err(if diag.is_empty() {
-            "Процес gradient-core завершився до ініціалізації.".to_owned()
+            tr("Процес gradient-core завершився до ініціалізації.")
         } else {
-            format!("Процес gradient-core завершився до ініціалізації.{diag}")
+            tr_args("Процес gradient-core завершився до ініціалізації.{0}", &[&diag])
         });
     };
 
@@ -269,14 +294,14 @@ async fn start_core_process(inner: &Arc<CoreClientInner>) -> Result<Arc<CoreProc
         Err(e) => {
             let _ = child.kill().await;
             let _ = child.wait().await;
-            return Err(format!("Некоректне вітання протоколу ядра: {e}"));
+            return Err(tr_args("Некоректне вітання протоколу ядра: {0}", &[&e]));
         }
     };
     let protocol = hello.get("protocol").and_then(Value::as_u64).unwrap_or(0);
     if !matches!(protocol, 1 | 2) {
         let _ = child.kill().await;
         let _ = child.wait().await;
-        return Err(format!("Непідтримувана версія протоколу ядра: {protocol}"));
+        return Err(tr_args("Непідтримувана версія протоколу ядра: {0}", &[&protocol]));
     }
 
     let proc_handle = Arc::new(CoreProcess {
@@ -308,7 +333,7 @@ async fn start_core_process(inner: &Arc<CoreClientInner>) -> Result<Arc<CoreProc
         if let Some(inner) = inner_weak.upgrade() {
             reap_process(&inner).await;
             let diag = format_stderr(&inner.stderr_lines).await;
-            let msg = format!("Ядро завершило роботу.{diag}");
+            let msg = tr_args("Ядро завершило роботу.{0}", &[&diag]);
             let mut pending = inner.pending.lock().await;
             for (_, tx) in pending.drain() {
                 let _ = tx.send(Err(msg.clone()));
@@ -355,13 +380,8 @@ pub fn clean_core_error(raw: &str) -> String {
 
 pub fn is_core_locked_error(msg: &str) -> bool {
     let lower = msg.to_lowercase();
-    lower.contains("already running")
-        || lower.contains("failed to acquire lock")
-        || lower.contains("lock")
-        || lower.contains("resource temporarily unavailable")
-        || lower.contains("зайнято")
-        || lower.contains("інший екземпляр")
-        || lower.contains("another instance")
+    lower.contains("gradient core")
+        && (lower.contains("уже працює") || lower.contains("already running"))
 }
 
 fn resolve_core_binary() -> Result<PathBuf, String> {
@@ -370,10 +390,7 @@ fn resolve_core_binary() -> Result<PathBuf, String> {
         if path.is_file() {
             return Ok(path);
         }
-        return Err(format!(
-            "Змінна GRADIENT_CORE вказує на неіснуючий файл: {}",
-            path.display()
-        ));
+        return Err(tr_args("Змінна GRADIENT_CORE вказує на неіснуючий файл: {0}", &[&path.display()]));
     }
 
     if let Ok(exe) = std::env::current_exe() {
@@ -398,7 +415,7 @@ fn resolve_core_binary() -> Result<PathBuf, String> {
         }
     }
 
-    Err("Не знайдено виконуваний файл gradient-core. Зберіть його в core/ або задайте GRADIENT_CORE.".to_owned())
+    Err(tr("Не знайдено виконуваний файл gradient-core. Зберіть його в core/ або задайте GRADIENT_CORE."))
 }
 
 fn is_long_operation(method: &str) -> bool {
@@ -406,6 +423,7 @@ fn is_long_operation(method: &str) -> bool {
         method,
         "download_java_runtime"
             | "store_repair"
+            | "store_cleanup"
             | "export_debug"
             | "update_all_content"
             | "import"
@@ -474,11 +492,11 @@ pub fn parse_event(value: &Value) -> Option<CoreEvent> {
 pub fn extract_oauth_code(input: &str) -> Result<String, String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err("Вставте посилання перенаправлення або код авторизації.".to_owned());
+        return Err(tr("Вставте посилання перенаправлення або код авторизації."));
     }
     if let Ok(parsed) = url::Url::parse(trimmed) {
         if parsed.scheme() != "https" || parsed.host_str() != Some("login.live.com") {
-            return Err("Очікується HTTPS-посилання з домену login.live.com.".to_owned());
+            return Err(tr("Очікується HTTPS-посилання з домену login.live.com."));
         }
         if let Some((_, err)) = parsed.query_pairs().find(|(k, _)| k == "error") {
             let desc = parsed
@@ -486,7 +504,7 @@ pub fn extract_oauth_code(input: &str) -> Result<String, String> {
                 .find(|(k, _)| k == "error_description")
                 .map(|(_, v)| v.into_owned())
                 .unwrap_or_else(|| err.into_owned());
-            return Err(format!("Помилка входу Microsoft: {desc}"));
+            return Err(tr_args("Помилка входу Microsoft: {0}", &[&desc]));
         }
         if let Some((_, code)) = parsed.query_pairs().find(|(k, _)| k == "code") {
             let code = code.trim().to_owned();
@@ -494,7 +512,7 @@ pub fn extract_oauth_code(input: &str) -> Result<String, String> {
                 return Ok(code);
             }
         }
-        return Err("У вставленому посиланні не знайдено параметр code.".to_owned());
+        return Err(tr("У вставленому посиланні не знайдено параметр code."));
     }
     Ok(trimmed.to_owned())
 }
@@ -532,6 +550,13 @@ mod tests {
 
         let log_evt = parse_event(&json!({ "event": "log", "instance_id": "p1" }));
         assert!(matches!(log_evt, Some(CoreEvent::Log { instance_id }) if instance_id == "p1"));
+    }
+
+    #[test]
+    fn only_the_core_lock_message_counts_as_locked() {
+        assert!(is_core_locked_error("Інший процес Gradient Core уже працює (ймовірно, запущено Minecraft)."));
+        assert!(!is_core_locked_error("Failed to download block textures"));
+        assert!(!is_core_locked_error("database is locked"));
     }
 
     #[test]

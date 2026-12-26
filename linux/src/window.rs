@@ -10,7 +10,7 @@ use libadwaita::prelude::*;
 use serde_json::json;
 
 use crate::core_client::{CoreClient, is_core_locked_error};
-use crate::i18n::{dismissed_update_version, set_dismissed_update_version, tr};
+use crate::i18n::{dismissed_update_version, set_dismissed_update_version, tr, tr_args};
 use crate::models::{
     Account, CoreEvent, InstallJob, NetworkStatus, PreferencesValues, Profile, UpdateCheck,
 };
@@ -57,10 +57,12 @@ impl LauncherWindow {
             core: core.clone(),
             window: window.clone(),
             toast_overlay: toast_overlay.clone(),
+            toast_window: glib::WeakRef::new(),
             profiles: Rc::new(RefCell::new(Vec::new())),
             on_open_profile: Rc::new(RefCell::new(None)),
             on_back_library: Rc::new(RefCell::new(None)),
             on_refresh_library: Rc::new(RefCell::new(None)),
+            on_profiles_loaded: Rc::new(RefCell::new(None)),
             on_refresh_accounts: Rc::new(RefCell::new(None)),
             on_open_queue: Rc::new(RefCell::new(None)),
             on_open_skins: Rc::new(RefCell::new(None)),
@@ -69,7 +71,9 @@ impl LauncherWindow {
             on_language_changed: Rc::new(RefCell::new(None)),
         };
 
-        let split_view = adw::NavigationSplitView::new();
+        // Саме OverlaySplitView має властивість show-sidebar: у NavigationSplitView її немає,
+        // і прив'язка до неї нижче завершувала клієнт панікою ще до показу вікна.
+        let split_view = adw::OverlaySplitView::new();
         split_view.set_min_sidebar_width(220.0);
         split_view.set_max_sidebar_width(280.0);
         let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
@@ -306,6 +310,14 @@ impl LauncherWindow {
             }));
         }
         {
+            let pv = profile_view.clone();
+            let qv = queue_view.clone();
+            *ctx.on_profiles_loaded.borrow_mut() = Some(Box::new(move |profiles| {
+                pv.sync_profile_state(profiles);
+                qv.render(); // назви завдань беруться зі списку профілів
+            }));
+        }
+        {
             let ctx_acc = ctx.clone();
             let lbl = account_label.clone();
             let avt = account_avatar.clone();
@@ -385,15 +397,15 @@ impl LauncherWindow {
 
         // Sidebar navigation
         {
+            let stack_nav = stack.clone();
             let stack = stack.clone();
             let search = search_entry.clone();
             let dv = discover_view.clone();
             let qv = queue_view.clone();
             let lv = library_view.clone();
             let sv = skins_view.clone();
-            sidebar_list.connect_row_selected(move |_, row| {
-                let Some(row) = row else { return };
-                match row.index() {
+            let navigate = Rc::new(move |index: i32| {
+                match index {
                     0 => {
                         search.set_visible(true);
                         lv.refresh();
@@ -417,9 +429,28 @@ impl LauncherWindow {
                     _ => {}
                 }
             });
+            {
+                let navigate = navigate.clone();
+                sidebar_list.connect_row_selected(move |_, row| {
+                    if let Some(row) = row {
+                        navigate(row.index());
+                    }
+                });
+            }
+            // З профілю повертаємося в той самий розділ: його рядок уже вибраний,
+            // тож row-selected не спрацьовує.
+            sidebar_list.connect_row_activated(move |_, row| {
+                if stack_nav.visible_child_name().as_deref() == Some("profile") {
+                    navigate(row.index());
+                }
+            });
         }
 
         // Search filter
+        {
+            let search = search_entry.clone();
+            library_view.set_reset_search(move || search.set_text(""));
+        }
         {
             let lv = library_view.clone();
             search_entry.connect_search_changed(move |entry| {
@@ -464,13 +495,13 @@ impl LauncherWindow {
         });
         window.add_controller(key_ctrl);
 
-        // Shutdown core cleanly on window close
+        // Закриття вікна не перериває гру та встановлення: ядро завершиться саме
         let reloading = Rc::new(Cell::new(false));
         let core_close = core.clone();
         let reloading_close = reloading.clone();
         window.connect_close_request(move |_| {
             if !reloading_close.get() {
-                core_close.shutdown();
+                core_close.detach();
             }
             glib::Propagation::Proceed
         });
@@ -503,11 +534,11 @@ impl LauncherWindow {
                                         .await
                                     {
                                         Ok(_) => {
-                                            ctx.show_toast("Імпорт .mrpack розпочато.");
+                                            ctx.show_toast(&tr("Імпорт .mrpack розпочато."));
                                             ctx.open_queue();
                                             ctx.refresh_library();
                                         }
-                                        Err(err) => ctx.show_toast(&err),
+                                        Err(err) => ctx.show_error(&err),
                                     }
                                 });
                             }
@@ -515,7 +546,7 @@ impl LauncherWindow {
                                 if stack_drop.visible_child_name().as_deref() == Some("profile") {
                                     pv_drop.handle_dropped_file(path);
                                 } else {
-                                    ctx_drop.show_toast("Відкрийте профіль, щоб додати .jar або .zip.");
+                                    ctx_drop.show_toast(&tr("Відкрийте профіль, щоб додати .jar або .zip."));
                                 }
                             }
                             "png" => {
@@ -574,21 +605,21 @@ impl LauncherWindow {
                 let ctx = ctx_upd.clone();
                 let side_btn = side_btn.clone();
                 glib::spawn_future_local(async move {
-                    ctx.show_toast("Завантаження оновлення...");
+                    ctx.show_toast(&tr("Завантаження оновлення..."));
                     match install_update(&ctx.core, &url).await {
                         Ok(UpdateOutcome::Restarting) => {
-                            ctx.show_toast("Оновлення встановлено, перезапуск...");
+                            ctx.show_toast(&tr("Оновлення встановлено, перезапуск..."));
                             ctx.window.close();
                         }
                         Ok(UpdateOutcome::OpenInBrowser(dl)) => {
                             side_btn.set_sensitive(true);
                             if let Err(err) = launch_web_url(&ctx.window, &dl) {
-                                ctx.show_toast(&err);
+                                ctx.show_error(&err);
                             }
                         }
                         Err(err) => {
                             side_btn.set_sensitive(true);
-                            ctx.show_toast(&err);
+                            ctx.show_error(&err);
                         }
                     }
                 });
@@ -608,7 +639,7 @@ impl LauncherWindow {
                     .await
                 {
                     if let Some(avail) = check.available {
-                        banner.set_title(&format!("Доступно оновлення Gradient {}", avail.version));
+                        banner.set_title(&tr_args("Доступно оновлення Gradient {0}", &[&avail.version]));
                         *url_holder.borrow_mut() = Some(avail.download_url);
                         banner.set_revealed(true);
                         side_btn.set_visible(true);
@@ -616,11 +647,11 @@ impl LauncherWindow {
                         if dismissed_update_version().as_deref() != Some(avail.version.as_str()) {
                             let dlg = adw::MessageDialog::new(
                                 Some(&ctx_upd.window),
-                                Some(&format!("Доступно оновлення Gradient {}", avail.version)),
-                                Some("Нова версія готова до встановлення. Завантажити та перезапустити лаунчер?"),
+                                Some(&tr_args("Доступно оновлення Gradient {0}", &[&avail.version])),
+                                Some(&tr("Нова версія готова до встановлення. Завантажити та перезапустити лаунчер?")),
                             );
-                            dlg.add_response("later", "Пізніше");
-                            dlg.add_response("update", "Оновити");
+                            dlg.add_response("later", &tr("Пізніше"));
+                            dlg.add_response("update", &tr("Оновити"));
                             dlg.set_default_response(Some("update"));
                             dlg.set_response_appearance("update", adw::ResponseAppearance::Suggested);
                             let ver = avail.version.clone();
@@ -676,7 +707,7 @@ impl LauncherWindow {
                             if is_core_locked_error(&err) {
                                 banner.set_revealed(true);
                             }
-                            ctx.show_toast(&err);
+                            ctx.show_error(&err);
                         }
                     }
                 });
@@ -756,30 +787,30 @@ impl LauncherWindow {
                             if matches!(job.status.as_str(), "succeeded" | "completed" | "failed") {
                                 let msg = if job.status == "failed" {
                                     job.error
-                                        .as_deref()
-                                        .unwrap_or("Встановлення завершилось з помилкою.")
+                                        .clone()
+                                        .unwrap_or_else(|| tr("Встановлення завершилось з помилкою."))
                                 } else {
-                                    "Встановлення завершено."
+                                    tr("Встановлення завершено.")
                                 };
-                                ctx_evt.show_toast(msg);
+                                if job.status == "failed" {
+                                    ctx_evt.show_error(&msg);
+                                } else {
+                                    ctx_evt.show_toast(&msg);
+                                }
                                 if !ctx_evt.window.is_active() {
                                     let notif = gio::Notification::new("Gradient Launcher");
-                                    notif.set_body(Some(msg));
+                                    notif.set_body(Some(&msg));
                                     app_c.send_notification(Some("gradient-job"), &notif);
                                 }
                             }
                             qv.on_job_event(job);
                         }
-                        CoreEvent::Instance { .. } | CoreEvent::Process { .. } => {
-                            lv.refresh();
-                            let profiles = ctx_evt.profiles.borrow().clone();
-                            pv.sync_profile_state(&profiles);
-                        }
+                        CoreEvent::Instance { .. } | CoreEvent::Process { .. } => lv.refresh(),
                         CoreEvent::Log { instance_id } => pv.on_log_event(&instance_id),
-                        CoreEvent::CoreExited(msg) => ctx_evt.show_toast(&msg),
+                        CoreEvent::CoreExited(msg) => ctx_evt.show_error(&msg),
                         CoreEvent::CoreLocked(msg) => {
                             locked_banner_c.set_revealed(true);
-                            ctx_evt.show_toast(&msg);
+                            ctx_evt.show_error(&msg);
                         }
                     }
                 }
@@ -799,7 +830,7 @@ impl LauncherWindow {
 
     pub async fn prepare_reload(&self) {
         self.reloading.set(true);
-        self.ctx.core.shutdown_async().await;
+        self.ctx.core.detach_async().await;
         self.window.close();
     }
 
@@ -821,11 +852,11 @@ impl LauncherWindow {
                     .await
                 {
                     Ok(_) => {
-                        ctx.show_toast("Імпорт .mrpack розпочато.");
+                        ctx.show_toast(&tr("Імпорт .mrpack розпочато."));
                         ctx.open_queue();
                         ctx.refresh_library();
                     }
-                    Err(err) => ctx.show_toast(&err),
+                    Err(err) => ctx.show_error(&err),
                 }
             });
         }
@@ -851,7 +882,7 @@ impl LauncherWindow {
                             }
                         }
                     }
-                    Err(err) => ctx.show_toast(&err),
+                    Err(err) => ctx.show_error(&err),
                 }
             });
         }
@@ -931,7 +962,7 @@ fn refresh_active_account(ctx: &AppContext, label: &gtk4::Label, avatar: &gtk4::
                     avatar.set_icon_name(Some("avatar-default-symbolic"));
                 }
             } else {
-                label.set_text("Акаунт");
+                label.set_text(&tr("Акаунт"));
                 avatar.set_icon_name(Some("avatar-default-symbolic"));
             }
         }

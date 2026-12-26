@@ -4,7 +4,15 @@ using Microsoft.UI.Xaml.Markup;
 
 namespace Gradient;
 
-internal sealed record InterfacePreferences(string Theme = "system", string Language = "uk", int SidebarProfiles = 6)
+internal sealed record InterfacePreferences(
+    string Theme = "system",
+    string Language = "uk",
+    int SidebarProfiles = 6,
+    string LibraryViewMode = "grid",
+    string DiscoverViewMode = "list",
+    string ContentViewMode = "list",
+    string LibraryFilter = "all",
+    string LibrarySort = "name_asc")
 {
     private static readonly string FilePath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),

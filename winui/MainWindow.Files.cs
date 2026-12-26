@@ -22,7 +22,25 @@ public sealed partial class MainWindow
     {
         FileRows.Children.Clear();
         FileRows.Children.Add(new ProgressRing { IsActive = true, Width = 24, Height = 24, HorizontalAlignment = HorizontalAlignment.Left });
-        var entries = await core.Call<FileEntry[]>(new { method = "files", id = profile.id, path });
+        FileEntry[] entries;
+        try { entries = await core.Call<FileEntry[]>(new { method = "files", id = profile.id, path }); }
+        catch
+        {
+            if (SelectedProfile?.id == profile.id)
+            {
+                // Попередній список того самого профілю ще дійсний, тож повертаємо його.
+                if (fileProfile == profile.id) RenderFileRows(profile);
+                else
+                {
+                    fileProfile = null;
+                    directoryPath = "";
+                    ParentDirectoryButton.IsEnabled = false;
+                    RenderFileBreadcrumbs(profile, "");
+                    ShowLoadError(FileRows, Tr("Не вдалося відкрити папку."));
+                }
+            }
+            throw;
+        }
         if (SelectedProfile?.id != profile.id || !Equals(Details.SelectedItem, FilesTab)) return;
         bool navigated = fileProfile != profile.id || !string.Equals(directoryPath, path, StringComparison.Ordinal);
         fileProfile = profile.id;
@@ -38,6 +56,13 @@ public sealed partial class MainWindow
         RenderFileRows(profile);
     }
 
+    // Замінює індикатор завантаження: сама помилка показується окремим повідомленням.
+    private static void ShowLoadError(Panel rows, string message)
+    {
+        rows.Children.Clear();
+        rows.Children.Add(new TextBlock { Text = message, Opacity = 0.72, TextWrapping = TextWrapping.Wrap });
+    }
+
     private void ChangeFileSearch(object sender, TextChangedEventArgs args)
     {
         if (ready && SelectedProfile is { } profile && fileProfile == profile.id && Equals(Details.SelectedItem, FilesTab))
@@ -47,15 +72,20 @@ public sealed partial class MainWindow
     private async void RefreshFiles(object sender, RoutedEventArgs e)
     {
         if (SelectedProfile is not { } profile) return;
-        await Run(() => LoadDirectory(profile, fileProfile == profile.id ? directoryPath : ""));
+        await RunAction("load_directory", () => OpenDirectory(profile, fileProfile == profile.id ? directoryPath : ""));
     }
 
     private async void ParentDirectory(object sender, RoutedEventArgs e)
     {
         if (SelectedProfile is not { } profile || fileProfile != profile.id) return;
         int separator = directoryPath.LastIndexOf('/');
-        await Run(() => LoadDirectory(profile, separator < 0 ? "" : directoryPath[..separator]));
+        var parent = separator < 0 ? "" : directoryPath[..separator];
+        await RunAction("load_directory", () => OpenDirectory(profile, parent));
     }
+
+    // Поки перехід чекав на ядро, користувач міг відкрити інший профіль.
+    private Task OpenDirectory(Profile profile, string path) =>
+        SelectedProfile?.id == profile.id ? LoadDirectory(profile, path) : Task.CompletedTask;
 
     private void RenderFileBreadcrumbs(Profile profile, string path)
     {
@@ -93,7 +123,7 @@ public sealed partial class MainWindow
             Opacity = isCurrent ? 1.0 : 0.78
         };
         if (!isCurrent)
-            button.Click += async (_, _) => await Run(() => LoadDirectory(profile, targetPath));
+            button.Click += async (_, _) => await RunAction("load_directory", () => OpenDirectory(profile, targetPath));
         return button;
     }
 
@@ -286,7 +316,7 @@ public sealed partial class MainWindow
         if (SelectedProfile?.id != profile.id || fileProfile != profile.id) return;
         if (entry.type == "directory")
         {
-            await Run(() => LoadDirectory(profile, entry.path));
+            await RunAction("load_directory", () => OpenDirectory(profile, entry.path));
             return;
         }
         if (entry.type != "file") return;

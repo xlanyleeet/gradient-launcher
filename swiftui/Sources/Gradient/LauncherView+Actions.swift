@@ -134,7 +134,7 @@ extension LauncherView {
                             )
                             Task {
                                 await perform {
-                                    status = tr("Профіль додано до черги.")
+                                    showAppToast(tr("Профіль додано до черги."))
                                     _ = try await core.send(req, as: EmptyReply.self)
                                     loadedTab = nil
                                     try await refresh()
@@ -178,7 +178,7 @@ extension LauncherView {
             }
             if ["succeeded", "failed", "canceled", "interrupted"].contains(incoming.status) {
                 let targetName = incoming.instance_id.flatMap { id in
-                    profiles.first { $0.id == id }?.name ?? id
+                    profiles.first { $0.id == id }?.name ?? tr("Завдання встановлення")
                 } ?? tr("Модпак")
                 if incoming.status == "succeeded" {
                     SystemNotifications.notify(title: targetName, body: tr("Встановлення завершено."))
@@ -190,11 +190,20 @@ extension LauncherView {
         case .process, .instance:
             await poll()
         case let .log(instanceID):
-            if !showDiscover && !showLibraryHome && tab == .log &&
-               selectedID == instanceID && selectedLog == nil,
-               let profile {
-                await perform { try await loadLog(profile) }
-            }
+            scheduleLiveLogRefresh(instanceID)
+        }
+    }
+
+    /// Оновлює живий лог у фоні, без `perform`: інакше кнопки ігнорували б кліки,
+    /// поки гра пише в лог. Події під час очікування об’єднуються в одне оновлення.
+    @MainActor func scheduleLiveLogRefresh(_ instanceID: String) {
+        guard liveLogRefresh == nil else { return }
+        liveLogRefresh = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(150))
+            liveLogRefresh = nil
+            guard !showDiscover, !showLibraryHome, tab == .log,
+                  selectedID == instanceID, selectedLog == nil, let profile else { return }
+            do { try await loadLog(profile) } catch { handleError(error) }
         }
     }
 
@@ -294,7 +303,7 @@ extension LauncherView {
                   !Task.isCancelled else { return }
             await MainActor.run {
                 if accounts != nextAccounts { accounts = nextAccounts }
-                if nextAccounts.first(where: \.selected)?.needs_reauth == true && status.isEmpty {
+                if nextAccounts.first(where: \.selected)?.needs_reauth == true && status.isEmpty && statusVisible {
                     status = tr("Сесія Microsoft закінчилася або недоступна на цьому ПК. Увійдіть у Microsoft повторно.")
                 }
             }
@@ -425,7 +434,7 @@ extension LauncherView {
                     "memory": String(next),
                     "java": current.java ?? ""
                 ], as: EmptyReply.self)
-                status = tr("Пам’ять профілю збільшено до {0} МіБ.", String(next))
+                showAppToast(tr("Пам’ять профілю збільшено до {0} МіБ.", String(next)))
             }
         }
     }
@@ -449,9 +458,23 @@ extension LauncherView {
                 uploadedLogURL = res.url
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(res.url.absoluteString, forType: .string)
-                status = tr("Посилання на лог скопійовано: {0}", res.url.absoluteString)
+                showAppToast(tr("Посилання на лог скопійовано: {0}", res.url.absoluteString))
             }
         }
+    }
+
+    // Останній відкритий профіль лишається вибраним і на інших сторінках,
+    // тому файл додається, лише коли видно сторінку самого профілю.
+    @MainActor func dropTargetProfile() -> Profile? {
+        guard !showLibraryHome, !showDiscover, !showDownloads, !skinSettings else {
+            showAppToast(tr("Відкрийте профіль, щоб додати .jar або .zip."), .warning)
+            return nil
+        }
+        guard let profile, !profile.running && !profile.quarantined else {
+            showAppToast(tr("Виберіть зупинений профіль, щоб додати файл."), .warning)
+            return nil
+        }
+        return profile
     }
 
     func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
@@ -474,7 +497,7 @@ extension LauncherView {
                 case "mrpack":
                     requestPackImport(url)
                 case "jar":
-                    if let profile, !profile.running && !profile.quarantined {
+                    if let profile = dropTargetProfile() {
                         await perform {
                             _ = try await core.call(
                                 "add_content",
@@ -484,14 +507,10 @@ extension LauncherView {
                             try await refresh()
                             showAppToast(tr("Файл додано до профілю."))
                         }
-                    } else {
-                        status = tr("Виберіть зупинений профіль, щоб додати файл.")
                     }
                 case "zip":
-                    if let profile, !profile.running && !profile.quarantined {
+                    if dropTargetProfile() != nil {
                         droppedZipURL = url
-                    } else {
-                        status = tr("Виберіть зупинений профіль, щоб додати файл.")
                     }
                 case "png":
                     droppedSkinURL = url
@@ -528,7 +547,7 @@ extension LauncherView {
                     stoppingProfileID = targetID
                     status = ""
                 } else if method == "open_world" {
-                    status = tr("Готуємо Minecraft…")
+                    showAppToast(tr("Готуємо Minecraft…"), .info)
                 }
                 defer {
                     if preparingProfileID == targetID { preparingProfileID = nil }
@@ -536,7 +555,8 @@ extension LauncherView {
                 }
                 _ = try await core.call(method, values, as: EmptyReply.self)
                 loadedTab = nil
-                status = message
+                status = ""
+                if !message.isEmpty { showAppToast(message) }
                 if preparingProfileID == targetID { preparingProfileID = nil }
                 if stoppingProfileID == targetID { stoppingProfileID = nil }
                 try await refresh()
@@ -581,7 +601,7 @@ extension LauncherView {
             do {
                 _ = try await core.call("finish_login", ["code": code], as: EmptyReply.self)
                 accounts = try await core.call("accounts", as: [Account].self)
-                status = tr("Вхід у Microsoft виконано.")
+                showAppToast(tr("Вхід у Microsoft виконано."))
             } catch { status = error.localizedDescription }
         }
     }

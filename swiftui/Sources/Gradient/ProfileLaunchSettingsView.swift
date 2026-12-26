@@ -65,9 +65,15 @@ struct ProfileLaunchSettingsView: View {
     @State private var gameVersions: [String] = []
     @State private var loaderVersions: [String] = []
     @State private var status = ""
+    @State private var statusIsError = false
     @State private var busy = true
     @State private var loaded = false
+    /// Затримка автозбереження після останньої зміни.
     @State private var saveTask: Task<Void, Never>?
+    /// Останнє розпочате збереження: наступне чекає на нього, щоб записи не переплутались.
+    @State private var activeSave: Task<Void, Never>?
+    @State private var saveNumber = 0
+    @State private var hasUnsavedChanges = false
     @State private var currentProfileName = ""
 
     var body: some View {
@@ -77,8 +83,7 @@ struct ProfileLaunchSettingsView: View {
                     Text(tr("Налаштування профілю")).font(.title2.bold())
                     Spacer()
                     Button(tr("Зберегти")) {
-                        saveTask?.cancel()
-                        Task { await save() }
+                        save()
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(!loaded || busy)
@@ -181,7 +186,7 @@ struct ProfileLaunchSettingsView: View {
                     }
                 }
                 .formStyle(.grouped)
-                if !status.isEmpty { Text(status).font(.callout).foregroundStyle(.red) }
+                if !status.isEmpty { Text(status).font(.callout).foregroundStyle(statusIsError ? Color.red : Color.secondary) }
             }
             .frame(maxWidth: 760)
             .padding(24)
@@ -196,7 +201,9 @@ struct ProfileLaunchSettingsView: View {
         .onChange(of: arguments) { _, _ in scheduleAutoSave() }
         .onChange(of: width) { _, _ in scheduleAutoSave() }
         .onChange(of: height) { _, _ in scheduleAutoSave() }
-        .onDisappear { saveTask?.cancel() }
+        .onDisappear {
+            if hasUnsavedChanges { save() }
+        }
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button(tr("Назад"), systemImage: "chevron.left", action: back)
@@ -222,8 +229,13 @@ struct ProfileLaunchSettingsView: View {
                 await reloadGameVersions(false)
                 await reloadLoaderVersions()
                 loaded = true
-            } catch { status = error.localizedDescription }
+            } catch { showError(error) }
         }
+    }
+
+    @MainActor private func showError(_ error: Error) {
+        status = error.localizedDescription
+        statusIsError = true
     }
 
     @MainActor private func reloadGameVersions(_ snapshots: Bool) async {
@@ -232,7 +244,7 @@ struct ProfileLaunchSettingsView: View {
             gameVersions = list
             if gameVersion.isEmpty { gameVersion = list.first ?? "" }
         } catch {
-            if status.isEmpty { status = error.localizedDescription }
+            if status.isEmpty { showError(error) }
         }
     }
 
@@ -262,39 +274,58 @@ struct ProfileLaunchSettingsView: View {
 
     @MainActor private func scheduleAutoSave() {
         guard loaded else { return }
+        hasUnsavedChanges = true
         saveTask?.cancel()
         saveTask = Task {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            await save()
+            save()
         }
     }
 
-    @MainActor private func save() async {
-        guard loaded, !busy else { return }
+    /// Запам’ятовує значення форми одразу, тому збереження завершиться і після виходу з налаштувань,
+    /// а зміна, зроблена під час запису, піде наступним запитом.
+    @MainActor private func save() {
+        guard loaded else { return }
+        saveTask?.cancel()
+        hasUnsavedChanges = false
+        let previousName = currentProfileName
+        let trimmedName = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newName = trimmedName.isEmpty || trimmedName == previousName ? nil : trimmedName
+        if let newName { currentProfileName = newName }
+        let request = SaveRequest(
+            id: profileID,
+            memory: memory,
+            java: java,
+            arguments: arguments,
+            width: width,
+            height: height,
+            fullscreen: fullscreen,
+            game_version: gameVersion,
+            loader: loader,
+            loader_version: loaderVersion
+        )
+        let previousSave = activeSave
+        saveNumber += 1
+        let number = saveNumber
         busy = true
-        defer { busy = false }
-        do {
-            let trimmedName = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedName.isEmpty && trimmedName != currentProfileName {
-                _ = try await core.call("rename_profile", ["id": profileID, "name": trimmedName], as: EmptyReply.self)
-                currentProfileName = trimmedName
-            }
-            let req = SaveRequest(
-                id: profileID,
-                memory: memory,
-                java: java,
-                arguments: arguments,
-                width: width,
-                height: height,
-                fullscreen: fullscreen,
-                game_version: gameVersion,
-                loader: loader,
-                loader_version: loaderVersion
-            )
-            _ = try await core.send(req, as: EmptyReply.self)
-            status = tr("Налаштування збережено.")
-            saved()
-        } catch { status = error.localizedDescription }
+        activeSave = Task { @MainActor in
+            await previousSave?.value
+            defer { if saveNumber == number { busy = false } }
+            do {
+                if let newName {
+                    do {
+                        _ = try await core.call("rename_profile", ["id": request.id, "name": newName], as: EmptyReply.self)
+                    } catch {
+                        if currentProfileName == newName { currentProfileName = previousName }
+                        throw error
+                    }
+                }
+                _ = try await core.send(request, as: EmptyReply.self)
+                status = tr("Налаштування збережено.")
+                statusIsError = false
+                saved()
+            } catch { showError(error) }
+        }
     }
 }

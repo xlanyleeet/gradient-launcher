@@ -12,7 +12,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use theseus::{State, data, minecraft_auth};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, broadcast, oneshot};
 
 const RELEASES_API_URL: &str = "https://api.github.com/repos/horizon-rust/horizon/releases";
 const MAX_ARCHIVE_BYTES: usize = 300 * 1024 * 1024;
@@ -22,6 +22,21 @@ const MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
 pub struct HorizonProfileConfig {
     #[serde(default)]
     pub release_tag: Option<String>,
+}
+
+/// Що відкрити одразу після запуску гри.
+pub enum QuickPlay {
+    World(String),
+    Server(String),
+}
+
+impl QuickPlay {
+    fn option(&self) -> (&'static str, &str) {
+        match self {
+            Self::World(world) => ("--quickPlaySingleplayer", world),
+            Self::Server(address) => ("--quickPlayMultiplayer", address),
+        }
+    }
 }
 
 pub struct HorizonBinaries {
@@ -65,12 +80,31 @@ struct GitHubAsset {
 }
 
 static PROFILES: OnceLock<RwLock<HashMap<String, HorizonProfileConfig>>> = OnceLock::new();
+const PROFILES_FILE: &str = "profiles.json";
+const PROFILES_BACKUP_FILE: &str = "profiles.json.bak";
 static PROFILES_LOADED: OnceLock<Mutex<bool>> = OnceLock::new();
 static HORIZON_PROCESSES: LazyLock<Mutex<HashMap<String, HorizonProcess>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static HORIZON_LOGS: LazyLock<Mutex<HashMap<String, Arc<Mutex<String>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+const API_TIMEOUT: Duration = Duration::from_secs(60);
+/// Події Horizon для всіх під'єднаних інтерфейсів, зокрема тих, що перепідключилися під час гри.
+static EVENTS: LazyLock<broadcast::Sender<Value>> = LazyLock::new(|| broadcast::channel(1024).0);
+
+pub fn subscribe() -> broadcast::Receiver<Value> {
+    EVENTS.subscribe()
+}
+
+fn emit(event: Value) {
+    // Помилка означає лише, що зараз немає жодного інтерфейсу.
+    let _ = EVENTS.send(event);
+}
+
+fn emit_process(id: &str, kind: &str) {
+    emit(json!({ "event": "process", "instance_id": id, "kind": kind }));
+    emit(json!({ "event": "instance", "instance_id": id }));
+}
 
 fn http_client() -> super::Result<&'static reqwest::Client> {
     if let Some(client) = HTTP_CLIENT.get() {
@@ -79,7 +113,9 @@ fn http_client() -> super::Result<&'static reqwest::Client> {
     let client = reqwest::Client::builder()
         .user_agent("Gradient-Native")
         .https_only(true)
-        .timeout(Duration::from_secs(120))
+        .connect_timeout(Duration::from_secs(20))
+        // Обмежує паузу в передачі, а не все завантаження: великий архів може йти довго.
+        .read_timeout(Duration::from_secs(60))
         .build()?;
     let _ = HTTP_CLIENT.set(client);
     Ok(HTTP_CLIENT.get().expect("client initialized"))
@@ -102,32 +138,80 @@ pub async fn load_profiles_if_needed() -> super::Result<()> {
     if *loaded {
         return Ok(());
     }
-    let path = horizon_root_dir().await?.join("profiles.json");
-    if tokio::fs::try_exists(&path).await.unwrap_or(false) {
-        if let Ok(raw) = tokio::fs::read_to_string(&path).await {
-            if let Ok(map) = serde_json::from_str::<HashMap<String, HorizonProfileConfig>>(&raw) {
-                if let Ok(mut guard) = profiles_map().write() {
-                    *guard = map;
-                }
-            }
-        }
-    }
+    let map = read_profiles(&horizon_root_dir().await?).await?;
+    *profiles_map()
+        .write()
+        .map_err(|_| "Не вдалося оновити конфігурацію Horizon.")? = map;
     *loaded = true;
     Ok(())
 }
 
-async fn save_profiles() -> super::Result<()> {
-    let path = horizon_root_dir().await?.join("profiles.json");
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
+/// Читає `profiles.json`, а якщо він пошкоджений або зник, то резервну копію.
+/// Тимчасова помилка читання повертається як помилка: порожній список, збережений
+/// поверх наявного файлу, перетворив би всі профілі Horizon на звичайні.
+async fn read_profiles(dir: &Path) -> super::Result<HashMap<String, HorizonProfileConfig>> {
+    let mut corrupt = None;
+    for name in [PROFILES_FILE, PROFILES_BACKUP_FILE] {
+        let path = dir.join(name);
+        let raw = match tokio::fs::read(&path).await {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(format!("Не вдалося прочитати {}: {err}", path.display()).into());
+            }
+        };
+        match serde_json::from_slice(&raw) {
+            Ok(map) => {
+                if let Some(broken) = corrupt {
+                    keep_corrupt_copy(dir, broken).await;
+                }
+                return Ok(map);
+            }
+            Err(err) => {
+                eprintln!("Horizon: {} is corrupt: {err}", path.display());
+                corrupt.get_or_insert(path);
+            }
+        }
     }
+    if let Some(broken) = corrupt {
+        keep_corrupt_copy(dir, broken).await;
+    }
+    Ok(HashMap::new())
+}
+
+/// Зберігає пошкоджений файл для ручного відновлення: наступний запис його замінить.
+async fn keep_corrupt_copy(dir: &Path, broken: PathBuf) {
+    if let Err(err) = tokio::fs::copy(&broken, dir.join("profiles.corrupt.json")).await {
+        eprintln!("Horizon: could not keep a copy of {}: {err}", broken.display());
+    }
+}
+
+/// Пише через тимчасовий файл, щоб збій посеред запису не залишив обрізаний JSON.
+async fn write_profiles(
+    dir: &Path,
+    profiles: &HashMap<String, HorizonProfileConfig>,
+) -> super::Result<()> {
+    tokio::fs::create_dir_all(dir).await?;
+    let json = serde_json::to_vec_pretty(profiles)?;
+    for name in [PROFILES_FILE, PROFILES_BACKUP_FILE] {
+        let tmp = dir.join(format!("{name}.tmp"));
+        let mut file = tokio::fs::File::create(&tmp).await?;
+        file.write_all(&json).await?;
+        file.sync_all().await?;
+        drop(file);
+        tokio::fs::rename(&tmp, dir.join(name)).await?;
+    }
+    Ok(())
+}
+
+async fn save_profiles() -> super::Result<()> {
+    static SAVE_LOCK: Mutex<()> = Mutex::const_new(());
+    let _guard = SAVE_LOCK.lock().await;
     let snapshot = profiles_map()
         .read()
         .map_err(|_| "Не вдалося прочитати конфігурацію Horizon.")?
         .clone();
-    let json = serde_json::to_string_pretty(&snapshot)?;
-    tokio::fs::write(&path, json).await?;
-    Ok(())
+    write_profiles(&horizon_root_dir().await?, &snapshot).await
 }
 
 pub fn is_horizon_profile(id: &str) -> bool {
@@ -183,6 +267,7 @@ pub async fn list_release_tags() -> super::Result<Vec<String>> {
     match client
         .get(&url)
         .header("Accept", "application/vnd.github+json")
+        .timeout(API_TIMEOUT)
         .send()
         .await
     {
@@ -339,6 +424,7 @@ async fn fetch_release(requested_tag: &str) -> super::Result<(GitHubRelease, Git
         let release: GitHubRelease = client
             .get(format!("{RELEASES_API_URL}/tags/{requested_tag}"))
             .header("Accept", "application/vnd.github+json")
+        .timeout(API_TIMEOUT)
             .send()
             .await?
             .error_for_status()?
@@ -357,6 +443,7 @@ async fn fetch_release(requested_tag: &str) -> super::Result<(GitHubRelease, Git
     let releases: Vec<GitHubRelease> = client
         .get(format!("{RELEASES_API_URL}?per_page=30"))
         .header("Accept", "application/vnd.github+json")
+        .timeout(API_TIMEOUT)
         .send()
         .await?
         .error_for_status()?
@@ -601,7 +688,6 @@ async fn append_log_line(
     log_buffer: &Arc<Mutex<String>>,
     log_file: &Arc<Mutex<Option<tokio::fs::File>>>,
     line: &str,
-    out_tx: &mpsc::Sender<Value>,
     last_emit: &Arc<Mutex<Instant>>,
 ) {
     {
@@ -639,7 +725,7 @@ async fn append_log_line(
         }
     };
     if should_emit {
-        let _ = out_tx.try_send(json!({ "event": "log", "instance_id": id }));
+        emit(json!({ "event": "log", "instance_id": id }));
     }
 }
 
@@ -649,7 +735,6 @@ pub async fn ensure_runtime(
     id: &str,
     log_buffer: &Arc<Mutex<String>>,
     log_file: &Arc<Mutex<Option<tokio::fs::File>>>,
-    out_tx: &mpsc::Sender<Value>,
     last_emit: &Arc<Mutex<Instant>>,
 ) -> super::Result<HorizonBinaries> {
     if let Some(custom) = custom_path.map(str::trim).filter(|s| !s.is_empty()) {
@@ -692,7 +777,6 @@ pub async fn ensure_runtime(
                     log_buffer,
                     log_file,
                     "[Gradient/Horizon] GitHub недоступний, запускаємо встановлену збірку Horizon.",
-                    out_tx,
                     last_emit,
                 )
                 .await;
@@ -717,7 +801,6 @@ pub async fn ensure_runtime(
             "[Gradient/Horizon] Завантаження Horizon {} ({})...",
             release.tag_name, asset.name
         ),
-        out_tx,
         last_emit,
     )
     .await;
@@ -803,6 +886,28 @@ pub async fn ensure_runtime(
     })
 }
 
+#[derive(Deserialize)]
+struct ClientLaunchApi {
+    #[serde(default)]
+    options: Vec<PrepareOption>,
+}
+
+/// Клієнт відмовляється запускатися з невідомим параметром, тому спершу питаємо, чи він його знає.
+async fn client_supports(client_bin: &Path, option: &str) -> bool {
+    let query = Command::new(client_bin)
+        .arg("--launch-api")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(30), query).await else {
+        return false;
+    };
+    output.status.success()
+        && serde_json::from_slice::<ClientLaunchApi>(&output.stdout)
+            .is_ok_and(|api| api.options.iter().any(|o| o.name == option))
+}
+
 /// Що підтримує встановлений `horizon-prepare` (`--launch-api`, Launch API Horizon).
 #[derive(Debug, Deserialize)]
 struct PrepareLaunchApi {
@@ -871,7 +976,6 @@ async fn ensure_prepared_resources(
     id: &str,
     log_buffer: &Arc<Mutex<String>>,
     log_file: &Arc<Mutex<Option<tokio::fs::File>>>,
-    out_tx: &mpsc::Sender<Value>,
     last_emit: &Arc<Mutex<Instant>>,
 ) -> super::Result<PathBuf> {
     let Some(prepare_bin) = prepare_bin else {
@@ -926,7 +1030,6 @@ async fn ensure_prepared_resources(
             "[Gradient/Horizon] Підготовка ресурсів Minecraft {game_version} через horizon-prepare ({})...",
             api.horizon
         ),
-        out_tx,
         last_emit,
     )
     .await;
@@ -966,7 +1069,7 @@ async fn ensure_prepared_resources(
         if let Some(stdout) = stdout {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                append_log_line(id, log_buffer, log_file, &progress_line_text(&line), out_tx, last_emit).await;
+                append_log_line(id, log_buffer, log_file, &progress_line_text(&line), last_emit).await;
             }
         }
     };
@@ -974,7 +1077,7 @@ async fn ensure_prepared_resources(
         if let Some(stderr) = stderr {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                append_log_line(id, log_buffer, log_file, &line, out_tx, last_emit).await;
+                append_log_line(id, log_buffer, log_file, &line, last_emit).await;
             }
         }
     };
@@ -988,10 +1091,34 @@ async fn ensure_prepared_resources(
     Ok(resources_dir)
 }
 
+async fn save_playtime(id: &str, started: Instant, saved_seconds: &mut u64) {
+    let total = started.elapsed().as_secs();
+    match theseus::instance::record_external_playtime(id, total - *saved_seconds).await {
+        Ok(()) => *saved_seconds = total,
+        Err(err) => eprintln!("Failed to save Horizon playtime: {err}"),
+    }
+}
+
+/// Поле «Шлях до Java» у профілі Horizon може вказувати на власну збірку клієнта.
+/// Справжня Java, що лишилася від іншого завантажувача, клієнтом не є.
+fn is_java_path(path: &Path) -> bool {
+    let is_java = |file: &Path| {
+        file.file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|stem| matches!(stem.to_ascii_lowercase().as_str(), "java" | "javaw"))
+    };
+    if path.is_dir() {
+        return ["bin/java", "bin/java.exe", "java", "java.exe"]
+            .iter()
+            .any(|name| path.join(name).is_file());
+    }
+    is_java(path)
+}
+
 pub async fn launch_profile(
     id: &str,
     profile: &data::InstanceMetadata,
-    out_tx: mpsc::Sender<Value>,
+    quick_play: Option<QuickPlay>,
 ) -> super::Result<()> {
     load_profiles_if_needed().await?;
     if is_running(id).await {
@@ -1023,7 +1150,11 @@ pub async fn launch_profile(
         .release_tag
         .as_deref()
         .or(profile.applied_content_set.loader_version.as_deref());
-    let custom_bin = profile.launch_overrides.java_path.as_deref();
+    let custom_bin = profile
+        .launch_overrides
+        .java_path
+        .as_deref()
+        .filter(|path| !is_java_path(Path::new(path.trim())));
 
     let bins = ensure_runtime(
         release_tag,
@@ -1031,10 +1162,15 @@ pub async fn launch_profile(
         id,
         &log_buffer,
         &log_file,
-        &out_tx,
         &last_emit,
     )
     .await?;
+
+    if let Some(target) = &quick_play
+        && !client_supports(&bins.client, target.option().0).await
+    {
+        return Err("Ця збірка Horizon не вміє одразу відкривати світ або сервер. Запустіть профіль кнопкою «Грати» або виберіть новішу збірку.".into());
+    }
 
     let game_version = profile.applied_content_set.game_version.clone();
     let resources_dir = ensure_prepared_resources(
@@ -1043,7 +1179,6 @@ pub async fn launch_profile(
         id,
         &log_buffer,
         &log_file,
-        &out_tx,
         &last_emit,
     )
     .await?;
@@ -1068,6 +1203,11 @@ pub async fn launch_profile(
         for arg in extra {
             cmd.arg(arg);
         }
+    }
+
+    if let Some(target) = &quick_play {
+        let (option, value) = target.option();
+        cmd.arg(option).arg(value);
     }
 
     let selected_user_id = minecraft_auth::get_default_user().await?;
@@ -1108,7 +1248,6 @@ pub async fn launch_profile(
         &log_buffer,
         &log_file,
         &format!("[Gradient/Horizon] Запуск {}...", bins.client.display()),
-        &out_tx,
         &last_emit,
     )
     .await;
@@ -1131,23 +1270,21 @@ pub async fn launch_profile(
         },
     );
 
-    let _ = out_tx
-        .send(json!({ "event": "process", "instance_id": id, "kind": "launched" }))
-        .await;
-    let _ = out_tx
-        .send(json!({ "event": "instance", "instance_id": id }))
-        .await;
+    let started = Instant::now();
+    if let Err(err) = theseus::instance::record_external_launch(id).await {
+        eprintln!("Failed to save Horizon launch date: {err}");
+    }
+    emit_process(id, "launched");
 
     if let Some(stdout) = child.stdout.take() {
         let id_c = id.to_owned();
         let buf_c = log_buffer.clone();
         let file_c = log_file.clone();
-        let tx_c = out_tx.clone();
         let emit_c = last_emit.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                append_log_line(&id_c, &buf_c, &file_c, &line, &tx_c, &emit_c).await;
+                append_log_line(&id_c, &buf_c, &file_c, &line, &emit_c).await;
             }
         });
     }
@@ -1156,33 +1293,37 @@ pub async fn launch_profile(
         let id_c = id.to_owned();
         let buf_c = log_buffer.clone();
         let file_c = log_file.clone();
-        let tx_c = out_tx.clone();
         let emit_c = last_emit.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                append_log_line(&id_c, &buf_c, &file_c, &line, &tx_c, &emit_c).await;
+                append_log_line(&id_c, &buf_c, &file_c, &line, &emit_c).await;
             }
         });
     }
 
     let id_wait = id.to_owned();
-    let tx_wait = out_tx.clone();
     tokio::spawn(async move {
-        tokio::select! {
-            _ = child.wait() => {}
-            _ = kill_rx => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
+        let mut kill_rx = kill_rx;
+        let mut saved_seconds = 0;
+        // Час гри зберігається щохвилини, щоб не загубитися, якщо ядро зупиниться.
+        let mut save_tick = tokio::time::interval(Duration::from_secs(60));
+        save_tick.tick().await;
+        loop {
+            tokio::select! {
+                _ = child.wait() => break,
+                _ = &mut kill_rx => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    break;
+                }
+                _ = save_tick.tick() => save_playtime(&id_wait, started, &mut saved_seconds).await,
             }
         }
+        save_playtime(&id_wait, started, &mut saved_seconds).await;
         HORIZON_PROCESSES.lock().await.remove(&id_wait);
-        let _ = tx_wait
-            .send(json!({ "event": "process", "instance_id": id_wait, "kind": "finished" }))
-            .await;
-        let _ = tx_wait
-            .send(json!({ "event": "instance", "instance_id": id_wait }))
-            .await;
+        emit(json!({ "event": "log", "instance_id": id_wait }));
+        emit_process(&id_wait, "finished");
     });
 
     Ok(())
@@ -1211,6 +1352,51 @@ mod tests {
         ];
         assert_eq!(select_platform_asset(&assets).map(|a| a.id), Some(5));
         assert!(select_platform_asset(&assets[..4]).is_none());
+    }
+
+    #[test]
+    fn quick_play_uses_launch_api_options() {
+        assert_eq!(QuickPlay::World("New World".into()).option(), ("--quickPlaySingleplayer", "New World"));
+        assert_eq!(QuickPlay::Server("mc.example:25566".into()).option(), ("--quickPlayMultiplayer", "mc.example:25566"));
+    }
+
+    #[test]
+    fn java_path_is_not_a_custom_client() {
+        assert!(is_java_path(Path::new("jdk-25/bin/javaw.exe")));
+        assert!(is_java_path(Path::new("/usr/lib/jvm/bin/java")));
+        assert!(!is_java_path(Path::new("builds/horizon-client.exe")));
+        assert!(!is_java_path(Path::new("/opt/horizon/horizon-client")));
+    }
+
+    #[tokio::test]
+    async fn events_reach_every_connected_client() {
+        let (mut first, mut second) = (subscribe(), subscribe());
+        emit_process("events-test", "finished");
+        for client in [&mut first, &mut second] {
+            assert_eq!(client.recv().await.unwrap()["kind"], "finished");
+            assert_eq!(client.recv().await.unwrap()["event"], "instance");
+        }
+    }
+
+    #[tokio::test]
+    async fn profiles_survive_a_corrupt_file() {
+        let dir = std::env::temp_dir().join(format!("gradient-horizon-{}", uuid::Uuid::new_v4()));
+        assert!(read_profiles(&dir).await.unwrap().is_empty());
+
+        let config = HorizonProfileConfig { release_tag: Some("nightly".into()) };
+        write_profiles(&dir, &HashMap::from([("p1".to_owned(), config)])).await.unwrap();
+
+        // Обрізаний запис: профілі беруться з резервної копії, а сам файл не губиться.
+        tokio::fs::write(dir.join(PROFILES_FILE), "{\"p1\":").await.unwrap();
+        let restored = read_profiles(&dir).await.unwrap();
+        assert_eq!(restored["p1"].release_tag.as_deref(), Some("nightly"));
+        assert!(dir.join("profiles.corrupt.json").exists());
+
+        // Помилка читання (тут замість файлу каталог) не повинна вважатися порожнім списком.
+        tokio::fs::remove_file(dir.join(PROFILES_FILE)).await.unwrap();
+        tokio::fs::create_dir(dir.join(PROFILES_FILE)).await.unwrap();
+        assert!(read_profiles(&dir).await.is_err());
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
     }
 
     #[test]
