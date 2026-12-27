@@ -334,7 +334,7 @@ public sealed partial class MainWindow
 
             ProfileSettingsAutoSaveStatus.Visibility = Visibility.Collapsed;
             ProfileSettingsName.Text = profile.name;
-            ProfileSettingsIcon.Source = profile.IconSource;
+            ShowProfileSettingsIcon(profile);
             ProfileSettingsUpdateModpackButton.Visibility = profile.is_modpack ? Visibility.Visible : Visibility.Collapsed;
             ProfileSettingsUpdateModpackButton.IsEnabled = profile is { is_modpack: true, running: false, quarantined: false };
             ProfileSettingsShowPackContent.Visibility = profile.is_modpack ? Visibility.Visible : Visibility.Collapsed;
@@ -498,8 +498,17 @@ public sealed partial class MainWindow
         var file = await picker.PickSingleFileAsync();
         if (file is null) return;
         await ApplyProfileChange(new { method = "profile_icon", id = profile.id, path = file.Path });
-        ProfileSettingsIcon.Source = SelectedProfile?.IconSource;
+        ShowProfileSettingsIcon(SelectedProfile);
     });
+
+    private void ShowProfileSettingsIcon(Profile? profile)
+    {
+        ProfileSettingsIcon.Source = profile?.IconSource;
+        ProfileSettingsPlaceholder.Visibility = profile?.PlaceholderVisibility ?? Visibility.Collapsed;
+        if (profile is null) return;
+        ProfileSettingsPlaceholder.Background = profile.TileBrush;
+        ProfileSettingsInitials.Text = profile.Initials;
+    }
 
     private ProfileSettingsDraft? CaptureProfileSettings() => profileSettingsId is not { } id ? null : new(
         id,

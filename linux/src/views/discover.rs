@@ -11,7 +11,7 @@ use libadwaita::prelude::*;
 use serde_json::json;
 
 use crate::core_client::runtime;
-use crate::i18n::{tr, tr_args};
+use crate::i18n::{current_language, tr, tr_args};
 use crate::models::{DiscoverHit, DiscoverProjectDetail, DiscoverResponse, DiscoverVersion};
 use crate::views::whats_new::render_markdown_into;
 use crate::views::{AppContext, attach_escape_close, launch_web_url};
@@ -141,7 +141,7 @@ impl DiscoverView {
         let kind_drop = gtk4::DropDown::from_strings(&[
             &tr("Модпаки"),
             &tr("Моди"),
-            &tr("Ресурспаки"),
+            &tr("Пакети ресурсів"),
             &tr("Шейдери"),
             &tr("Пакети даних"),
             &tr("Сервери"),
@@ -432,26 +432,46 @@ impl DiscoverView {
         }
 
         for hit in hits {
-            let mut meta_parts: Vec<String> = Vec::new();
+            let line = gtk4::Box::new(Orientation::Horizontal, 12);
+            line.set_margin_top(10);
+            line.set_margin_bottom(10);
+            line.set_margin_start(12);
+            line.set_margin_end(12);
+
+            let info = gtk4::Box::new(Orientation::Vertical, 4);
+            info.set_hexpand(true);
+            info.set_valign(Align::Center);
+            let heading = gtk4::Box::new(Orientation::Horizontal, 8);
+            let name_lbl = gtk4::Label::new(Some(&hit.name));
+            name_lbl.add_css_class("heading");
+            name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            heading.append(&name_lbl);
             if !hit.author.is_empty() {
-                meta_parts.push(format!("{} {}", tr("від"), hit.author));
+                let author = gtk4::Label::new(Some(&format!("{} {}", tr("від"), hit.author)));
+                author.add_css_class("caption");
+                author.add_css_class("muted-label");
+                author.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                heading.append(&author);
+            }
+            info.append(&heading);
+            if !hit.description.is_empty() {
+                let description = gtk4::Label::new(Some(&hit.description));
+                description.set_xalign(0.0);
+                description.set_wrap(true);
+                description.set_lines(2);
+                description.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                info.append(&description);
             }
             if !hit.categories.is_empty() {
-                meta_parts.push(hit.categories.iter().take(3).cloned().collect::<Vec<_>>().join(" · "));
+                let categories = gtk4::Box::new(Orientation::Horizontal, 6);
+                for category in hit.categories.iter().take(3) {
+                    let pill = gtk4::Label::new(Some(category));
+                    pill.add_css_class("pill-badge");
+                    pill.add_css_class("badge-loader");
+                    categories.append(&pill);
+                }
+                info.append(&categories);
             }
-            let subtitle = if meta_parts.is_empty() {
-                hit.description.clone()
-            } else if hit.description.is_empty() {
-                meta_parts.join(" · ")
-            } else {
-                format!("{} — {}", meta_parts.join(" · "), hit.description)
-            };
-            let row = adw::ActionRow::builder()
-                .use_markup(false)
-                .title(&hit.name)
-                .subtitle(&subtitle)
-                .subtitle_lines(2)
-                .build();
 
             let icon_pic = gtk4::Picture::new();
             icon_pic.set_size_request(36, 36);
@@ -476,18 +496,20 @@ impl DiscoverView {
                         }
                     });
                 }
-                row.add_prefix(&icon_pic);
+                line.append(&icon_pic);
             } else {
                 let fallback = gtk4::Image::from_icon_name("application-x-addon-symbolic");
                 fallback.set_pixel_size(32);
-                row.add_prefix(&fallback);
+                line.append(&fallback);
             }
+            line.append(&info);
 
             if let Some(downloads) = hit.downloads {
                 let dl = gtk4::Label::new(Some(&format!("↓ {}", format_compact_count(downloads))));
                 dl.add_css_class("pill-badge");
+                dl.add_css_class("badge-loader");
                 dl.set_valign(Align::Center);
-                row.add_suffix(&dl);
+                line.append(&dl);
             }
 
             if kind == "server" {
@@ -498,7 +520,7 @@ impl DiscoverView {
                 let addr = hit.id.clone();
                 let name = hit.name.clone();
                 join_btn.connect_clicked(move |_| this.prompt_join_server(&addr, &name));
-                row.add_suffix(&join_btn);
+                line.append(&join_btn);
             } else {
                 let details_btn = gtk4::Button::with_label(&tr("Детальніше"));
                 details_btn.set_valign(Align::Center);
@@ -510,7 +532,7 @@ impl DiscoverView {
                 details_btn.connect_clicked(move |_| {
                     this_d.open_project_detail(&pid_d, &pname_d, &kind_d, &source_d);
                 });
-                row.add_suffix(&details_btn);
+                line.append(&details_btn);
 
                 let install_btn = gtk4::Button::with_label(&tr("Встановити"));
                 install_btn.add_css_class("suggested-action");
@@ -523,9 +545,12 @@ impl DiscoverView {
                 install_btn.connect_clicked(move |_| {
                     this.prompt_install(&project_id, &project_name, &kind, &source_i);
                 });
-                row.add_suffix(&install_btn);
+                line.append(&install_btn);
             }
 
+            let row = gtk4::ListBoxRow::new();
+            row.set_activatable(false);
+            row.set_child(Some(&line));
             self.results_list.append(&row);
         }
     }
@@ -1168,10 +1193,17 @@ impl DiscoverView {
 }
 
 fn format_compact_count(count: u64) -> String {
-    if count >= 1_000_000 {
-        format!("{:.1}M", count as f64 / 1_000_000.0)
+    let short = |divisor: f64| {
+        let text = format!("{:.1}", count as f64 / divisor);
+        let text = text.strip_suffix(".0").unwrap_or(&text);
+        if current_language() == "en" { text.to_owned() } else { text.replace('.', ",") }
+    };
+    if count >= 999_950_000 {
+        tr_args("{0} млрд", &[&short(1_000_000_000.0)])
+    } else if count >= 999_950 {
+        tr_args("{0} млн", &[&short(1_000_000.0)])
     } else if count >= 1_000 {
-        format!("{:.1}K", count as f64 / 1_000.0)
+        tr_args("{0} тис.", &[&short(1_000.0)])
     } else {
         count.to_string()
     }

@@ -37,13 +37,17 @@ public sealed partial class MainWindow
         public string[] CategoriesPreview => categories is { Length: > 0 } ? categories.Take(4).ToArray() : Array.Empty<string>();
         public Visibility CategoriesVisibility => categories is { Length: > 0 } ? Visibility.Visible : Visibility.Collapsed;
 
-        private static string FormatCompactCount(ulong count) => count switch
-        {
-            >= 1_000_000 => $"{count / 1_000_000.0:0.#}{Tr("M")}",
-            >= 1_000 => $"{count / 1_000.0:0.#}{Tr("K")}",
-            _ => count.ToString(),
-        };
+        public string KindGlyph => address is null ? "\uE7B8" : "\uE774";
+        public Visibility PlaceholderVisibility => IconSource is null ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    private static string FormatCompactCount(ulong count) => count switch
+    {
+        >= 999_950_000 => Tr("{0:0.#} млрд", count / 1_000_000_000m),
+        >= 999_950 => Tr("{0:0.#} млн", count / 1_000_000m),
+        >= 1_000 => Tr("{0:0.#} тис.", count / 1_000m),
+        _ => Tr("{0:N0}", count)
+    };
     public sealed record DiscoverVersion(string id, string name, string channel, string[]? game_versions = null)
     {
         public string Label => game_versions is { Length: > 0 }
@@ -197,7 +201,7 @@ public sealed partial class MainWindow
     {
         if (!ready) return;
         if (IsCurseForge && discoverKind is not ("mod" or "modpack")) discoverKind = "modpack";
-        foreach (var item in DiscoverCategories.Items.OfType<PivotItem>())
+        foreach (var item in DiscoverCategories.Items)
         {
             var kind = (string)item.Tag;
             item.Visibility = !IsCurseForge || kind is "mod" or "modpack" ? Visibility.Visible : Visibility.Collapsed;
@@ -228,7 +232,7 @@ public sealed partial class MainWindow
         // Vanilla й Horizon не мають завантажувача модів, тож фільтрувати моди за ними нічим.
         items.AddRange(library
             .Where(profile => discoverKind != "mod" || profile.loader is not ("vanilla" or "horizon"))
-            .OrderBy(profile => profile.name, StringComparer.CurrentCultureIgnoreCase)
+            .OrderBy(profile => profile.name, NaturalComparer.Instance)
             .Select(profile => new DiscoverProfileOption(profile.id, Tr("Для профілю: {0}", profile.name))));
         syncingDiscoverProfiles = true;
         try
@@ -266,9 +270,9 @@ public sealed partial class MainWindow
         DiscoverQuery.PlaceholderText = IsCurseForge ? Tr("Знайти на CurseForge") : Tr("Знайти на Modrinth");
     }
 
-    private async void DiscoverCategoryChanged(object sender, SelectionChangedEventArgs e)
+    private async void DiscoverCategoryChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs e)
     {
-        if (!ready || DiscoverCategories.SelectedItem is not PivotItem { Tag: string kind } || discoverKind == kind) return;
+        if (!ready || DiscoverCategories.SelectedItem is not { Tag: string kind } || discoverKind == kind) return;
         discoverKind = kind;
         UpdateDiscoverFilters();
         await SubmitDiscoverSearch();
@@ -563,8 +567,9 @@ public sealed partial class MainWindow
         ProjectStickyIcon.Visibility = ProjectStickyIcon.Source is null ? Visibility.Collapsed : Visibility.Visible;
         ProjectStickyAction.Content = null;
         FadeIn(ProjectPage);
-        var hero = new Grid { MinHeight = 350, CornerRadius = new CornerRadius(16), Background = ProjectPage.Background };
-        if (Uri.TryCreate(banner, UriKind.Absolute, out var artwork) && artwork.Scheme == Uri.UriSchemeHttps)
+        var hasBanner = Uri.TryCreate(banner, UriKind.Absolute, out var artwork) && artwork.Scheme == Uri.UriSchemeHttps;
+        var hero = new Grid { MinHeight = hasBanner ? 350 : 0, CornerRadius = new CornerRadius(16), Background = ProjectPage.Background };
+        if (hasBanner)
         {
             hero.Background = new ImageBrush
             {
@@ -583,7 +588,7 @@ public sealed partial class MainWindow
             fade.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0, shade.R, shade.G, shade.B), Offset = 1 });
             hero.Children.Add(new Border { Background = fade, IsHitTestVisible = false });
         }
-        var header = new StackPanel { Spacing = 10, Padding = new Thickness(24), MaxWidth = 540,
+        var header = new StackPanel { Spacing = 10, Padding = hasBanner ? new Thickness(0, 24, 24, 24) : new Thickness(0), MaxWidth = 540,
             HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom };
         if (ProjectImage(icon, 88) is { } logo)
         {
@@ -633,13 +638,7 @@ public sealed partial class MainWindow
             row.Children.Add(item);
         }
 
-        var downloads = details.downloads switch
-        {
-            >= 999_950_000 => Tr("{0:0.#} млрд", details.downloads / 1_000_000_000m),
-            >= 999_950 => Tr("{0:0.#} млн", details.downloads / 1_000_000m),
-            >= 1_000 => Tr("{0:0.#} тис.", details.downloads / 1_000m),
-            _ => Tr("{0:N0}", details.downloads)
-        };
+        var downloads = FormatCompactCount(details.downloads);
         Add(Symbol.Download, downloads, Tr("{0:N0} завантажень", details.downloads));
         Add(Symbol.Document, details.license_id ?? Tr("Ліцензія"), Tr("Ліцензія: {0}", details.license));
         Add(Symbol.Calendar, details.updated, Tr("Оновлено {0}", details.updated));
@@ -720,6 +719,8 @@ public sealed partial class MainWindow
             var install = new Button { Content = Tr("Встановити"), IsEnabled = picker.SelectedItem is not null };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(install, Tr("Встановити"));
             var stickyInstall = new Button { Content = Tr("Встановити") };
+            if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accentStyle) && accentStyle is Style accent)
+                install.Style = stickyInstall.Style = accent;
             ProjectStickyAction.Content = stickyInstall;
             var progress = new ProgressRing
             {
@@ -820,7 +821,7 @@ public sealed partial class MainWindow
         {
             ProjectContent.Children.Add(new TextBlock { Text = Tr("Опис"), FontSize = 20 });
             Uri.TryCreate(details.url, UriKind.Absolute, out var projectUrl);
-            ProjectContent.Children.Add(ProjectMarkdown.Render(details.body, projectUrl));
+            ProjectContent.Children.Add(ProjectMarkdown.Render(details.body, projectUrl, ApplyResourceStyle));
         }
         DiscoverStatus.Text = "";
     }
@@ -834,7 +835,7 @@ public sealed partial class MainWindow
         };
         ApplyResourceStyle(errorText, "DynamicCriticalTextStyle");
         var rows = new StackPanel { Spacing = 8 };
-        foreach (var profile in library.OrderBy(p => p.name, StringComparer.CurrentCultureIgnoreCase))
+        foreach (var profile in library.OrderBy(p => p.name, NaturalComparer.Instance))
         {
             var grid = new Grid { ColumnSpacing = 12 };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -851,7 +852,13 @@ public sealed partial class MainWindow
             ApplyResourceStyle(iconBox, "DynamicSubtleBorderStyle");
             iconBox.Child = profile.IconSource is { } img
                 ? new Image { Source = img, Stretch = Stretch.UniformToFill }
-                : new FontIcon { Glyph = "\uE74C", FontSize = 16, Opacity = 0.75 };
+                : new TextBlock
+                {
+                    Text = profile.Initials, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+                };
+            if (profile.IconSource is null) iconBox.Background = profile.TileBrush;
             grid.Children.Add(iconBox);
 
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };

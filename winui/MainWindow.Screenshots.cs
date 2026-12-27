@@ -21,8 +21,11 @@ public sealed partial class MainWindow
     {
         ScreenshotGrid.Children.Clear();
         loadedScreenshots = [];
-        ExportShotsButton.IsEnabled = false;
+        ExportShotsButton.Visibility = Visibility.Collapsed;
+        ScreenshotEmpty.Visibility = Visibility.Collapsed;
+        ScreenshotEmpty.Content = null;
         ScreenshotStatus.Text = message;
+        ScreenshotStatus.Visibility = Visibility.Visible;
         screenshotProfile = null;
     }
 
@@ -37,8 +40,15 @@ public sealed partial class MainWindow
             var rows = await core.Call<Screenshot[]>(new { method = "screenshots", id = profile.id });
             if (SelectedProfile?.id != profile.id || !Equals(Details.SelectedItem, ScreenshotsTab)) return;
             loadedScreenshots = rows;
-            ExportShotsButton.IsEnabled = rows.Length > 0;
-            ScreenshotStatus.Text = rows.Length == 0 ? Tr("Скриншотів ще немає.") : "";
+            ScreenshotStatus.Text = "";
+            ScreenshotStatus.Visibility = Visibility.Collapsed;
+            ExportShotsButton.Visibility = rows.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (rows.Length == 0)
+            {
+                ScreenshotEmpty.Content = BuildProfileEmptyState(profile, "\uE722", Tr("Скриншотів ще немає."),
+                    Tr("Натисніть F2 у грі, щоб зробити знімок. Він з’явиться тут."));
+                ScreenshotEmpty.Visibility = Visibility.Visible;
+            }
 
             var paths = rows.Select(s => s.path).ToArray();
             for (var index = 0; index < rows.Length; index++)
@@ -78,6 +88,7 @@ public sealed partial class MainWindow
         catch
         {
             ScreenshotStatus.Text = Tr("Не вдалося завантажити скриншоти.");
+            ScreenshotStatus.Visibility = Visibility.Visible;
             throw;
         }
     }
@@ -92,5 +103,6 @@ public sealed partial class MainWindow
         if (file is null) return;
         await core.Call<JsonElement>(new { method = "export_screenshots", id = profile.id, path = file.Path });
         ScreenshotStatus.Text = Tr("Архів збережено.");
+        ScreenshotStatus.Visibility = Visibility.Visible;
     });
 }

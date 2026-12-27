@@ -112,7 +112,8 @@ public sealed partial class MainWindow
                 panel.Children.Clear();
                 foreach (var world in worlds) panel.Children.Add(WorldRow(profile, world));
                 if (panel.Children.Count == 0)
-                    panel.Children.Add(BuildWorldsEmptyState(profile));
+                    panel.Children.Add(BuildProfileEmptyState(profile, "\uE909", Tr("Світів ще немає."),
+                        Tr("Запустіть Minecraft і створіть одиночний світ, щоб він з’явився тут.")));
             }
 
             loadedTab = key;
@@ -166,14 +167,14 @@ public sealed partial class MainWindow
 
         var sorted = sortTag switch
         {
-            "name_desc" => filtered.OrderByDescending(e => e.name, StringComparer.CurrentCultureIgnoreCase),
-            "kind" => filtered.OrderBy(e => FormatContentKind(e.kind), StringComparer.CurrentCultureIgnoreCase)
-                .ThenBy(e => e.name, StringComparer.CurrentCultureIgnoreCase),
+            "name_desc" => filtered.OrderByDescending(e => e.name, NaturalComparer.Instance),
+            "kind" => filtered.OrderBy(e => FormatContentKind(e.kind), NaturalComparer.Instance)
+                .ThenBy(e => e.name, NaturalComparer.Instance),
             "enabled" => filtered.OrderByDescending(e => e.enabled)
-                .ThenBy(e => e.name, StringComparer.CurrentCultureIgnoreCase),
+                .ThenBy(e => e.name, NaturalComparer.Instance),
             "updates" => filtered.OrderByDescending(e => e.has_update)
-                .ThenBy(e => e.name, StringComparer.CurrentCultureIgnoreCase),
-            _ => filtered.OrderBy(e => e.name, StringComparer.CurrentCultureIgnoreCase),
+                .ThenBy(e => e.name, NaturalComparer.Instance),
+            _ => filtered.OrderBy(e => e.name, NaturalComparer.Instance),
         };
 
         var items = sorted.ToArray();
@@ -296,7 +297,7 @@ public sealed partial class MainWindow
         return border;
     }
 
-    private Border BuildWorldsEmptyState(Profile profile)
+    private Border BuildProfileEmptyState(Profile profile, string glyph, string title, string hint)
     {
         var stack = new StackPanel
         {
@@ -305,21 +306,21 @@ public sealed partial class MainWindow
         };
         stack.Children.Add(new FontIcon
         {
-            Glyph = "\uE909",
+            Glyph = glyph,
             FontSize = 28,
             Opacity = 0.7,
             HorizontalAlignment = HorizontalAlignment.Center
         });
         stack.Children.Add(new TextBlock
         {
-            Text = Tr("Світів ще немає."),
+            Text = title,
             FontSize = 16,
             FontWeight = FontWeights.SemiBold,
             TextAlignment = TextAlignment.Center
         });
         stack.Children.Add(new TextBlock
         {
-            Text = Tr("Запустіть Minecraft і створіть одиночний світ, щоб він з’явився тут."),
+            Text = hint,
             Opacity = 0.72,
             TextWrapping = TextWrapping.Wrap,
             TextAlignment = TextAlignment.Center,
@@ -366,16 +367,27 @@ public sealed partial class MainWindow
         _ => "\uE74C"
     };
 
-    private StackPanel BuildContentBadges(ContentEntry entry)
+    private Grid BuildContentBadges(ContentEntry entry)
     {
-        var badges = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(0, 2, 0, 0) };
-        badges.Children.Add(MakeContentPill(FormatContentKind(entry.kind)));
-        if (!string.IsNullOrWhiteSpace(entry.version))
-            badges.Children.Add(MakeContentPill(entry.version!));
-        if (entry.locked || entry.synced)
-            badges.Children.Add(MakeContentPill(Tr("Керований")));
+        var badges = new Grid { ColumnSpacing = 6, Margin = new Thickness(0, 2, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
+        void Add(Border pill, bool last = false)
+        {
+            badges.ColumnDefinitions.Add(new ColumnDefinition { Width = last ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+            Grid.SetColumn(pill, badges.ColumnDefinitions.Count - 1);
+            badges.Children.Add(pill);
+        }
+        Add(MakeContentPill(FormatContentKind(entry.kind)));
         if (entry.has_update)
-            badges.Children.Add(MakeContentPill(Tr("Оновлення"), accent: true));
+            Add(MakeContentPill(Tr("Оновлення"), accent: true));
+        if (entry.locked || entry.synced)
+            Add(MakeContentPill(Tr("Керований")));
+        // Версія буває довгою, тож вона остання і скорочується за браком місця.
+        if (!string.IsNullOrWhiteSpace(entry.version))
+        {
+            var version = MakeContentPill(entry.version!);
+            ToolTipService.SetToolTip(version, entry.version);
+            Add(version, last: true);
+        }
         return badges;
     }
 
@@ -398,6 +410,7 @@ public sealed partial class MainWindow
         {
             Content = new FontIcon { Glyph = "\uE72C", FontSize = 14 },
             IsEnabled = canUpdate,
+            Visibility = entry.has_update ? Visibility.Visible : Visibility.Collapsed,
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
             BorderThickness = new Thickness(0)
         };
@@ -406,7 +419,7 @@ public sealed partial class MainWindow
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(updateBtn, Tr("Оновити"));
         ToolTipService.SetToolTip(updateBtn, canUpdate
             ? Tr("Оновити до сумісної версії")
-            : (lockTip ?? Tr("Немає сумісного оновлення для цієї версії Minecraft.")));
+            : (lockTip ?? Tr("Зупиніть Minecraft, щоб оновити.")));
         updateBtn.Click += async (_, _) =>
         {
             updateBtn.IsEnabled = false;
@@ -422,8 +435,7 @@ public sealed partial class MainWindow
                 var idx = Array.IndexOf(loadedContent, current);
                 if (idx >= 0) loadedContent[idx] = updated;
                 current = updated;
-                updateBtn.ClearValue(Control.ForegroundProperty);
-                ToolTipService.SetToolTip(updateBtn, Tr("Немає сумісного оновлення для цієї версії Minecraft."));
+                updateBtn.Visibility = Visibility.Collapsed;
                 RefreshUpdateAllButton(profile);
                 ShowAppToast(Tr("Контент встановлено."));
             }
@@ -616,7 +628,7 @@ public sealed partial class MainWindow
         card = new Border
         {
             Width = 310,
-            Height = 124,
+            Height = 144,
             Margin = new Thickness(0, 0, 10, 10),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10),
@@ -633,9 +645,16 @@ public sealed partial class MainWindow
         {
             CornerRadius = new CornerRadius(6),
             Padding = new Thickness(7, 2, 7, 2),
-            Child = new TextBlock { Text = text, FontSize = 11 }
+            HorizontalAlignment = HorizontalAlignment.Left
         };
-        ApplyResourceStyle(pill, accent ? "DynamicAttentionBorderStyle" : "DynamicSubtleBorderStyle");
+        var label = new TextBlock { FontSize = 11, Text = text, TextTrimming = TextTrimming.CharacterEllipsis };
+        if (accent)
+        {
+            label.FontWeight = FontWeights.SemiBold;
+            ApplyResourceStyle(label, "DynamicOnAccentTextStyle");
+        }
+        pill.Child = label;
+        ApplyResourceStyle(pill, accent ? "DynamicAccentFillBorderStyle" : "DynamicSubtleBorderStyle");
         return pill;
     }
 
@@ -798,9 +817,9 @@ public sealed partial class MainWindow
     {
         "mod" => Tr("Мод"),
         "modpack" => Tr("Модпак"),
-        "resourcepack" => Tr("Ресурспак"),
+        "resourcepack" => Tr("Пакет ресурсів"),
         "shader" or "shaderpack" => Tr("Шейдер"),
-        "datapack" => Tr("Датапак"),
+        "datapack" => Tr("Пакет даних"),
         _ => kind
     };
 

@@ -47,7 +47,7 @@ public sealed partial class MainWindow
         directoryPath = path;
         loadedFiles = entries
             .OrderByDescending(entry => entry.type == "directory")
-            .ThenBy(entry => entry.name, StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(entry => entry.name, NaturalComparer.Instance)
             .ToArray();
         if (navigated && !string.IsNullOrEmpty(FileSearch.Text))
             FileSearch.Text = "";

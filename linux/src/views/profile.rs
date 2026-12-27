@@ -41,7 +41,9 @@ pub struct ProfileView {
     files_page: adw::ViewStackPage,
     loaded_tabs: Rc<RefCell<std::collections::HashSet<String>>>,
     content_list: gtk4::ListBox,
-    zip_kind_drop: gtk4::DropDown,
+    content_items: Rc<RefCell<Vec<ContentItem>>>,
+    content_search: gtk4::SearchEntry,
+    content_kind_drop: gtk4::DropDown,
     worlds_list: gtk4::ListBox,
     servers_list: gtk4::ListBox,
     screenshots_flow: gtk4::FlowBox,
@@ -179,14 +181,41 @@ impl ProfileView {
         content_tab.set_margin_end(20);
 
         let content_toolbar = gtk4::Box::new(Orientation::Horizontal, 8);
-        let add_mod_btn = gtk4::Button::with_label(&tr("Додати файл (.jar / .zip)"));
-        let zip_kind_drop = gtk4::DropDown::from_strings(&[&tr("Ресурспак (.zip)"), &tr("Шейдер (.zip)"), &tr("Датапак (.zip)")]);
+        let content_search = gtk4::SearchEntry::new();
+        content_search.set_placeholder_text(Some(&tr("Пошук контенту")));
+        content_search.set_hexpand(true);
+        let content_kind_drop = gtk4::DropDown::from_strings(&[
+            &tr("Усі"),
+            &tr("Моди"),
+            &tr("Пакети ресурсів"),
+            &tr("Шейдери"),
+            &tr("Пакети даних"),
+            &tr("Є оновлення"),
+        ]);
+        content_kind_drop.set_tooltip_text(Some(&tr("Фільтр контенту")));
+        // Тип вибирають разом із файлом: окремий список поруч не пояснював, що стосується лише ZIP.
+        let add_menu = gio::Menu::new();
+        for (label, kind) in [
+            ("Мод (.jar)", "mod"),
+            ("Пакет ресурсів (.zip)", "resourcepack"),
+            ("Шейдер (.zip)", "shader"),
+            ("Пакет даних (.zip)", "datapack"),
+        ] {
+            let item = gio::MenuItem::new(Some(&tr(label)), None);
+            item.set_action_and_target_value(Some("content.add"), Some(&kind.to_variant()));
+            add_menu.append_item(&item);
+        }
+        let add_mod_btn = gtk4::MenuButton::builder()
+            .label(tr("Додати файл"))
+            .menu_model(&add_menu)
+            .build();
         let update_all_btn = gtk4::Button::with_label(&tr("Оновити все"));
         update_all_btn.add_css_class("suggested-action");
         let refresh_content_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
-        refresh_content_btn.set_tooltip_text(Some(&tr("Оновити")));
+        refresh_content_btn.set_tooltip_text(Some(&tr("Оновити список")));
+        content_toolbar.append(&content_search);
+        content_toolbar.append(&content_kind_drop);
         content_toolbar.append(&add_mod_btn);
-        content_toolbar.append(&zip_kind_drop);
         content_toolbar.append(&update_all_btn);
         content_toolbar.append(&refresh_content_btn);
         content_tab.append(&content_toolbar);
@@ -245,7 +274,7 @@ impl ProfileView {
         let shots_toolbar = gtk4::Box::new(Orientation::Horizontal, 8);
         let export_shots_btn = gtk4::Button::with_label(&tr("Експортувати ZIP"));
         let refresh_shots_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
-        refresh_shots_btn.set_tooltip_text(Some(&tr("Оновити")));
+        refresh_shots_btn.set_tooltip_text(Some(&tr("Оновити список")));
         shots_toolbar.append(&export_shots_btn);
         shots_toolbar.append(&refresh_shots_btn);
         shots_tab.append(&shots_toolbar);
@@ -283,7 +312,7 @@ impl ProfileView {
         let files_folder_btn = gtk4::Button::from_icon_name("folder-open-symbolic");
         files_folder_btn.set_tooltip_text(Some(&tr("Відкрити папку профілю")));
         let refresh_files_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
-        refresh_files_btn.set_tooltip_text(Some(&tr("Оновити")));
+        refresh_files_btn.set_tooltip_text(Some(&tr("Оновити список")));
         files_toolbar.append(&files_up_btn);
         files_toolbar.append(&files_bc_scroll);
         files_toolbar.append(&files_search_entry);
@@ -324,10 +353,10 @@ impl ProfileView {
         log_autoscroll.set_active(true);
         log_autoscroll.set_hexpand(true);
         let analyze_btn = gtk4::Button::with_label(&tr("Аналіз збою"));
-        let upload_log_btn = gtk4::Button::with_label("mclo.gs");
-        let clear_logs_btn = gtk4::Button::with_label(&tr("Очистити"));
+        let upload_log_btn = gtk4::Button::with_label(&tr("Завантажити на mclo.gs"));
+        let clear_logs_btn = gtk4::Button::with_label(&tr("Очистити логи"));
         let refresh_log_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
-        refresh_log_btn.set_tooltip_text(Some(&tr("Оновити")));
+        refresh_log_btn.set_tooltip_text(Some(&tr("Оновити лог")));
         logs_row_actions.append(&log_autoscroll);
         logs_row_actions.append(&analyze_btn);
         logs_row_actions.append(&upload_log_btn);
@@ -462,7 +491,9 @@ impl ProfileView {
             files_page,
             loaded_tabs: Rc::new(RefCell::new(std::collections::HashSet::new())),
             content_list,
-            zip_kind_drop,
+            content_items: Rc::new(RefCell::new(Vec::new())),
+            content_search: content_search.clone(),
+            content_kind_drop: content_kind_drop.clone(),
             worlds_list,
             servers_list,
             screenshots_flow,
@@ -522,7 +553,23 @@ impl ProfileView {
         }
         {
             let v = view.clone();
-            add_mod_btn.connect_clicked(move |_| v.add_local_content());
+            let add = gio::SimpleAction::new("add", Some(glib::VariantTy::STRING));
+            add.connect_activate(move |_, kind| {
+                if let Some(kind) = kind.and_then(|kind| kind.str()) {
+                    v.add_local_content(kind);
+                }
+            });
+            let actions = gio::SimpleActionGroup::new();
+            actions.add_action(&add);
+            add_mod_btn.insert_action_group("content", Some(&actions));
+        }
+        {
+            let v = view.clone();
+            content_search.connect_search_changed(move |_| v.show_content());
+        }
+        {
+            let v = view.clone();
+            content_kind_drop.connect_selected_notify(move |_| v.show_content());
         }
         {
             let v = view.clone();
@@ -790,6 +837,9 @@ impl ProfileView {
             .set_visible(profile.is_modpack == Some(true));
         self.release_profile_settings();
         *self.current_profile.borrow_mut() = Some(profile.clone());
+        self.content_items.borrow_mut().clear();
+        self.content_search.set_text("");
+        self.content_kind_drop.set_selected(0);
         if !profile.running {
             self.ram_badge.set_visible(false);
         } else {
@@ -918,19 +968,34 @@ impl ProfileView {
         if ext != "jar" && ext != "zip" {
             return;
         }
-        let kind = if ext == "jar" {
-            "mod"
-        } else {
-            self.selected_zip_kind()
-        };
-        self.add_content_file(id, path, kind);
+        if ext == "jar" {
+            self.add_content_file(id, path, "mod");
+            return;
+        }
+        // За самим ZIP тип не видно, тож питаємо.
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let dialog = adw::MessageDialog::new(Some(&self.ctx.window), Some(&tr("Що додати в профіль?")), Some(&name));
+        dialog.add_response("cancel", &tr("Скасувати"));
+        dialog.add_response("resourcepack", &tr("Пакет ресурсів"));
+        dialog.add_response("shader", &tr("Шейдер"));
+        dialog.add_response("datapack", &tr("Пакет даних"));
+        dialog.set_close_response("cancel");
+        let this = self.clone();
+        dialog.connect_response(None, move |_, kind| {
+            if kind != "cancel" {
+                this.add_content_file(id.clone(), path.clone(), kind);
+            }
+        });
+        dialog.present();
     }
 
-    fn selected_zip_kind(&self) -> &'static str {
-        match self.zip_kind_drop.selected() {
-            1 => "shader",
-            2 => "datapack",
-            _ => "resourcepack",
+    /// Файл змінився на диску: оновлюємо і збережений список, з якого малює фільтр.
+    fn patch_content(&self, path: &str, change: impl FnOnce(&mut ContentItem)) {
+        if let Some(item) = self.content_items.borrow_mut().iter_mut().find(|item| item.path == path) {
+            change(item);
         }
     }
 
@@ -1062,22 +1127,51 @@ impl ProfileView {
                     if this.profile_id().as_deref() != Some(id.as_str()) {
                         return;
                     }
-                    this.render_content(&items);
+                    *this.content_items.borrow_mut() = items;
+                    this.show_content();
                 }
                 Err(err) => this.ctx.show_error(&err),
             }
         });
     }
 
-    fn render_content(&self, items: &[ContentItem]) {
+    fn show_content(&self) {
+        let query = self.content_search.text().trim().to_lowercase();
+        let kind = self.content_kind_drop.selected();
+        let all = self.content_items.borrow().clone();
+        let shown: Vec<_> = all
+            .iter()
+            .filter(|item| match kind {
+                1 => item.kind == "mod",
+                2 => item.kind == "resourcepack",
+                3 => item.kind == "shaderpack",
+                4 => item.kind == "datapack",
+                5 => item.has_update,
+                _ => true,
+            })
+            .filter(|item| {
+                query.is_empty()
+                    || item.name.to_lowercase().contains(&query)
+                    || item.file.to_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect();
+        self.render_content(&shown, !all.is_empty());
+    }
+
+    fn render_content(&self, items: &[ContentItem], filtered: bool) {
         while let Some(child) = self.content_list.first_child() {
             self.content_list.remove(&child);
         }
         if items.is_empty() {
             let empty = adw::ActionRow::builder()
                 .use_markup(false)
-                .title(tr("Контент відсутній"))
-                .subtitle(tr("Додайте моди .jar або пакети ресурсів .zip"))
+                .title(tr(if filtered { "Нічого не знайдено" } else { "Контент відсутній" }))
+                .subtitle(tr(if filtered {
+                    "Спробуйте змінити пошуковий запит або фільтри."
+                } else {
+                    "Додайте моди .jar або пакети ресурсів .zip"
+                }))
                 .build();
             self.content_list.append(&empty);
             return;
@@ -1126,16 +1220,18 @@ impl ProfileView {
             let upd_btn = gtk4::Button::from_icon_name("software-update-available-symbolic");
             upd_btn.add_css_class("flat");
             upd_btn.set_valign(Align::Center);
+            upd_btn.set_visible(item.has_update);
             upd_btn.set_sensitive(can_update);
-            upd_btn.set_tooltip_text(Some(&tr(if can_update { "Оновити до сумісної версії" } else { "Немає сумісного оновлення" })));
+            upd_btn.set_tooltip_text(Some(&tr("Оновити до сумісної версії")));
             if can_update {
                 upd_btn.add_css_class("suggested-action");
-                let ctx = self.ctx.clone();
+                let this = self.clone();
                 let pid = id.clone();
                 let path_ref = current_path.clone();
                 upd_btn.connect_clicked(move |btn| {
                     btn.set_sensitive(false);
-                    let ctx = ctx.clone();
+                    let this = this.clone();
+                    let ctx = this.ctx.clone();
                     let pid = pid.clone();
                     let path_ref = path_ref.clone();
                     let path = path_ref.borrow().clone();
@@ -1152,9 +1248,13 @@ impl ProfileView {
                         {
                             Ok(new_path) => {
                                 // Оновлений файл зазвичай має іншу назву: старий шлях більше не існує.
-                                *path_ref.borrow_mut() = new_path;
-                                btn_c.remove_css_class("suggested-action");
-                                btn_c.set_tooltip_text(Some(&tr("Немає сумісного оновлення")));
+                                let old_path = path_ref.replace(new_path.clone());
+                                this.patch_content(&old_path, |item| {
+                                    item.file = new_path.rsplit('/').next().unwrap_or(&new_path).to_owned();
+                                    item.path = new_path;
+                                    item.has_update = false;
+                                });
+                                btn_c.set_visible(false);
                                 ctx.show_toast(&tr("Контент оновлено."));
                             }
                             Err(err) => {
@@ -1187,7 +1287,7 @@ impl ProfileView {
             toggle.set_valign(Align::Center);
             toggle.set_sensitive(can_edit);
             if can_edit {
-                let ctx = self.ctx.clone();
+                let this = self.clone();
                 let pid = id.clone();
                 let path_ref = current_path.clone();
                 let reverting = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -1195,7 +1295,8 @@ impl ProfileView {
                     if reverting.get() {
                         return glib::Propagation::Proceed;
                     }
-                    let ctx = ctx.clone();
+                    let this = this.clone();
+                    let ctx = this.ctx.clone();
                     let pid = pid.clone();
                     let path_ref = path_ref.clone();
                     let path = path_ref.borrow().clone();
@@ -1227,6 +1328,10 @@ impl ProfileView {
                                 let new_len = p.len() - ".disabled".len();
                                 p.truncate(new_len);
                             }
+                            this.patch_content(&path, |item| {
+                                item.enabled = active;
+                                item.path = p.clone();
+                            });
                         }
                     });
                     glib::Propagation::Proceed
@@ -1278,6 +1383,7 @@ impl ProfileView {
                                     btn_c.set_sensitive(true);
                                     this.ctx.show_error(&err);
                                 } else {
+                                    this.content_items.borrow_mut().retain(|item| item.path != path);
                                     this.content_list.remove(&row_c);
                                 }
                             });
@@ -1383,14 +1489,14 @@ impl ProfileView {
         });
     }
 
-    fn add_local_content(&self) {
+    fn add_local_content(&self, kind: &str) {
         let Some(id) = self.profile_id() else {
             return;
         };
         let filter = gtk4::FileFilter::new();
-        filter.set_name(Some(&tr("Моди та пакети (*.jar, *.zip)")));
-        filter.add_pattern("*.jar");
-        filter.add_pattern("*.zip");
+        let pattern = if kind == "mod" { "*.jar" } else { "*.zip" };
+        filter.set_name(Some(pattern));
+        filter.add_pattern(pattern);
 
         let filters = gio::ListStore::new::<gtk4::FileFilter>();
         filters.append(&filter);
@@ -1401,15 +1507,11 @@ impl ProfileView {
             .build();
 
         let this = self.clone();
+        let kind = kind.to_owned();
         dialog.open(Some(&self.ctx.window), gio::Cancellable::NONE, move |res| {
             if let Ok(file) = res {
                 if let Some(path) = file.path() {
-                    let is_jar = path
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|e| e.eq_ignore_ascii_case("jar"));
-                    let kind = if is_jar { "mod" } else { this.selected_zip_kind() };
-                    this.add_content_file(id.clone(), path, kind);
+                    this.add_content_file(id.clone(), path, &kind);
                 }
             }
         });

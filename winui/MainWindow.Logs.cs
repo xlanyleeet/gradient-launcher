@@ -63,7 +63,7 @@ public sealed partial class MainWindow
             : await core.Call<string>(new { method = "read_log", id = profile.id, kind = source.log_type, filename = source.filename });
         if (SelectedProfile?.id == profile.id && Equals(LogPicker.SelectedItem, source))
         {
-            rawLog = output ?? "";
+            rawLog = (output ?? "").Replace("\r\n", "\n");
             var hasContent = !string.IsNullOrWhiteSpace(rawLog);
             RenderFilteredLog(autoScroll: source == liveLog, newSource: displayedLog != source);
             AnalyzeCrashButton.IsEnabled = hasContent;
@@ -97,6 +97,42 @@ public sealed partial class MainWindow
         if (ready) RenderFilteredLog(autoScroll: false);
     }
 
+    // Підсвічуємо попередження й помилки; рядки без рівня (стек винятку) належать до попереднього.
+    private void HighlightLog()
+    {
+        if (GameLog is null) return;
+        GameLog.TextHighlighters.Clear();
+        if (string.IsNullOrWhiteSpace(rawLog)) return;
+        var dark = Layout.ActualTheme == ElementTheme.Dark;
+        Microsoft.UI.Xaml.Documents.TextHighlighter Marker(byte r, byte g, byte b) => new()
+        {
+            Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, r, g, b)),
+            Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
+        };
+        var errors = dark ? Marker(255, 153, 164) : Marker(196, 43, 28);
+        var warnings = dark ? Marker(252, 225, 0) : Marker(157, 93, 0);
+        Microsoft.UI.Xaml.Documents.TextHighlighter? current = null;
+        var text = GameLog.Text;
+        for (var start = 0; start < text.Length;)
+        {
+            var end = text.IndexOf('\n', start);
+            if (end < 0) end = text.Length;
+            var line = text.AsSpan(start, end - start);
+            if (line.Contains("/ERROR", StringComparison.OrdinalIgnoreCase) || line.Contains("/FATAL", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("[ERROR", StringComparison.OrdinalIgnoreCase))
+                current = errors;
+            else if (line.Contains("/WARN", StringComparison.OrdinalIgnoreCase) || line.Contains("[WARN", StringComparison.OrdinalIgnoreCase))
+                current = warnings;
+            else if (line.StartsWith("["))
+                current = null;
+            if (current is not null && end > start)
+                current.Ranges.Add(new Microsoft.UI.Xaml.Documents.TextRange { StartIndex = start, Length = end - start });
+            start = end + 1;
+        }
+        if (errors.Ranges.Count > 0) GameLog.TextHighlighters.Add(errors);
+        if (warnings.Ranges.Count > 0) GameLog.TextHighlighters.Add(warnings);
+    }
+
     private void RenderFilteredLog(bool autoScroll = false, bool newSource = false)
     {
         if (GameLog is null || LogSearchBox is null || LogLevelPicker is null) return;
@@ -105,6 +141,7 @@ public sealed partial class MainWindow
         if (string.IsNullOrWhiteSpace(rawLog))
         {
             GameLog.Text = Tr("Лог порожній.");
+            HighlightLog();
             return;
         }
         var query = LogSearchBox.Text?.Trim() ?? "";
@@ -132,6 +169,7 @@ public sealed partial class MainWindow
             var filtered = string.Join("\n", lines);
             GameLog.Text = string.IsNullOrWhiteSpace(filtered) ? Tr("Нічого не знайдено.") : filtered;
         }
+        HighlightLog();
         if (autoScroll && follow && LogAutoScrollToggle.IsChecked == true && Equals(Details.SelectedItem, LogTab))
         {
             LogScroll.UpdateLayout();

@@ -29,6 +29,19 @@
             <Style x:Key="DynamicAttentionBorderStyle" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource SystemFillColorAttentionBackgroundBrush}"/>
             </Style>
+            <Style x:Key="DynamicSuccessBadgeStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource SystemFillColorSuccessBackgroundBrush}"/>
+                <Setter Property="CornerRadius" Value="6"/>
+                <Setter Property="Padding" Value="7,2"/>
+            </Style>
+            <Style x:Key="DynamicCriticalBadgeStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource SystemFillColorCriticalBackgroundBrush}"/>
+                <Setter Property="CornerRadius" Value="6"/>
+                <Setter Property="Padding" Value="7,2"/>
+            </Style>
+            <Style x:Key="DynamicOnAccentTextStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource TextOnAccentFillColorPrimaryBrush}"/>
+            </Style>
             <Style x:Key="DynamicCriticalTextStyle" TargetType="TextBlock">
                 <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCriticalBrush}"/>
             </Style>
@@ -92,8 +105,8 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="CaptionLeftSpace" Width="0"/>
                 <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="44"/>
+                <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="2*" MaxWidth="760"/>
                 <ColumnDefinition Width="*" MinWidth="44"/>
                 <ColumnDefinition Width="Auto"/>
@@ -104,7 +117,7 @@
                     ToolTipService.ToolTip="{local:Translate Key='Бічне меню'}" Click="ToggleNavigationPane">
                 <FontIcon Glyph="&#xE700;" FontSize="15"/>
             </Button>
-            <Button x:Name="BackButton" Grid.Column="2" Width="40" Height="36" Background="Transparent" BorderThickness="0"
+            <Button x:Name="BackButton" Grid.Column="3" Width="40" Height="36" Background="Transparent" BorderThickness="0"
                     Visibility="Collapsed" AutomationProperties.Name="{local:Translate Key='Назад'}"
                     ToolTipService.ToolTip="{local:Translate Key='Назад'}" Click="BackToLibrary">
                 <AnimatedIcon x:Name="BackArrow" AnimatedIcon.State="Normal" Width="16" Height="16">
@@ -112,7 +125,7 @@
                     <AnimatedIcon.FallbackIconSource><SymbolIconSource Symbol="Back"/></AnimatedIcon.FallbackIconSource>
                 </AnimatedIcon>
             </Button>
-            <Image Grid.Column="3" Width="20" Height="20" Source="ms-appx:///Assets/Launcher.png"
+            <Image Grid.Column="2" Width="20" Height="20" Source="ms-appx:///Assets/Launcher.png"
                    AutomationProperties.AccessibilityView="Raw"/>
             <AutoSuggestBox x:Name="Search" Grid.ColumnSpan="8" MinWidth="0" Width="0"
                             HorizontalAlignment="Center" VerticalAlignment="Center" QueryIcon="Find"
@@ -184,11 +197,7 @@
                 <NavigationViewItem x:Name="DiscoverNavigation" Content="{local:Translate Key='Каталог'}"
                                     ToolTipService.ToolTip="{local:Translate Key='Каталог'}">
                     <NavigationViewItem.Icon>
-                        <ImageIcon Width="20" Height="20">
-                            <ImageIcon.Source>
-                                <SvgImageSource UriSource="ms-appx:///Assets/Modrinth.svg"/>
-                            </ImageIcon.Source>
-                        </ImageIcon>
+                        <FontIcon Glyph="&#xE719;"/>
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem x:Name="DownloadsNavigation" Content="{local:Translate Key='Завантаження'}"
@@ -200,19 +209,19 @@
                         <InfoBadge x:Name="DownloadsBadge" Visibility="Collapsed"/>
                     </NavigationViewItem.InfoBadge>
                 </NavigationViewItem>
-                <NavigationViewItemSeparator/>
-                <NavigationViewItem x:Name="MoreProfilesNavigation" Icon="More" Visibility="Collapsed" SelectsOnInvoked="False"/>
-                <NavigationViewItemSeparator/>
+                <!-- Над списком профілів: під довгим списком пункт ховався за краєм вікна. -->
                 <NavigationViewItem x:Name="AddProfileNavigation" Icon="Add" SelectsOnInvoked="False"
                                     Content="{local:Translate Key='Додати профіль'}"
                                     ToolTipService.ToolTip="{local:Translate Key='Додати профіль'}"/>
+                <NavigationViewItemSeparator/>
+                <NavigationViewItem x:Name="MoreProfilesNavigation" Icon="More" Visibility="Collapsed" SelectsOnInvoked="False"/>
             </NavigationView.MenuItems>
             <NavigationView.FooterMenuItems>
                 <NavigationViewItem x:Name="UpdateNavigation" Content="{local:Translate Key='Оновити Gradient'}"
                                     Visibility="Collapsed" SelectsOnInvoked="False"
                                     ToolTipService.ToolTip="{local:Translate Key='Оновити Gradient'}">
                     <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE896;"/>
+                        <FontIcon Glyph="&#xE777;"/>
                     </NavigationViewItem.Icon>
                     <NavigationViewItem.InfoBadge>
                         <InfoBadge/>
@@ -270,7 +279,7 @@
                                             </Border>
                                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                                 <TextBlock Text="{Binding name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                                <TextBlock Text="{Binding Subtitle}" Style="{StaticResource CaptionTextBlockStyle}"
+                                                <TextBlock Text="{Binding Subtitle}" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="NoWrap"
                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
                                             </StackPanel>
                                             <FontIcon Grid.Column="2" Glyph="&#xE768;" FontSize="12"
@@ -387,12 +396,36 @@
                                 <StackPanel Width="144" Padding="10" Spacing="7" CornerRadius="12"
                                             Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                                     <Grid Height="108">
-                                        <SymbolIcon Symbol="Library" Visibility="{Binding PlaceholderVisibility}"/>
+                                        <Border Width="84" Height="84" CornerRadius="16" Background="{Binding TileBrush}"
+                                                        Visibility="{Binding PlaceholderVisibility}"
+                                                        HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Initials}" FontSize="30" FontWeight="SemiBold" Foreground="White"
+                                                               HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                               AutomationProperties.AccessibilityView="Raw"/>
+                                                </Border>
                                         <Image Source="{Binding IconSource}" Stretch="Uniform"
                                                AutomationProperties.AccessibilityView="Raw"/>
+                                        <Border HorizontalAlignment="Left" VerticalAlignment="Top" CornerRadius="6"
+                                                Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
+                                            <Grid>
+                                        <Border Style="{StaticResource DynamicSuccessBadgeStyle}" Visibility="{Binding RunningVisibility}" >
+                                            <TextBlock Text="{local:Translate Key='Запущено'}" FontSize="11" FontWeight="SemiBold" Style="{StaticResource DynamicSuccessTextStyle}"/>
+                                        </Border>
+                                        <Border Style="{StaticResource DynamicCriticalBadgeStyle}" Visibility="{Binding QuarantinedVisibility}" >
+                                            <TextBlock Text="{local:Translate Key='Карантин'}" FontSize="11" FontWeight="SemiBold" Style="{StaticResource DynamicCriticalTextStyle}"/>
+                                        </Border>
+                                            </Grid>
+                                        </Border>
                                     </Grid>
                                     <TextBlock Text="{Binding name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                    <TextBlock Text="{Binding GameLabel}" Style="{StaticResource CaptionTextBlockStyle}"/>
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding GameLabel}" Style="{StaticResource CaptionTextBlockStyle}"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding PlayTimeLabel}" Style="{StaticResource CaptionTextBlockStyle}"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="{Binding PlayTimeVisibility}"
+                                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
                                 </StackPanel>
                             </DataTemplate>
                         </GridView.ItemTemplate>
@@ -414,20 +447,34 @@
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto"/>
                                             <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <Border Width="36" Height="36" CornerRadius="8"
-                                                Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                                        <Border Width="36" Height="36" CornerRadius="8">
                                             <Grid>
-                                                <SymbolIcon Symbol="Library" Visibility="{Binding PlaceholderVisibility}"/>
+                                                <Border Width="36" Height="36" CornerRadius="8" Background="{Binding TileBrush}"
+                                                        Visibility="{Binding PlaceholderVisibility}"
+                                                        HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Initials}" FontSize="14" FontWeight="SemiBold" Foreground="White"
+                                                               HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                               AutomationProperties.AccessibilityView="Raw"/>
+                                                </Border>
                                                 <Image Source="{Binding IconSource}" Stretch="UniformToFill"
                                                        AutomationProperties.AccessibilityView="Raw"/>
                                             </Grid>
                                         </Border>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                             <TextBlock Text="{Binding name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                            <TextBlock Text="{Binding GameLabel}" Style="{StaticResource CaptionTextBlockStyle}"
-                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding SummaryLabel}" Style="{StaticResource CaptionTextBlockStyle}"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
                                         </StackPanel>
+                                        <Grid Grid.Column="2" VerticalAlignment="Center">
+                                        <Border Style="{StaticResource DynamicSuccessBadgeStyle}" Visibility="{Binding RunningVisibility}" >
+                                            <TextBlock Text="{local:Translate Key='Запущено'}" FontSize="11" FontWeight="SemiBold" Style="{StaticResource DynamicSuccessTextStyle}"/>
+                                        </Border>
+                                        <Border Style="{StaticResource DynamicCriticalBadgeStyle}" Visibility="{Binding QuarantinedVisibility}" >
+                                            <TextBlock Text="{local:Translate Key='Карантин'}" FontSize="11" FontWeight="SemiBold" Style="{StaticResource DynamicCriticalTextStyle}"/>
+                                        </Border>
+                                        </Grid>
                                     </Grid>
                                 </Border>
                             </DataTemplate>
@@ -444,20 +491,34 @@
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto"/>
                                             <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <Border Width="40" Height="40" CornerRadius="8"
-                                                Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                                        <Border Width="40" Height="40" CornerRadius="8">
                                             <Grid>
-                                                <SymbolIcon Symbol="Library" Visibility="{Binding PlaceholderVisibility}"/>
+                                                <Border Width="40" Height="40" CornerRadius="8" Background="{Binding TileBrush}"
+                                                        Visibility="{Binding PlaceholderVisibility}"
+                                                        HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Initials}" FontSize="15" FontWeight="SemiBold" Foreground="White"
+                                                               HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                               AutomationProperties.AccessibilityView="Raw"/>
+                                                </Border>
                                                 <Image Source="{Binding IconSource}" Stretch="UniformToFill"
                                                        AutomationProperties.AccessibilityView="Raw"/>
                                             </Grid>
                                         </Border>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                             <TextBlock Text="{Binding name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                            <TextBlock Text="{Binding GameLabel}" Style="{StaticResource CaptionTextBlockStyle}"
-                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding SummaryLabel}" Style="{StaticResource CaptionTextBlockStyle}"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
                                         </StackPanel>
+                                        <Grid Grid.Column="2" VerticalAlignment="Center">
+                                        <Border Style="{StaticResource DynamicSuccessBadgeStyle}" Visibility="{Binding RunningVisibility}" >
+                                            <TextBlock Text="{local:Translate Key='Запущено'}" FontSize="11" FontWeight="SemiBold" Style="{StaticResource DynamicSuccessTextStyle}"/>
+                                        </Border>
+                                        <Border Style="{StaticResource DynamicCriticalBadgeStyle}" Visibility="{Binding QuarantinedVisibility}" >
+                                            <TextBlock Text="{local:Translate Key='Карантин'}" FontSize="11" FontWeight="SemiBold" Style="{StaticResource DynamicCriticalTextStyle}"/>
+                                        </Border>
+                                        </Grid>
                                     </Grid>
                                 </Border>
                             </DataTemplate>
@@ -503,10 +564,11 @@
                                         <FontIcon Glyph="&#xE712;" FontSize="15"/>
                                         <Button.Flyout>
                                             <MenuFlyout>
-                                                <MenuFlyoutItem Text="{local:Translate Key='Оновити'}" Click="Refresh"/>
+                                                <MenuFlyoutItem Text="{local:Translate Key='Оновити дані'}" Click="Refresh"/>
                                                 <MenuFlyoutItem x:Name="UpdateModpackItem" Text="{local:Translate Key='Оновити модпак'}" Click="UpdateModpack" Visibility="Collapsed"/>
                                                 <MenuFlyoutSeparator/>
-                                                <MenuFlyoutItem Text="{local:Translate Key='Видалити профіль'}" Click="RemoveProfile"/>
+                                                <MenuFlyoutItem Text="{local:Translate Key='Видалити профіль'}" Click="RemoveProfile"
+                                                                Foreground="{ThemeResource SystemFillColorCriticalBrush}"/>
                                             </MenuFlyout>
                                         </Button.Flyout>
                                     </Button>
@@ -551,7 +613,7 @@
                                     <Button x:Name="CopyProfileDetails" Visibility="Collapsed" Content="{local:Translate Key='Копіювати'}" Click="CopyStatusDetails"/>
                                 </InfoBar.ActionButton>
                             </InfoBar>
-                            <Pivot x:Name="Details" SelectionChanged="DetailChanged">
+                            <Pivot x:Name="Details" Margin="-12,0" SelectionChanged="DetailChanged">
                                 <PivotItem x:Name="ContentTab" Header="{local:Translate Key='Контент'}">
                                     <StackPanel Spacing="12" Padding="0,14,0,0">
                                         <Grid ColumnSpacing="10">
@@ -640,7 +702,7 @@
                                         </Grid>
                                         <StackPanel x:Name="ContentRows" Spacing="8"/>
                                         <VariableSizedWrapGrid x:Name="ContentGrid" Orientation="Horizontal"
-                                                               ItemWidth="320" ItemHeight="134" Visibility="Collapsed"/>
+                                                               ItemWidth="320" ItemHeight="154" Visibility="Collapsed"/>
                                     </StackPanel>
                                 </PivotItem>
                                 <PivotItem x:Name="LogTab" Header="{local:Translate Key='Логи'}">
@@ -690,13 +752,16 @@
                                                 <Button x:Name="CrashDoctorActionButton" Visibility="Collapsed" Click="CrashDoctorActionClick"/>
                                             </StackPanel>
                                         </Border>
+                                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
                                         <ScrollViewer x:Name="LogScroll" MaxHeight="520" VerticalScrollBarVisibility="Auto"
                                                       HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
-                                                      Padding="0,0,14,0" IsTabStop="True"
+                                                      Padding="12,10,14,10" IsTabStop="True"
                                                       AutomationProperties.Name="{local:Translate Key='Логи'}">
-                                            <TextBlock x:Name="GameLog" Text="{local:Translate Key='Виберіть профіль.'}" FontFamily="Consolas"
+                                            <TextBlock x:Name="GameLog" Text="{local:Translate Key='Виберіть профіль.'}" FontFamily="Consolas" FontSize="13"
                                                        TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
                                         </ScrollViewer>
+                                        </Border>
                                     </StackPanel>
                                 </PivotItem>
                                 <PivotItem x:Name="WorldsTab" Header="{local:Translate Key='Світи'}">
@@ -705,8 +770,10 @@
                                 <PivotItem x:Name="ScreenshotsTab" Header="{local:Translate Key='Скриншоти'}">
                                     <StackPanel Spacing="12" Padding="0,14,0,0">
                                         <Button x:Name="ExportShotsButton" Content="{local:Translate Key='Експортувати всі у ZIP'}"
-                                                IsEnabled="False" Click="ExportScreenshots"/>
+                                                Visibility="Collapsed" Click="ExportScreenshots"/>
                                         <TextBlock x:Name="ScreenshotStatus" Text="{local:Translate Key='Виберіть профіль.'}" TextWrapping="Wrap"/>
+                                        <ContentControl x:Name="ScreenshotEmpty" HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch"
+                                                        IsTabStop="False" Visibility="Collapsed"/>
                                         <VariableSizedWrapGrid x:Name="ScreenshotGrid" Orientation="Horizontal"
                                                                ItemWidth="240" ItemHeight="148" MaximumRowsOrColumns="4"/>
                                     </StackPanel>
@@ -744,8 +811,8 @@
                                             </Button>
                                             <Button Grid.Column="4" Width="34" Height="34" Padding="0"
                                                     Click="RefreshFiles"
-                                                    ToolTipService.ToolTip="{local:Translate Key='Оновити'}"
-                                                    AutomationProperties.Name="{local:Translate Key='Оновити'}">
+                                                    ToolTipService.ToolTip="{local:Translate Key='Оновити список'}"
+                                                    AutomationProperties.Name="{local:Translate Key='Оновити список'}">
                                                 <FontIcon Glyph="&#xE72C;" FontSize="14"/>
                                             </Button>
                                         </Grid>
@@ -756,7 +823,7 @@
                                     <StackPanel Spacing="8" Padding="0,14,0,0">
                                         <StackPanel Orientation="Horizontal" Spacing="8">
                                             <Button x:Name="AddServerButton" Content="{local:Translate Key='Додати сервер'}" Click="AddServer" IsEnabled="False"/>
-                                            <Button x:Name="RefreshServersButton" Content="{local:Translate Key='Оновити'}" Click="RefreshServers" IsEnabled="False"/>
+                                            <Button x:Name="RefreshServersButton" Content="{local:Translate Key='Оновити список'}" Click="RefreshServers" IsEnabled="False"/>
                                         </StackPanel>
                                         <StackPanel x:Name="ServerRows" Spacing="10"/>
                                     </StackPanel>
@@ -828,7 +895,7 @@
                                     <Grid ColumnSpacing="12" MinHeight="44">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <TextBlock Text="{local:Translate Key='На весь екран'}" TextWrapping="Wrap" VerticalAlignment="Center"/>
-                                        <ToggleSwitch x:Name="FullscreenSetting" Toggled="LaunchSettingToggled" Grid.Column="1" MinWidth="0" VerticalAlignment="Center"
+                                        <ToggleSwitch x:Name="FullscreenSetting" Margin="0,0,-10,0" Toggled="LaunchSettingToggled" Grid.Column="1" MinWidth="0" VerticalAlignment="Center"
                                                       AutomationProperties.Name="{local:Translate Key='На весь екран'}"
                                                       OnContent="" OffContent=""/>
                                     </Grid>
@@ -884,7 +951,7 @@
                                             <TextBlock Text="{local:Translate Key='Показувати в Discord, коли відкрито лаунчер або запущено профіль Minecraft.'}"
                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
                                         </StackPanel>
-                                        <ToggleSwitch x:Name="DiscordPresenceSetting" Grid.Column="1" MinWidth="0" VerticalAlignment="Center"
+                                        <ToggleSwitch x:Name="DiscordPresenceSetting" Margin="0,0,-10,0" Grid.Column="1" MinWidth="0" VerticalAlignment="Center"
                                                       AutomationProperties.Name="Discord Rich Presence" IsEnabled="False"
                                                       OnContent="" OffContent="" Toggled="ChangeDiscordPresence"/>
                                     </Grid>
@@ -899,21 +966,7 @@
                                 </StackPanel>
                             </Border>
                             <TextBlock Text="{local:Translate Key='Параметри встановлення'}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,6,0,0"/>
-                            <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="True">
-                                <Expander.Header>
-                                    <Grid ColumnSpacing="14" Padding="0,6">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto"/>
-                                            <ColumnDefinition Width="*"/>
-                                        </Grid.ColumnDefinitions>
-                                        <FontIcon Glyph="&#xE7FC;" FontSize="18" VerticalAlignment="Center"/>
-                                        <StackPanel Grid.Column="1" Spacing="2">
-                                            <TextBlock Text="{local:Translate Key='Параметри встановлення'}" FontWeight="SemiBold"/>
-                                            <TextBlock Text="{local:Translate Key='Керування папкою даних та вільним місцем на диску'}"
-                                                       Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.72"/>
-                                        </StackPanel>
-                                    </Grid>
-                                </Expander.Header>
+                            <Border Style="{StaticResource SettingsCard}">
                                 <StackPanel Spacing="12">
                                     <Grid ColumnSpacing="12">
                                         <Grid.ColumnDefinitions>
@@ -947,7 +1000,7 @@
                                     </Grid>
                                     <TextBlock x:Name="StorageStatus" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
                                 </StackPanel>
-                            </Expander>
+                            </Border>
                             <TextBlock Text="{local:Translate Key='Про програму'}" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,6,0,0"/>
                             <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="16,12">
                                 <Expander.Header>
@@ -1069,20 +1122,26 @@
                                 <ComboBoxItem Content="Modrinth"/>
                                 <ComboBoxItem Content="CurseForge"/>
                             </ComboBox>
+                            <TextBlock x:Name="DiscoverCountText" FontSize="13" VerticalAlignment="Center"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                         </StackPanel>
                         <Button x:Name="DiscoverOpenLink" Grid.Column="1" Content="{local:Translate Key='Відкрити посилання'}"
                                 VerticalAlignment="Center" Click="OpenLinkClick"/>
                     </Grid>
                     <StackPanel Grid.Row="1" Spacing="12">
-                        <Pivot x:Name="DiscoverCategories" SelectionChanged="DiscoverCategoryChanged"
-                               AutomationProperties.Name="{local:Translate Key='Тип контенту'}">
-                            <PivotItem Header="{local:Translate Key='Збірки'}" Tag="modpack"/>
-                            <PivotItem Header="{local:Translate Key='Моди'}" Tag="mod"/>
-                            <PivotItem Header="{local:Translate Key='Пакети ресурсів'}" Tag="resourcepack"/>
-                            <PivotItem Header="{local:Translate Key='Пакети даних'}" Tag="datapack"/>
-                            <PivotItem Header="{local:Translate Key='Шейдери'}" Tag="shader"/>
-                            <PivotItem Header="{local:Translate Key='Сервери'}" Tag="server"/>
-                        </Pivot>
+                        <!-- Не Pivot: у вузькому вікні він прокручує вкладки по колу й обрізає останню. -->
+                        <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Hidden"
+                                      VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" Margin="-12,0">
+                            <SelectorBar x:Name="DiscoverCategories" SelectionChanged="DiscoverCategoryChanged"
+                                         AutomationProperties.Name="{local:Translate Key='Тип контенту'}">
+                                <SelectorBarItem Text="{local:Translate Key='Модпаки'}" Tag="modpack" IsSelected="True"/>
+                                <SelectorBarItem Text="{local:Translate Key='Моди'}" Tag="mod"/>
+                                <SelectorBarItem Text="{local:Translate Key='Пакети ресурсів'}" Tag="resourcepack"/>
+                                <SelectorBarItem Text="{local:Translate Key='Пакети даних'}" Tag="datapack"/>
+                                <SelectorBarItem Text="{local:Translate Key='Шейдери'}" Tag="shader"/>
+                                <SelectorBarItem Text="{local:Translate Key='Сервери'}" Tag="server"/>
+                            </SelectorBar>
+                        </ScrollViewer>
                         <Grid ColumnSpacing="12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" MaxWidth="460"/>
@@ -1094,10 +1153,14 @@
                                             AutomationProperties.Name="{local:Translate Key='Знайти на Modrinth'}" QueryIcon="Find"
                                             QuerySubmitted="DiscoverSearch"/>
                             <ComboBox x:Name="DiscoverProfileFilter" Grid.Column="1" MaxWidth="320" Visibility="Collapsed"
-                                      HorizontalAlignment="Left" DisplayMemberPath="Label"
+                                      HorizontalAlignment="Left"
                                       SelectionChanged="DiscoverProfileChanged"
                                       ToolTipService.ToolTip="{local:Translate Key='Показувати лише сумісне з профілем'}"
-                                      AutomationProperties.Name="{local:Translate Key='Показувати лише сумісне з профілем'}"/>
+                                      AutomationProperties.Name="{local:Translate Key='Показувати лише сумісне з профілем'}">
+                                <ComboBox.ItemTemplate><DataTemplate>
+                                    <TextBlock Text="{Binding Label}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+                                </DataTemplate></ComboBox.ItemTemplate>
+                            </ComboBox>
                             <Border Grid.Column="2" Style="{StaticResource SegmentedHostBorderStyle}">
                                 <StackPanel Orientation="Horizontal" Spacing="2">
                                     <Button x:Name="DiscoverListViewButton" Style="{StaticResource SegmentedActiveItemButtonStyle}"
@@ -1130,7 +1193,6 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="DiscoverCountText" FontSize="13" VerticalAlignment="Center"/>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
                                 <StackPanel x:Name="DiscoverPackFilters" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                     <FontIcon Glyph="&#xE71C;" Style="{StaticResource FilterIconStyle}"/>
@@ -1218,7 +1280,10 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <Border Background="{ThemeResource ControlFillColorDefaultBrush}" CornerRadius="10" Width="64" Height="64" VerticalAlignment="Top">
-                                        <Image Source="{Binding IconSource}" Stretch="Uniform" AutomationProperties.AccessibilityView="Raw"/>
+                                        <Grid>
+                                            <FontIcon Glyph="{Binding KindGlyph}" FontSize="26" Opacity="0.6" Visibility="{Binding PlaceholderVisibility}"/>
+                                            <Image Source="{Binding IconSource}" Stretch="Uniform" AutomationProperties.AccessibilityView="Raw"/>
+                                        </Grid>
                                     </Border>
                                     <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
                                         <StackPanel Orientation="Horizontal" Spacing="8">
@@ -1273,7 +1338,10 @@
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
                                             <Border Background="{ThemeResource ControlFillColorDefaultBrush}" CornerRadius="8" Width="48" Height="48">
-                                                <Image Source="{Binding IconSource}" Stretch="Uniform" AutomationProperties.AccessibilityView="Raw"/>
+                                                <Grid>
+                                                    <FontIcon Glyph="{Binding KindGlyph}" FontSize="20" Opacity="0.6" Visibility="{Binding PlaceholderVisibility}"/>
+                                                    <Image Source="{Binding IconSource}" Stretch="Uniform" AutomationProperties.AccessibilityView="Raw"/>
+                                                </Grid>
                                             </Border>
                                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                                 <TextBlock Text="{Binding name}" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
@@ -1368,7 +1436,15 @@
                                         </Grid.ColumnDefinitions>
                                         <Border Width="56" Height="56" CornerRadius="10" VerticalAlignment="Bottom"
                                                 Background="{ThemeResource SubtleFillColorSecondaryBrush}">
-                                            <Image x:Name="ProfileSettingsIcon" Stretch="UniformToFill"/>
+                                            <Grid>
+                                                <Border x:Name="ProfileSettingsPlaceholder" CornerRadius="10">
+                                                    <TextBlock x:Name="ProfileSettingsInitials" FontSize="20" FontWeight="SemiBold" Foreground="White"
+                                                               HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                               AutomationProperties.AccessibilityView="Raw"/>
+                                                </Border>
+                                                <Image x:Name="ProfileSettingsIcon" Stretch="UniformToFill"
+                                                       AutomationProperties.AccessibilityView="Raw"/>
+                                            </Grid>
                                         </Border>
                                         <TextBox x:Name="ProfileSettingsName" Grid.Column="1" Header="{local:Translate Key='Назва'}"
                                                  AutomationProperties.Name="{local:Translate Key='Назва профілю'}"
@@ -1485,7 +1561,8 @@
                                     <Button Content="{local:Translate Key='Дублювати'}" Click="DuplicateProfile"/>
                                     <Button Grid.Column="1" Content="{local:Translate Key='Експортувати .mrpack'}" Click="ExportProfile"/>
                                     <Button Grid.Column="2" Content="{local:Translate Key='Створити ярлик'}" Click="CreateProfileShortcut"/>
-                                    <Button Grid.Column="3" Content="{local:Translate Key='Видалити профіль'}" Click="RemoveProfile"/>
+                                    <Button Grid.Column="3" Content="{local:Translate Key='Видалити профіль'}" Click="RemoveProfile"
+                                            Foreground="{ThemeResource SystemFillColorCriticalBrush}"/>
                                 </Grid>
                             </Border>
                         </StackPanel>

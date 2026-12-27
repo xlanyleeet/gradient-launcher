@@ -60,7 +60,7 @@ struct GradientApp: App {
                     appState.focusSearchHandler?()
                 }
                 .keyboardShortcut("f", modifiers: .command)
-                Button(tr("Оновити")) {
+                Button(tr("Оновити дані")) {
                     appState.refreshHandler?()
                 }
                 .keyboardShortcut("r", modifiers: .command)

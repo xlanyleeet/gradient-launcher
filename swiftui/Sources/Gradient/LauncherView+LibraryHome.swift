@@ -212,9 +212,9 @@ extension LauncherView {
                             .accessibilityLabel(Text(tr("Проблемний профіль")))
                     }
                 }
-                Text("\(entry.loader) \(entry.version)").font(.caption).foregroundStyle(.secondary)
+                Text("\(formattedLoader(entry.loader)) \(entry.version)").font(.caption).foregroundStyle(.secondary)
                 if nativePreferences?.show_play_time == true {
-                    Text(tr("Час гри: {0} хв", String((entry.play_seconds ?? 0) / 60)))
+                    Text((entry.play_seconds ?? 0) == 0 ? tr("Ще не запускали") : formattedPlaytime(entry.play_seconds))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

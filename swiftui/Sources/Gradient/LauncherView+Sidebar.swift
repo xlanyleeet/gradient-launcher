@@ -184,8 +184,9 @@ extension LauncherView {
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: "arrow.down.circle")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
                     .frame(width: 22)
-                    .foregroundStyle(showDownloads ? Color.accentColor : .secondary)
                 Text(tr("Завантаження"))
                     .font(.body.weight(showDownloads ? .semibold : .medium))
                     .lineLimit(1)

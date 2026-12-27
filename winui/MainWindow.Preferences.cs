@@ -85,7 +85,7 @@ public sealed partial class MainWindow
         var form = new StackPanel { Spacing = 8 };
         ToggleSwitch Toggle(string label, bool enabled)
         {
-            var toggle = new ToggleSwitch { IsOn = enabled, MinWidth = 0, OnContent = "", OffContent = "" };
+            var toggle = new ToggleSwitch { IsOn = enabled, MinWidth = 0, OnContent = "", OffContent = "", Margin = new Thickness(0, 0, -10, 0) };
             form.Children.Add(PreferenceRow(label, toggle));
             return toggle;
         }
@@ -94,7 +94,7 @@ public sealed partial class MainWindow
         Heading("Вигляд бібліотеки");
         var option1 = Toggle("Показувати час гри", values.show_play_time);
         var option2 = Toggle("Показувати швидкий перехід", values.show_jump_in);
-        var option3 = Toggle("Приховувати встановлені збірки в каталозі", values.hide_installed_modpacks);
+        var option3 = Toggle("Приховувати встановлені модпаки в каталозі", values.hide_installed_modpacks);
         Heading("Вкладки профілю");
         var option4 = Toggle("Показувати вкладку «Світи»", values.show_worlds_tab_in_instances);
         var option5 = Toggle("Показувати вкладку «Файли»", values.show_files_tab_in_instances);
@@ -274,9 +274,9 @@ public sealed partial class MainWindow
         var progress = new ProgressRing { Width = 22, Height = 22, HorizontalAlignment = HorizontalAlignment.Left, Visibility = Visibility.Collapsed };
         var working = false;
         void ShowUsage(StorageUsage value) => space.Text = string.Join(Environment.NewLine,
-            Tr("Унікальний контент · {0} МіБ", value.unique_bytes >> 20),
-            Tr("Спільний контент · {0} МіБ", value.shared_bytes >> 20),
-            Tr("Невикористано · {0} МіБ", value.unused_cache_bytes >> 20));
+            Tr("Унікальний контент · {0}", FormatBytes(value.unique_bytes)),
+            Tr("Спільний контент · {0}", FormatBytes(value.shared_bytes)),
+            Tr("Невикористано · {0}", FormatBytes(value.unused_cache_bytes)));
         void AddAction(string label, Func<Task<bool>> action, bool refreshUsage = false)
         {
             var button = new Button { Content = Tr(label), HorizontalAlignment = HorizontalAlignment.Right };

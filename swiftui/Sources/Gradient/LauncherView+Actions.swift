@@ -183,7 +183,7 @@ extension LauncherView {
                 if incoming.status == "succeeded" {
                     SystemNotifications.notify(title: targetName, body: tr("Встановлення завершено."))
                 } else if incoming.status == "failed" {
-                    SystemNotifications.notify(title: targetName, body: incoming.error ?? tr("Помилка встановлення."))
+                    SystemNotifications.notify(title: targetName, body: friendlyInstallError(incoming.error ?? ""))
                 }
                 await poll()
             }

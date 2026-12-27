@@ -260,6 +260,23 @@ pub fn confirm_dialog(
     dialog.present();
 }
 
+/// Ядро повертає технічний текст англійською: спершу пояснюємо причину, а його показуємо нижче.
+pub fn friendly_install_error(error: &str) -> String {
+    let error = error.to_lowercase();
+    let has = |parts: &[&str]| parts.iter().any(|part| error.contains(part));
+    tr(if has(&["os error 112", "os error 28", "no space", "not enough space"]) {
+        "На диску недостатньо місця."
+    } else if has(&["hash", "checksum"]) {
+        "Завантажений файл пошкоджений. Повторіть встановлення."
+    } else if has(&["timed out", "timeout", "dns", "connect", "error sending request", "network"]) {
+        "Не вдалося з’єднатися із сервером. Перевірте інтернет і повторіть."
+    } else if has(&["access is denied", "permission denied", "os error 13"]) {
+        "Немає доступу до файлів профілю. Закрийте програми, що їх використовують."
+    } else {
+        "Не вдалося завершити встановлення."
+    })
+}
+
 pub fn loader_display_name(loader: &str) -> &str {
     match loader.to_lowercase().as_str() {
         "vanilla" => "Vanilla",

@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct NativePreferences: Codable {
-    struct Hooks: Codable {
+struct NativePreferences: Codable, Equatable {
+    struct Hooks: Codable, Equatable {
         var pre_launch: String?
         var wrapper: String?
         var post_exit: String?
@@ -56,7 +56,12 @@ struct NativePreferencesView: View {
     @State private var status = ""
     // Текст останньої помилки: лише він показується червоним, а не будь-який статус.
     @State private var failure = ""
-    @State private var busy = false
+    /// Що вже записано: завантажені значення не зберігаємо ще раз.
+    @State private var saved: NativePreferences?
+    /// Затримка автозбереження після останньої зміни.
+    @State private var saveTask: Task<Void, Never>?
+    /// Останнє розпочате збереження: наступне чекає на нього, щоб записи не переплутались.
+    @State private var activeSave: Task<Void, Never>?
 
     var body: some View {
         Form {
@@ -64,17 +69,21 @@ struct NativePreferencesView: View {
                 library(draft)
                 behavior(draft)
                 advanced(draft)
-                Button(tr("Зберегти")) { Task { await save() } }
-                    .disabled(busy)
             }
             if !status.isEmpty { Text(status).foregroundStyle(status == failure ? Color.red : Color.secondary) }
         }
         .formStyle(.grouped)
+        .onChange(of: values) { _, _ in scheduleAutoSave() }
+        .onChange(of: environment) { _, _ in scheduleAutoSave() }
+        .onDisappear {
+            if saveTask != nil { save() }
+        }
         .task {
             guard values == nil else { return }
             do {
                 let loaded = try await PreferenceBridge.call(core, "read", as: NativePreferences.self)
                 environment = loaded.custom_env_vars.map { $0.joined(separator: "=") }.joined(separator: "\n")
+                saved = loaded
                 values = loaded
             } catch {
                 failure = error.localizedDescription
@@ -88,7 +97,7 @@ struct NativePreferencesView: View {
             Section(tr("Вигляд бібліотеки")) {
                 Toggle(tr("Показувати час гри"), isOn: draft.show_play_time)
                 Toggle(tr("Показувати швидкий перехід"), isOn: draft.show_jump_in)
-                Toggle(tr("Приховувати встановлені збірки в каталозі"), isOn: draft.hide_installed_modpacks)
+                Toggle(tr("Приховувати встановлені модпаки в каталозі"), isOn: draft.hide_installed_modpacks)
             }
             Section(tr("Вкладки профілю")) {
                 Toggle(tr("Показувати вкладку «Світи»"), isOn: draft.show_worlds_tab_in_instances)
@@ -133,25 +142,54 @@ struct NativePreferencesView: View {
         })
     }
 
-    @MainActor private func save() async {
-        guard var values, !busy else { return }
+    /// Значення форми разом зі змінними середовища, які редагують текстом.
+    private var edited: NativePreferences? {
+        guard var values else { return nil }
         values.custom_env_vars = environment.split(whereSeparator: \.isNewline).map {
             $0.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
         }
+        return values
+    }
+
+    @MainActor private func scheduleAutoSave() {
+        saveTask?.cancel()
+        saveTask = nil
+        guard let edited, edited != saved else { return }
+        saveTask = Task {
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled else { return }
+            save()
+        }
+    }
+
+    /// Запам’ятовує значення форми одразу, тому збереження завершиться і після закриття вікна.
+    @MainActor private func save() {
+        saveTask?.cancel()
+        saveTask = nil
+        guard let values = edited, values != saved else { return }
         guard values.custom_env_vars.allSatisfy({ $0.count == 2 }) else {
             failure = tr("Змінні середовища · NAME=VALUE")
             status = failure
             return
         }
-        busy = true
-        defer { busy = false }
-        do {
-            _ = try await PreferenceBridge.call(core, "save", values: values, as: EmptyReply.self)
-            NotificationCenter.default.post(name: PreferenceBridge.didSave, object: nil)
-            status = tr("Налаштування збережено.")
-        } catch {
-            failure = error.localizedDescription
-            status = failure
+        saved = values
+        let previousSave = activeSave
+        activeSave = Task { @MainActor in
+            await previousSave?.value
+            do {
+                // Вигляд бібліотеки перемикають поза цим вікном, тож беремо його поточне значення.
+                var values = values
+                let current = try await PreferenceBridge.call(core, "read", as: NativePreferences.self)
+                values.compact_instance_cards = current.compact_instance_cards
+                _ = try await PreferenceBridge.call(core, "save", values: values, as: EmptyReply.self)
+                NotificationCenter.default.post(name: PreferenceBridge.didSave, object: nil)
+                status = tr("Налаштування збережено.")
+            } catch {
+                // Наступна зміна спробує зберегти ще раз.
+                saved = nil
+                failure = error.localizedDescription
+                status = failure
+            }
         }
     }
 }
@@ -188,7 +226,7 @@ struct StoragePreferencesView: View {
                         .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
                         .volumeAvailableCapacityForImportantUsage {
                         let gb = String(format: "%.1f", Double(free) / 1_073_741_824)
-                        Text(tr("({0}) Вільно {1} ГБ", URL(fileURLWithPath: locations.data).lastPathComponent, gb))
+                        Text(tr("({0}) Вільно {1} ГБ", diskName(locations.data), gb))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -222,12 +260,21 @@ struct StoragePreferencesView: View {
         }
     }
 
+    private func diskName(_ path: String) -> String {
+        let name = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeLocalizedNameKey]).volumeLocalizedName
+        return name ?? "/"
+    }
+
+    private func size(_ bytes: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+    }
+
     private var storage: some View {
         Section(tr("Використання сховища")) {
             if let usage {
-                Text(tr("Унікальний контент · {0} МіБ", String(usage.unique_bytes >> 20)))
-                Text(tr("Спільний контент · {0} МіБ", String(usage.shared_bytes >> 20)))
-                Text(tr("Невикористано · {0} МіБ", String(usage.unused_cache_bytes >> 20)))
+                Text(tr("Унікальний контент · {0}", size(usage.unique_bytes)))
+                Text(tr("Спільний контент · {0}", size(usage.shared_bytes)))
+                Text(tr("Невикористано · {0}", size(usage.unused_cache_bytes)))
             }
             TextField(tr("Ліміт кешу (ГіБ)"), text: $limit)
             Button(tr("Зберегти ліміт")) {
@@ -256,7 +303,8 @@ struct StoragePreferencesView: View {
     @MainActor private func refreshUsage() async throws {
         let next = try await PreferenceBridge.call(core, "store_usage", as: Usage.self)
         usage = next
-        limit = String(Double(next.cache_limit_bytes) / 1_073_741_824)
+        let gib = Double(next.cache_limit_bytes) / 1_073_741_824
+        limit = gib == gib.rounded() ? String(Int(gib)) : String((gib * 100).rounded() / 100)
     }
 
     private func moveDirectory() {

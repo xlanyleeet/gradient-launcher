@@ -67,7 +67,7 @@ struct ProfileServersView: View {
             HStack(spacing: 8) {
                 Button(tr("Додати сервер"), systemImage: "plus") { editor = Edit(server: nil, name: "", address: "") }
                     .disabled(busy || !canPlay)
-                Button(tr("Оновити"), systemImage: "arrow.clockwise") {
+                Button(tr("Оновити список"), systemImage: "arrow.clockwise") {
                     Task { await run { try await load(forceRefresh: true) } }
                 }
                 .disabled(busy || entries.isEmpty)

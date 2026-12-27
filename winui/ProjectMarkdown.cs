@@ -1,4 +1,5 @@
 using Markdig;
+using Markdig.Extensions.Tables;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
 using Microsoft.UI.Xaml;
@@ -11,18 +12,18 @@ namespace Gradient;
 
 internal static class ProjectMarkdown
 {
-    private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder().DisableHtml().Build();
+    private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder().DisableHtml().UsePipeTables().Build();
 
-    public static StackPanel Render(string markdown, Uri? projectUrl)
+    public static StackPanel Render(string markdown, Uri? projectUrl, Action<FrameworkElement, string> applyStyle)
     {
         var panel = new StackPanel { Spacing = 11, MaxWidth = 920, HorizontalAlignment = HorizontalAlignment.Left };
-        AddBlocks(panel, Markdown.Parse(markdown, Pipeline), projectUrl);
+        AddBlocks(panel, Markdown.Parse(markdown, Pipeline), projectUrl, applyStyle);
         return panel;
     }
 
     private const int MaxRecursionDepth = 32;
 
-    private static void AddBlocks(Panel target, ContainerBlock blocks, Uri? baseUri, int depth = 0)
+    private static void AddBlocks(Panel target, ContainerBlock blocks, Uri? baseUri, Action<FrameworkElement, string> applyStyle, int depth = 0)
     {
         if (depth >= MaxRecursionDepth) return;
         var listNumber = blocks is ListBlock list && int.TryParse(list.OrderedStart, out var start) ? start : 1;
@@ -36,19 +37,35 @@ internal static class ProjectMarkdown
                     row.ColumnDefinitions.Add(new ColumnDefinition());
                     row.Children.Add(new TextBlock { Text = blocks is ListBlock { IsOrdered: true } ? $"{listNumber++}." : "•" });
                     var body = new StackPanel { Spacing = 5 };
-                    AddBlocks(body, item, baseUri, depth + 1);
+                    AddBlocks(body, item, baseUri, applyStyle, depth + 1);
                     Grid.SetColumn(body, 1);
                     row.Children.Add(body);
                     target.Children.Add(row);
                     break;
                 case QuoteBlock quote:
                     var inset = new StackPanel { Spacing = 8, Margin = new Thickness(18, 0, 0, 0) };
-                    AddBlocks(inset, quote, baseUri, depth + 1);
+                    AddBlocks(inset, quote, baseUri, applyStyle, depth + 1);
                     target.Children.Add(inset);
+                    break;
+                case Table table:
+                    target.Children.Add(BuildTable(table, baseUri, applyStyle, depth + 1));
+                    break;
+                case CodeBlock code:
+                    var frame = new Border
+                    {
+                        CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 8, 12, 8),
+                        Child = new TextBlock
+                        {
+                            Text = code.Lines.ToString(), FontFamily = new FontFamily("Consolas"),
+                            TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true
+                        }
+                    };
+                    applyStyle(frame, "DynamicSubtleBorderStyle");
+                    target.Children.Add(frame);
                     break;
                 case ContainerBlock container:
                     var group = new StackPanel { Spacing = 5 };
-                    AddBlocks(group, container, baseUri, depth + 1);
+                    AddBlocks(group, container, baseUri, applyStyle, depth + 1);
                     target.Children.Add(group);
                     break;
                 case LeafBlock leaf:
@@ -59,10 +76,7 @@ internal static class ProjectMarkdown
                         paragraph.FontSize = heading.Level < 3 ? 22 : 17;
                         paragraph.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
                     }
-                    if (leaf is CodeBlock code)
-                        paragraph.Inlines.Add(new Run { Text = code.Lines.ToString(), FontFamily = new FontFamily("Consolas") });
-                    else
-                        Append(paragraph.Inlines, leaf.Inline, baseUri, IsLinkedImageRow(leaf.Inline));
+                    Append(paragraph.Inlines, leaf.Inline, baseUri, IsLinkedImageRow(leaf.Inline));
                     if (paragraph.Inlines.Count > 0)
                     {
                         text.Blocks.Add(paragraph);
@@ -71,6 +85,45 @@ internal static class ProjectMarkdown
                     break;
             }
         }
+    }
+
+    private static Border BuildTable(Table table, Uri? baseUri, Action<FrameworkElement, string> applyStyle, int depth)
+    {
+        var grid = new Grid();
+        var rows = table.OfType<TableRow>().ToArray();
+        var columns = rows.Length == 0 ? 0 : rows.Max(row => row.Count);
+        for (var column = 0; column < columns; column++)
+        {
+            // Ширина стовпця за найдовшою коміркою, щоб довгий опис не стискався поруч із числом.
+            var longest = rows.Where(row => column < row.Count).Select(row => ((TableCell)row[column])
+                .OfType<LeafBlock>().Sum(leaf => leaf.Inline is { } inline ? PlainText(inline).Length : 0)).DefaultIfEmpty(0).Max();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Clamp(longest, 8, 48), GridUnitType.Star) });
+        }
+        for (var index = 0; index < rows.Length; index++)
+        {
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            for (var column = 0; column < rows[index].Count; column++)
+            {
+                var content = new StackPanel { Spacing = 4 };
+                AddBlocks(content, (TableCell)rows[index][column], baseUri, applyStyle, depth + 1);
+                if (rows[index].IsHeader)
+                    foreach (var text in content.Children.OfType<RichTextBlock>())
+                        text.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+                var cell = new Border { Padding = new Thickness(12, 7, 12, 7), Child = content };
+                if (rows[index].IsHeader) applyStyle(cell, "DynamicSubtleBorderStyle");
+                else
+                {
+                    applyStyle(cell, "DynamicCardBorderStyle");
+                    cell.BorderThickness = new Thickness(0, 1, 0, 0);
+                }
+                Grid.SetRow(cell, index);
+                Grid.SetColumn(cell, column);
+                grid.Children.Add(cell);
+            }
+        }
+        var frame = new Border { BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Child = grid };
+        applyStyle(frame, "DynamicCardBorderStyle");
+        return frame;
     }
 
     private static bool IsLinkedImageRow(ContainerInline? content)

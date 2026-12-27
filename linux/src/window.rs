@@ -29,7 +29,7 @@ use crate::views::settings::open_settings_window;
 use crate::views::skins::SkinsView;
 use crate::views::transfer::open_import_launcher_dialog;
 use crate::views::whats_new::open_whats_new_window;
-use crate::views::{AppContext, confirm_dialog, launch_web_url, texture_from_base64_png};
+use crate::views::{AppContext, confirm_dialog, friendly_install_error, launch_web_url, texture_from_base64_png, texture_from_path};
 
 #[derive(Clone)]
 pub struct LauncherWindow {
@@ -118,7 +118,21 @@ impl LauncherWindow {
 
         let sidebar_scroll = gtk4::ScrolledWindow::new();
         sidebar_scroll.set_vexpand(true);
-        sidebar_scroll.set_child(Some(&sidebar_list));
+        let sidebar_lists = gtk4::Box::new(Orientation::Vertical, 4);
+        sidebar_lists.append(&sidebar_list);
+        let profiles_heading = gtk4::Label::new(Some(&tr("Профілі")));
+        profiles_heading.set_halign(Align::Start);
+        profiles_heading.set_margin_start(18);
+        profiles_heading.set_margin_top(6);
+        profiles_heading.add_css_class("caption-heading");
+        profiles_heading.add_css_class("muted-label");
+        profiles_heading.set_visible(false);
+        sidebar_lists.append(&profiles_heading);
+        let profiles_list = gtk4::ListBox::new();
+        profiles_list.add_css_class("navigation-sidebar");
+        profiles_list.set_selection_mode(gtk4::SelectionMode::Single);
+        sidebar_lists.append(&profiles_list);
+        sidebar_scroll.set_child(Some(&sidebar_lists));
         sidebar_box.append(&sidebar_scroll);
 
         let update_sidebar_btn = gtk4::Button::new();
@@ -281,12 +295,44 @@ impl LauncherWindow {
         let content_page = adw::NavigationPage::new(&content_toolbar, "Gradient Launcher");
         split_view.set_content(Some(&content_page));
 
+        // Профілі в бічному меню: відкритий профіль виділено тут, а не в розділах вище.
+        let sidebar_profiles: Rc<RefCell<Vec<Profile>>> = Rc::new(RefCell::new(Vec::new()));
+        {
+            let ctx = ctx.clone();
+            let sidebar_profiles = sidebar_profiles.clone();
+            profiles_list.connect_row_activated(move |_, row| {
+                let profile = sidebar_profiles.borrow().get(row.index() as usize).cloned();
+                if let Some(profile) = profile {
+                    ctx.open_profile(profile);
+                }
+            });
+        }
+        let opened_profile: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        {
+            let profiles_list = profiles_list.clone();
+            let opened_profile = opened_profile.clone();
+            stack.connect_visible_child_name_notify(move |stack| {
+                if stack.visible_child_name().as_deref() != Some("profile") {
+                    *opened_profile.borrow_mut() = None;
+                    profiles_list.unselect_all();
+                }
+            });
+        }
+
         // Wire callbacks
         {
             let stack = stack.clone();
             let pv = profile_view.clone();
             let search = search_entry.clone();
+            let sidebar_list = sidebar_list.clone();
+            let profiles_list = profiles_list.clone();
+            let sidebar_profiles = sidebar_profiles.clone();
+            let opened_profile = opened_profile.clone();
             *ctx.on_open_profile.borrow_mut() = Some(Box::new(move |profile: Profile| {
+                let index = sidebar_profiles.borrow().iter().position(|p| p.id == profile.id);
+                *opened_profile.borrow_mut() = Some(profile.id.clone());
+                sidebar_list.unselect_all();
+                profiles_list.select_row(index.and_then(|i| profiles_list.row_at_index(i as i32)).as_ref());
                 pv.load_profile(profile);
                 search.set_visible(false);
                 stack.set_visible_child_name("profile");
@@ -313,6 +359,28 @@ impl LauncherWindow {
             let pv = profile_view.clone();
             let qv = queue_view.clone();
             *ctx.on_profiles_loaded.borrow_mut() = Some(Box::new(move |profiles| {
+                let changed = {
+                    let shown = sidebar_profiles.borrow();
+                    shown.len() != profiles.len()
+                        || shown.iter().zip(profiles).any(|(a, b)| {
+                            a.id != b.id || a.name != b.name || a.icon != b.icon || a.running != b.running
+                        })
+                };
+                *sidebar_profiles.borrow_mut() = profiles.to_vec();
+                if changed {
+                    while let Some(child) = profiles_list.first_child() {
+                        profiles_list.remove(&child);
+                    }
+                    let opened = opened_profile.borrow().clone();
+                    for profile in profiles {
+                        let row = make_profile_row(profile);
+                        profiles_list.append(&row);
+                        if opened.as_deref() == Some(profile.id.as_str()) {
+                            profiles_list.select_row(Some(&row));
+                        }
+                    }
+                    profiles_heading.set_visible(!profiles.is_empty());
+                }
                 pv.sync_profile_state(profiles);
                 qv.render(); // назви завдань беруться зі списку профілів
             }));
@@ -786,9 +854,7 @@ impl LauncherWindow {
                             }
                             if matches!(job.status.as_str(), "succeeded" | "completed" | "failed") {
                                 let msg = if job.status == "failed" {
-                                    job.error
-                                        .clone()
-                                        .unwrap_or_else(|| tr("Встановлення завершилось з помилкою."))
+                                    friendly_install_error(job.error.as_deref().unwrap_or(""))
                                 } else {
                                     tr("Встановлення завершено.")
                                 };
@@ -887,6 +953,37 @@ impl LauncherWindow {
             });
         }
     }
+}
+
+fn make_profile_row(profile: &Profile) -> gtk4::ListBoxRow {
+    let line = gtk4::Box::new(Orientation::Horizontal, 10);
+    line.set_margin_top(4);
+    line.set_margin_bottom(4);
+    line.set_margin_start(6);
+    line.set_margin_end(6);
+
+    let avatar = adw::Avatar::new(22, Some(&profile.name), true);
+    if let Some(texture) = profile.icon.as_deref().and_then(texture_from_path) {
+        avatar.set_custom_image(Some(&texture));
+    }
+    line.append(&avatar);
+
+    let name = gtk4::Label::new(Some(&profile.name));
+    name.set_halign(Align::Start);
+    name.set_hexpand(true);
+    name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    line.append(&name);
+    if profile.running {
+        let running = gtk4::Image::from_icon_name("media-playback-start-symbolic");
+        running.add_css_class("success");
+        running.set_tooltip_text(Some(&tr("Запущено")));
+        line.append(&running);
+    }
+
+    let row = gtk4::ListBoxRow::new();
+    row.set_tooltip_text(Some(&profile.name));
+    row.set_child(Some(&line));
+    row
 }
 
 fn make_nav_row(label: &str, icon_name: &str, badge: Option<&gtk4::Label>) -> gtk4::ListBoxRow {

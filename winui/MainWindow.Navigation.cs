@@ -387,7 +387,7 @@ public sealed partial class MainWindow
         var bodyText = !string.IsNullOrWhiteSpace(info?.body)
             ? info.body
             : loadError ?? Tr("Опис релізу недоступний.");
-        notes.Children.Add(ProjectMarkdown.Render(bodyText, releaseUri));
+        notes.Children.Add(ProjectMarkdown.Render(bodyText, releaseUri, ApplyResourceStyle));
 
         notes.Children.Add(new HyperlinkButton
         {

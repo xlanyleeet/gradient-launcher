@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -17,9 +18,14 @@ public sealed partial class MainWindow : Window
     public sealed record Profile(string id, string name, string version, string loader, string? last_played, bool running, bool quarantined, string? icon, ulong play_seconds = 0, bool is_modpack = false, long? last_played_at = null)
     {
         public bool ShowPlayTime { get; init; }
-        public string GameLabel => ShowPlayTime
-            ? $"{loader} {version} · {Tr("Час гри: {0} хв", play_seconds / 60)}"
-            : $"{loader} {version}";
+        public string GameLabel => $"{FormatLoaderName(loader)} {version}";
+        public string PlayTimeLabel => play_seconds == 0 ? Tr("Ще не запускали") : FormatPlaytime(play_seconds);
+        public Visibility PlayTimeVisibility => ShowPlayTime ? Visibility.Visible : Visibility.Collapsed;
+        public string SummaryLabel => ShowPlayTime && play_seconds > 0 ? $"{GameLabel} · {PlayTimeLabel}" : GameLabel;
+        public Visibility RunningVisibility => running ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility QuarantinedVisibility => quarantined && !running ? Visibility.Visible : Visibility.Collapsed;
+        public string Initials => ProfileInitials(name);
+        public SolidColorBrush TileBrush => ProfileTileBrush(id);
         public BitmapImage? IconSource => GetCachedProfileIcon(icon);
         public Visibility PlaceholderVisibility => IconSource is null ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -36,6 +42,35 @@ public sealed partial class MainWindow : Window
         ProfileIconCache[uri.AbsoluteUri] = bitmap;
         return bitmap;
     }
+    // Без іконки профілі розрізняються літерами й кольором, сталим для кожного профілю.
+    private static readonly Windows.UI.Color[] ProfileTileColors =
+    [
+        Windows.UI.Color.FromArgb(255, 46, 125, 110), Windows.UI.Color.FromArgb(255, 63, 101, 176), Windows.UI.Color.FromArgb(255, 142, 78, 160),
+        Windows.UI.Color.FromArgb(255, 176, 84, 62), Windows.UI.Color.FromArgb(255, 74, 124, 58), Windows.UI.Color.FromArgb(255, 158, 104, 30),
+        Windows.UI.Color.FromArgb(255, 176, 66, 108), Windows.UI.Color.FromArgb(255, 88, 94, 142),
+    ];
+
+    private static SolidColorBrush ProfileTileBrush(string id) =>
+        new(ProfileTileColors[id.Aggregate(0, (hash, symbol) => (hash * 31 + symbol) & 0xFFFFFF) % ProfileTileColors.Length]);
+
+    private static string ProfileInitials(string name)
+    {
+        var letters = name.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Select(word => word.FirstOrDefault(char.IsLetterOrDigit)).Where(symbol => symbol != default).Take(2).ToArray();
+        return letters.Length == 0 ? "?" : new string(letters).ToUpper(CultureInfo.CurrentCulture);
+    }
+
+    // Як у Провіднику: «Профіль 3» стоїть перед «Профіль 30».
+    private sealed class NaturalComparer : IComparer<string>
+    {
+        public static readonly NaturalComparer Instance = new();
+
+        [System.Runtime.InteropServices.DllImport("shlwapi.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
+        private static extern int StrCmpLogicalW(string left, string right);
+
+        public int Compare(string? left, string? right) => StrCmpLogicalW(left ?? "", right ?? "");
+    }
+
     public sealed record Job(string job_id, string? instance_id, string status, string phase,
         bool paused, bool can_pause, bool can_cancel, double? progress, string? error);
 
@@ -440,7 +475,7 @@ public sealed partial class MainWindow : Window
                         }
                         else if (incoming.status == "failed")
                         {
-                            var errMsg = incoming.error ?? Tr("Помилка встановлення.");
+                            var errMsg = FriendlyInstallError(incoming.error);
                             ShowAppToast(errMsg, InfoBarSeverity.Error);
                             if (!AppWindow.IsVisible)
                                 trayIcon?.ShowNotification(targetName, errMsg, isError: true);
@@ -669,7 +704,7 @@ public sealed partial class MainWindow : Window
 
     private void FilterProfiles()
     {
-        var ordered = library.OrderBy(p => p.name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        var ordered = library.OrderBy(p => p.name, NaturalComparer.Instance).ToArray();
         var query = Search.Text.Trim();
         var loaderFilter = (LibraryLoaderFilter.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
         var sortTag = (LibrarySort.SelectedItem as ComboBoxItem)?.Tag as string ?? "name_asc";
@@ -692,12 +727,12 @@ public sealed partial class MainWindow : Window
 
         var sorted = sortTag switch
         {
-            "name_desc" => matching.OrderByDescending(p => p.name, StringComparer.CurrentCultureIgnoreCase),
+            "name_desc" => matching.OrderByDescending(p => p.name, NaturalComparer.Instance),
             "last_played" => matching.OrderByDescending(p => p.last_played_at ?? 0)
-                .ThenBy(p => p.name, StringComparer.CurrentCultureIgnoreCase),
+                .ThenBy(p => p.name, NaturalComparer.Instance),
             "playtime" => matching.OrderByDescending(p => p.play_seconds)
-                .ThenBy(p => p.name, StringComparer.CurrentCultureIgnoreCase),
-            _ => matching.OrderBy(p => p.name, StringComparer.CurrentCultureIgnoreCase),
+                .ThenBy(p => p.name, NaturalComparer.Instance),
+            _ => matching.OrderBy(p => p.name, NaturalComparer.Instance),
         };
 
         var cards = sorted.Select(profile => profile with { ShowPlayTime = extraPreferences?.show_play_time == true }).ToArray();
@@ -721,12 +756,18 @@ public sealed partial class MainWindow : Window
             {
                 var item = new NavigationViewItem
                 {
-                    Content = profile.name,
+                    // Довга назва має закінчуватися «…», а не обрізатися краєм панелі.
+                    Content = new TextBlock { Text = profile.name, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap },
                     Tag = profile.id,
                     Icon = profile.IconSource is { } image
                         ? new ImageIcon { Source = image, Width = 26, Height = 26 }
-                        : new SymbolIcon(Symbol.Library),
+                        : new FontIcon
+                        {
+                            Glyph = profile.Initials, FontFamily = new FontFamily("Segoe UI Variable, Segoe UI"),
+                            FontWeight = FontWeights.Bold
+                        },
                 };
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(item, profile.name);
                 ToolTipService.SetToolTip(item, profile.name);
                 Navigation.MenuItems.Insert(index++, item);
                 profileNavigationItems.Add(item);
@@ -936,7 +977,9 @@ public sealed partial class MainWindow : Window
                 : Tr("Модпак");
             var statusLabel = InstallLabel(job.status);
             var phaseLabel = InstallLabel(job.phase);
+            var failed = job.status is "failed" or "interrupted";
             var showPhase = job.status is not ("succeeded" or "canceled")
+                && !failed
                 && !string.IsNullOrEmpty(job.phase)
                 && phaseLabel != statusLabel;
             var subtitle = showPhase ? $"{statusLabel} · {phaseLabel}" : statusLabel;
@@ -978,10 +1021,19 @@ public sealed partial class MainWindow : Window
 
             var content = new StackPanel { Spacing = 8 };
             content.Children.Add(header);
-            if (job.progress is double progress && double.IsFinite(progress))
+            if (job.status is "queued" or "running" && job.progress is double progress && double.IsFinite(progress))
                 content.Children.Add(new ProgressBar { Maximum = 1, Value = Math.Clamp(progress, 0.0, 1.0) });
             if (job.error is { } error)
-                content.Children.Add(new TextBlock { Text = error, TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.85 });
+            {
+                var summary = new TextBlock { Text = FriendlyInstallError(error), TextWrapping = TextWrapping.Wrap };
+                ApplyResourceStyle(summary, "DynamicCriticalTextStyle");
+                content.Children.Add(summary);
+                content.Children.Add(new TextBlock
+                {
+                    Text = error, TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.72,
+                    FontFamily = new FontFamily("Consolas"), IsTextSelectionEnabled = true
+                });
+            }
 
             var card = new Border
             {
@@ -1347,12 +1399,29 @@ public sealed partial class MainWindow : Window
         : string.IsNullOrEmpty(loader) ? "—"
         : char.ToUpperInvariant(loader[0]) + loader[1..];
 
+    // Ядро повертає технічний текст англійською: спершу пояснюємо причину, а його показуємо нижче.
+    private static string FriendlyInstallError(string? error)
+    {
+        bool Has(params string[] parts) => error is not null && parts.Any(part => error.Contains(part, StringComparison.OrdinalIgnoreCase));
+        if (Has("os error 112", "os error 28", "no space", "not enough space"))
+            return Tr("На диску недостатньо місця.");
+        if (Has("hash", "checksum"))
+            return Tr("Завантажений файл пошкоджений. Повторіть встановлення.");
+        if (Has("timed out", "timeout", "dns", "connect", "error sending request", "network"))
+            return Tr("Не вдалося з’єднатися із сервером. Перевірте інтернет і повторіть.");
+        if (Has("access is denied", "permission denied", "os error 5", "os error 32"))
+            return Tr("Немає доступу до файлів профілю. Закрийте програми, що їх використовують.");
+        return Tr("Не вдалося завершити встановлення.");
+    }
+
     private static string FormatPlaytime(ulong seconds)
     {
         var totalMinutes = seconds / 60;
+        if (totalMinutes == 0 && seconds > 0) return Tr("Менше хвилини");
         if (totalMinutes < 60) return Tr("{0} хв", totalMinutes);
         var hours = totalMinutes / 60;
         var mins = totalMinutes % 60;
+        if (mins == 0) return Tr("{0} год", hours);
         return Tr("{0} год {1} хв", hours, mins);
     }
 

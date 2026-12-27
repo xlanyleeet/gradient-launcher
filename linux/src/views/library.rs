@@ -317,7 +317,9 @@ impl LibraryView {
                 return;
             }
             match profiles_res {
-                Ok(profiles) => {
+                Ok(mut profiles) => {
+                    // «Профіль 3» має стояти перед «Профіль 30».
+                    profiles.sort_by_cached_key(|p| glib::FilenameCollationKey::from(p.name.to_lowercase()));
                     *this.ctx.profiles.borrow_mut() = profiles.clone();
                     this.ctx.profiles_loaded(&profiles);
                     *this.all_profiles.borrow_mut() = profiles;
@@ -394,9 +396,22 @@ impl LibraryView {
             let text_box = gtk4::Box::new(Orientation::Vertical, 2);
             let title = gtk4::Label::new(Some(&item.name));
             title.set_halign(Align::Start);
+            title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            title.set_max_width_chars(24);
             title.add_css_class("heading");
-            let sub = gtk4::Label::new(Some(&tr(if item.server { "Сервер" } else { "Світ" })));
+            let kind = tr(if item.server { "Сервер" } else { "Світ" });
+            let subtitle = self
+                .ctx
+                .profiles
+                .borrow()
+                .iter()
+                .find(|profile| profile.id == item.profile)
+                .map_or_else(|| kind.clone(), |profile| format!("{} · {kind}", profile.name));
+            btn.set_tooltip_text(Some(&format!("{}\n{subtitle}", item.name)));
+            let sub = gtk4::Label::new(Some(&subtitle));
             sub.set_halign(Align::Start);
+            sub.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            sub.set_max_width_chars(28);
             sub.add_css_class("caption");
             sub.add_css_class("muted-label");
             text_box.append(&title);
@@ -518,6 +533,12 @@ impl LibraryView {
             running_pill.add_css_class("badge-running");
             running_pill.set_valign(Align::Center);
             row.add_suffix(&running_pill);
+        } else if profile.quarantined {
+            let q_pill = gtk4::Label::new(Some(&tr("Карантин")));
+            q_pill.add_css_class("pill-badge");
+            q_pill.add_css_class("badge-offline");
+            q_pill.set_valign(Align::Center);
+            row.add_suffix(&q_pill);
         } else if let Some(last) = &profile.last_played {
             let formatted = crate::views::format_relative_date(last);
             let display = if self.show_play_time.get() {

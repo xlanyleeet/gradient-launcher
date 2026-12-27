@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::i18n::{install_label, tr};
 use crate::models::InstallJob;
-use crate::views::AppContext;
+use crate::views::{AppContext, friendly_install_error};
 
 #[derive(Clone)]
 pub struct QueueView {
@@ -39,7 +39,7 @@ impl QueueView {
         header.append(&title);
 
         let refresh_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
-        refresh_btn.set_tooltip_text(Some(&tr("Оновити")));
+        refresh_btn.set_tooltip_text(Some(&tr("Оновити список")));
         header.append(&refresh_btn);
         root.append(&header);
 
@@ -171,6 +171,7 @@ struct JobRow {
     diag_btn: gtk4::Button,
     bar: gtk4::ProgressBar,
     error: gtk4::Label,
+    error_detail: gtk4::Label,
 }
 
 impl JobRow {
@@ -242,6 +243,17 @@ impl JobRow {
         error.set_selectable(true);
         root.append(&error);
 
+        let error_detail = gtk4::Label::new(None);
+        error_detail.set_halign(Align::Start);
+        error_detail.set_xalign(0.0);
+        error_detail.add_css_class("caption");
+        error_detail.add_css_class("monospace");
+        error_detail.add_css_class("muted-label");
+        error_detail.set_wrap(true);
+        error_detail.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        error_detail.set_selectable(true);
+        root.append(&error_detail);
+
         Self {
             root,
             job,
@@ -253,6 +265,7 @@ impl JobRow {
             diag_btn,
             bar,
             error,
+            error_detail,
         }
     }
 
@@ -264,7 +277,7 @@ impl JobRow {
         let phase = job
             .phase
             .as_deref()
-            .filter(|_| !matches!(job.status.as_str(), "succeeded" | "canceled"))
+            .filter(|_| matches!(job.status.as_str(), "queued" | "running"))
             .map(install_label)
             .filter(|phase| !phase.is_empty() && *phase != status);
         let mut text = match phase {
@@ -287,10 +300,14 @@ impl JobRow {
             job.status.as_str(),
             "failed" | "interrupted" | "canceled"
         ));
-        self.bar.set_visible(job.progress.is_some());
+        self.bar
+            .set_visible(job.progress.is_some() && matches!(job.status.as_str(), "queued" | "running"));
         self.bar.set_fraction(job.progress.unwrap_or(0.0).clamp(0.0, 1.0));
         self.error.set_visible(job.error.is_some());
-        self.error.set_text(job.error.as_deref().unwrap_or(""));
+        self.error_detail.set_visible(job.error.is_some());
+        let detail = job.error.as_deref().unwrap_or("");
+        self.error.set_text(&friendly_install_error(detail));
+        self.error_detail.set_text(detail);
     }
 }
 

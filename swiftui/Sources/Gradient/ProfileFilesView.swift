@@ -93,8 +93,8 @@ struct ProfileFilesView: View {
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
-                .help(tr("Оновити"))
-                .accessibilityLabel(Text(tr("Оновити")))
+                .help(tr("Оновити список"))
+                .accessibilityLabel(Text(tr("Оновити список")))
                 .disabled(busy)
             }
 

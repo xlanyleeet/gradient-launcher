@@ -301,7 +301,7 @@ public sealed partial class MainWindow
             : Tr("Онлайн");
         if (result.ping is long ms)
         {
-            pingText.Text = $"· {ms} {Tr("мс")}";
+            pingText.Text = $"· {Tr("{0} мс", ms)}";
             ApplyResourceStyle(pingText, ms < 60
                 ? "DynamicSuccessTextStyle"
                 : ms < 150

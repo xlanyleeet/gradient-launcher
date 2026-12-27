@@ -79,7 +79,7 @@ extension LauncherView {
                     .labelStyle(.iconOnly)
                     .help(tr("Імпорт з лаунчера"))
                     .accessibilityLabel(Text(tr("Імпорт з лаунчера")))
-                Button(tr("Оновити"), systemImage: "arrow.clockwise") {
+                Button(tr("Оновити дані"), systemImage: "arrow.clockwise") {
                     coverKey = nil
                     loadedTab = nil
                     logProfile = nil
@@ -87,8 +87,8 @@ extension LauncherView {
                     Task { await perform { try await refresh() } }
                 }
                 .labelStyle(.iconOnly)
-                .help(tr("Оновити"))
-                .accessibilityLabel(Text(tr("Оновити")))
+                .help(tr("Оновити дані"))
+                .accessibilityLabel(Text(tr("Оновити дані")))
             }
         }
     }
@@ -416,7 +416,20 @@ extension LauncherView {
 
     @ViewBuilder func screenshotGallery(_ profile: Profile) -> some View {
         if screenshots.isEmpty {
-            Text(tr("Скриншотів ще немає."))
+            VStack(spacing: 10) {
+                Image(systemName: "photo.on.rectangle")
+                    .font(.system(size: 28))
+                    .foregroundStyle(.secondary)
+                Text(tr("Скриншотів ще немає."))
+                    .font(.headline)
+                Text(tr("Натисніть F2 у грі, щоб зробити знімок. Він з’явиться тут."))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+            }
+            .padding(.vertical, 28)
+            .frame(maxWidth: .infinity)
         } else {
             HStack {
                 Text(tr("{0}", String(screenshots.count)))
@@ -812,7 +825,7 @@ extension LauncherView {
 
     func localizedContentKind(_ kind: String) -> String {
         switch kind {
-        case "mod": return tr("Моди")
+        case "mod": return tr("Мод")
         case "resourcepack": return tr("Пакет ресурсів")
         case "shaderpack": return tr("Шейдер")
         case "datapack": return tr("Пакет даних")
@@ -855,13 +868,14 @@ extension LauncherView {
 
     func formattedPlaytime(_ seconds: UInt64?) -> String {
         let totalMinutes = (seconds ?? 0) / 60
+        if let seconds, seconds > 0, totalMinutes == 0 { return tr("Менше хвилини") }
         if totalMinutes < 60 { return tr("{0} хв", String(totalMinutes)) }
         return tr("{0} год {1} хв", String(totalMinutes / 60), String(totalMinutes % 60))
     }
 
     func profileMenu(_ profile: Profile) -> some View {
         Menu {
-            Button(tr("Оновити")) {
+            Button(tr("Оновити дані")) {
                 coverKey = nil
                 loadedTab = nil
                 logProfile = nil
@@ -1007,7 +1021,8 @@ extension LauncherView {
         } ?? tr("Модпак")
         let statusLabel = InterfacePreferences.installLabel(job.status)
         let phaseLabel = InterfacePreferences.installLabel(job.phase)
-        let showPhase = !["succeeded", "canceled"].contains(job.status)
+        let active = ["queued", "running"].contains(job.status)
+        let showPhase = active
             && !job.phase.isEmpty
             && phaseLabel != statusLabel
         let subtitle = showPhase ? "\(statusLabel) · \(phaseLabel)" : statusLabel
@@ -1040,11 +1055,16 @@ extension LauncherView {
                     }
                 }
             }
-            if let progress = job.progress { ProgressView(value: progress) }
+            if active, let progress = job.progress { ProgressView(value: progress) }
             if let error = job.error {
+                Text(friendlyInstallError(error))
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(error)
-                    .font(.caption)
+                    .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
             }
         }
         .padding(12)
@@ -1056,6 +1076,25 @@ extension LauncherView {
             RoundedRectangle(cornerRadius: 10)
                 .stroke(.separator.opacity(0.5))
         )
+    }
+
+    /// Ядро повертає технічний текст англійською: спершу пояснюємо причину, а його показуємо нижче.
+    func friendlyInstallError(_ error: String) -> String {
+        let text = error.lowercased()
+        func has(_ parts: String...) -> Bool { parts.contains { text.contains($0) } }
+        if has("os error 112", "os error 28", "no space", "not enough space") {
+            return tr("На диску недостатньо місця.")
+        }
+        if has("hash", "checksum") {
+            return tr("Завантажений файл пошкоджений. Повторіть встановлення.")
+        }
+        if has("timed out", "timeout", "dns", "connect", "error sending request", "network") {
+            return tr("Не вдалося з’єднатися із сервером. Перевірте інтернет і повторіть.")
+        }
+        if has("access is denied", "permission denied", "os error 13") {
+            return tr("Немає доступу до файлів профілю. Закрийте програми, що їх використовують.")
+        }
+        return tr("Не вдалося завершити встановлення.")
     }
 
     func jobAction(_ job: Job, _ action: String, _ label: String) -> some View {

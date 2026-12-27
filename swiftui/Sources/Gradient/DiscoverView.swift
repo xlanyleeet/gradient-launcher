@@ -20,7 +20,7 @@ struct DiscoverView: View {
     let installed: () -> Void
 
     private let categories = [
-        ("modpack", "Збірки"), ("mod", "Моди"), ("resourcepack", "Пакети ресурсів"),
+        ("modpack", "Модпаки"), ("mod", "Моди"), ("resourcepack", "Пакети ресурсів"),
         ("datapack", "Пакети даних"), ("shader", "Шейдери"), ("server", "Сервери"),
     ]
 
@@ -238,57 +238,53 @@ struct DiscoverView: View {
                 .frame(maxWidth: 460, alignment: .leading)
                 .disabled(busy)
             }
-            DisclosureGroup(tr("Фільтри та сортування")) {
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-                    GridRow {
-                        Text(tr("Сортувати"))
-                            .foregroundStyle(.secondary)
-                            .gridColumnAlignment(.trailing)
-                        Picker(tr("Сортувати"), selection: $sort) {
-                            Text(tr("Автоматично")).tag("")
-                            Text(tr(kind == "server" ? "За активністю гравців" : "За завантаженнями")).tag("downloads")
-                            Text(tr("Найновіші")).tag("newest")
-                            Text(tr("Нещодавно оновлені")).tag("updated")
-                        }
-                        .labelsHidden()
-                        .frame(maxWidth: 220, alignment: .leading)
-                    }
-                    if usesVersionFilter {
-                        GridRow {
-                            Text(tr("Версія Minecraft"))
-                                .foregroundStyle(.secondary)
-                                .gridColumnAlignment(.trailing)
-                            TextField(tr("Версія Minecraft"), text: $gameVersion, prompt: Text("1.21.1"))
-                                .labelsHidden()
-                                .textFieldStyle(.roundedBorder)
-                                .frame(maxWidth: 220, alignment: .leading)
-                                .onSubmit { beginSearch() }
-                        }
-                    }
-                    if usesLoaderFilter {
-                        GridRow {
-                            Text(tr("Завантажувач"))
-                                .foregroundStyle(.secondary)
-                                .gridColumnAlignment(.trailing)
-                            Picker(tr("Завантажувач"), selection: $loader) {
-                                Text(tr("Усі")).tag("")
-                                Text("Fabric").tag("fabric")
-                                Text("Forge").tag("forge")
-                                Text("NeoForge").tag("neoforge")
-                                Text("Quilt").tag("quilt")
-                            }
-                            .labelsHidden()
-                            .frame(maxWidth: 220, alignment: .leading)
-                        }
-                    }
-                    GridRow {
-                        Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
-                        Button(tr("Застосувати")) { beginSearch() }
-                    }
+            HStack(spacing: 12) {
+                Picker(tr("Сортувати"), selection: Binding(get: { sort }, set: {
+                    sort = $0
+                    beginSearch()
+                })) {
+                    Text(tr("Автоматично")).tag("")
+                    Text(tr(kind == "server" ? "За активністю гравців" : "За завантаженнями")).tag("downloads")
+                    Text(tr("Найновіші")).tag("newest")
+                    Text(tr("Нещодавно оновлені")).tag("updated")
                 }
-                .padding(.top, 8)
-                .fixedSize(horizontal: false, vertical: true)
+                .labelsHidden()
+                .frame(maxWidth: 200)
+                .help(tr("Сортувати"))
                 .disabled(busy)
+                if usesVersionFilter {
+                    // Поле не вимикаємо під час пошуку, щоб не губити фокус посеред набору.
+                    TextField(tr("Версія Minecraft"), text: $gameVersion, prompt: Text(tr("Версія Minecraft")))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 150)
+                        .onSubmit { beginSearch() }
+                        .task(id: gameVersion) {
+                            guard gameVersion != (appliedFilters["game_version"] ?? "") else { return }
+                            try? await Task.sleep(for: .milliseconds(600))
+                            while busy && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(75)) }
+                            guard !Task.isCancelled,
+                                  gameVersion != (appliedFilters["game_version"] ?? "") else { return }
+                            beginSearch()
+                        }
+                }
+                if usesLoaderFilter {
+                    Picker(tr("Завантажувач"), selection: Binding(get: { loader }, set: {
+                        loader = $0
+                        beginSearch()
+                    })) {
+                        Text(tr("Усі завантажувачі")).tag("")
+                        Text("Fabric").tag("fabric")
+                        Text("Forge").tag("forge")
+                        Text("NeoForge").tag("neoforge")
+                        Text("Quilt").tag("quilt")
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 180)
+                    .help(tr("Завантажувач"))
+                    .disabled(busy)
+                }
+                Spacer(minLength: 0)
             }
             ZStack {
                 resultList
@@ -1116,8 +1112,12 @@ struct DiscoverView: View {
     }
 
     private func formatCompactCount(_ count: UInt64) -> String {
-        if count >= 1_000_000 { return String(format: "%.1fM", Double(count) / 1_000_000.0) }
-        if count >= 1_000 { return String(format: "%.1fK", Double(count) / 1_000.0) }
+        func short(_ divisor: Double) -> String {
+            (Double(count) / divisor).formatted(.number.precision(.fractionLength(0...1)).locale(Locale(identifier: InterfacePreferences.language)))
+        }
+        if count >= 999_950_000 { return tr("{0} млрд", short(1_000_000_000)) }
+        if count >= 999_950 { return tr("{0} млн", short(1_000_000)) }
+        if count >= 1_000 { return tr("{0} тис.", short(1_000)) }
         return "\(count)"
     }
 }

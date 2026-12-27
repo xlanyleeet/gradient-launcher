@@ -133,7 +133,8 @@ public sealed partial class MainWindow
     private void ApplyPalette()
     {
         var dark = Layout.ActualTheme == ElementTheme.Dark;
-        var surface = dark ? Color.FromArgb(255, 23, 46, 50) : Color.FromArgb(255, 168, 222, 215);
+        // Той самий фон, що й на решті сторінок (ApplicationPageBackgroundThemeBrush).
+        var surface = dark ? Color.FromArgb(255, 32, 32, 32) : Color.FromArgb(255, 243, 243, 243);
         var chrome = dark ? Color.FromArgb(255, 20, 31, 39) : Color.FromArgb(255, 244, 248, 247);
         var highContrast = new AccessibilitySettings().HighContrast;
         if (highContrast)
@@ -146,6 +147,7 @@ public sealed partial class MainWindow
         CoverClear.Color = Color.FromArgb(0, surface.R, surface.G, surface.B);
         CoverFade.Color = Color.FromArgb(179, surface.R, surface.G, surface.B);
         CoverSolid.Color = surface;
+        HighlightLog();
     }
 
     private void ApplyCaptionColors(bool dark, bool highContrast)

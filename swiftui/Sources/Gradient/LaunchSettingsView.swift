@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-private struct LaunchSettings: Codable {
+private struct LaunchSettings: Codable, Equatable {
     var memory_mib: UInt32
     var fullscreen: Bool
     var width: UInt16
@@ -46,6 +46,12 @@ struct LaunchSettingsView: View {
     @State private var arguments = ""
     @State private var loaded = false
     @State private var busy = false
+    /// Що вже записано: завантажені значення не зберігаємо ще раз.
+    @State private var saved: LaunchSettings?
+    /// Затримка автозбереження після останньої зміни.
+    @State private var saveTask: Task<Void, Never>?
+    /// Останнє розпочате збереження: наступне чекає на нього, щоб записи не переплутались.
+    @State private var activeSave: Task<Void, Never>?
     @State private var status = ""
     // Текст останньої помилки: лише він показується червоним, а не будь-який статус.
     @State private var failure = ""
@@ -154,16 +160,24 @@ struct LaunchSettingsView: View {
                     .accessibilityLabel(Text(tr("Аргументи JVM")))
                 Text(tr("Один аргумент на рядок.")).font(.caption).foregroundStyle(.secondary)
             }
-            HStack {
-                Button(tr("Перечитати")) { Task { await load() } }
-                    .disabled(busy)
-                Button(tr("Зберегти")) { Task { await save() } }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!loaded || busy || values == nil)
+            if !loaded && !busy && !status.isEmpty {
+                Button(tr("Спробувати знову")) { Task { await load() } }
             }
-            if !status.isEmpty { Text(status).foregroundStyle(status == failure ? Color.red : Color.secondary) }
+            if loaded && values == nil {
+                Text(tr("Пам’ять, ширина й висота мають бути додатними числами.")).foregroundStyle(.red)
+            } else if !status.isEmpty {
+                Text(status).foregroundStyle(status == failure ? Color.red : Color.secondary)
+            }
         }
         .formStyle(.grouped)
+        .onChange(of: memory) { _, _ in scheduleAutoSave() }
+        .onChange(of: width) { _, _ in scheduleAutoSave() }
+        .onChange(of: height) { _, _ in scheduleAutoSave() }
+        .onChange(of: fullscreen) { _, _ in scheduleAutoSave() }
+        .onChange(of: arguments) { _, _ in scheduleAutoSave() }
+        .onDisappear {
+            if saveTask != nil { save() }
+        }
     }
 
     private var integrationSettings: some View {
@@ -392,6 +406,9 @@ struct LaunchSettingsView: View {
             fullscreen = settings.fullscreen
             if !savingDiscordPresence { discordPresence = settings.discord_rpc }
             arguments = settings.arguments.joined(separator: "\n")
+            saved = LaunchSettings(memory_mib: settings.memory_mib, fullscreen: settings.fullscreen,
+                                   width: settings.width, height: settings.height,
+                                   arguments: settings.arguments.filter { !$0.isEmpty })
             loaded = true
             status = ""
         } catch {
@@ -400,16 +417,35 @@ struct LaunchSettingsView: View {
         }
     }
 
-    @MainActor private func save() async {
-        guard let values else { return }
-        busy = true
-        defer { busy = false }
-        do {
-            _ = try await core.send(SaveLaunchSettings(values: values), as: EmptyReply.self)
-            status = tr("Налаштування збережено.")
-        } catch {
-            failure = error.localizedDescription
-            status = failure
+    @MainActor private func scheduleAutoSave() {
+        saveTask?.cancel()
+        saveTask = nil
+        guard loaded, let values, values != saved else { return }
+        saveTask = Task {
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled else { return }
+            save()
+        }
+    }
+
+    /// Запам’ятовує значення форми одразу, тому збереження завершиться і після закриття вікна.
+    @MainActor private func save() {
+        saveTask?.cancel()
+        saveTask = nil
+        guard loaded, let values, values != saved else { return }
+        saved = values
+        let previousSave = activeSave
+        activeSave = Task { @MainActor in
+            await previousSave?.value
+            do {
+                _ = try await core.send(SaveLaunchSettings(values: values), as: EmptyReply.self)
+                status = tr("Налаштування збережено.")
+            } catch {
+                // Наступна зміна спробує зберегти ще раз.
+                saved = nil
+                failure = error.localizedDescription
+                status = failure
+            }
         }
     }
 }
