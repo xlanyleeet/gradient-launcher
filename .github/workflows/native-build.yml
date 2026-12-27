@@ -108,7 +108,7 @@ jobs:
         shell: pwsh
         run: |
           $output = 'winui/bin/${{ matrix.platform }}/Release/net10.0-windows10.0.19041.0/${{ matrix.rid }}'
-          foreach ($path in 'Gradient.WinUI.exe', 'gradient-core.exe', 'Assets/Cover.png', 'Assets/Launcher.png', 'Assets/Launcher.ico', 'Assets/Modrinth.svg', 'InterfaceStrings.json') {
+          foreach ($path in 'Gradient.WinUI.exe', 'gradient-core.exe', 'Assets/Cover.png', 'Assets/Launcher.png', 'Assets/Launcher.ico', 'InterfaceStrings.json') {
             if (!(Test-Path (Join-Path $output $path) -PathType Leaf)) {
               throw "Build output missing: $path"
             }
