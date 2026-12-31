@@ -7,6 +7,7 @@ mod discover;
 mod home;
 mod import;
 mod installed;
+mod logs;
 mod mods;
 mod project;
 mod screenshots;
@@ -388,6 +389,7 @@ impl Render for Launcher {
                     (Page::Screenshots, _) => this.child(self.screenshots_page(cx)),
                     (Page::Settings, _) => this.child(self.settings_page(cx)),
                     (Page::Options, Some(_)) => this.child(self.options_page(cx)),
+                    (Page::Logs, Some(_)) => this.child(self.logs_page(cx)),
                     (Page::Home, Some(build)) => {
                         this.child(self.home(build, art_height, view.height.into(), cx))
                     }

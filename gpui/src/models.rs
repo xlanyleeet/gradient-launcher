@@ -8,6 +8,7 @@ use serde::{Deserialize, Deserializer};
 use uuid::Uuid;
 
 use crate::pictures;
+use crate::text;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Profile {
@@ -236,7 +237,62 @@ pub enum CoreEvent {
     Instance {
         instance_id: String,
     },
+    /// Гра дописала рядки в лог.
+    Log {
+        instance_id: String,
+    },
     CoreExited(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct LogFile {
+    pub log_type: String,
+    pub filename: String,
+}
+
+impl LogFile {
+    pub fn is_crash(&self) -> bool {
+        self.log_type == "CrashReport"
+    }
+
+    /// Minecraft пише сюди поточний або останній запуск.
+    pub fn is_latest(&self) -> bool {
+        self.filename == "latest.log"
+    }
+
+    /// Дату беремо з назви: архів логу створюється вже під час наступного запуску.
+    pub fn label(&self) -> String {
+        if self.is_latest() {
+            return "Останній запуск".to_owned();
+        }
+        if let Some((date, time)) = self
+            .filename
+            .strip_prefix("crash-")
+            .and_then(|name| name.split_once('_'))
+            && let [hour, minute, ..] = time.split('.').collect::<Vec<_>>()[..]
+        {
+            return format!("Збій: {}, {hour}:{minute}", text::day(date));
+        }
+        if let Some((date, number)) = self
+            .filename
+            .strip_suffix(".log.gz")
+            .and_then(|name| name.rsplit_once('-'))
+            && date.len() == 10
+        {
+            return format!("{}, запуск {number}", text::day(date));
+        }
+        self.filename.clone()
+    }
+}
+
+/// Підказка ядра про причину збою.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CrashReport {
+    pub detected: bool,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub suggestion: String,
 }
 
 /// Ядро віддає довгі шляхи Windows із префіксом `\\?\`, якого не розуміють Провідник і кошик.

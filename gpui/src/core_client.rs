@@ -373,6 +373,9 @@ fn parse_event(value: &Value) -> Option<CoreEvent> {
         "instance" | "process" => Some(CoreEvent::Instance {
             instance_id: value["instance_id"].as_str().unwrap_or_default().to_owned(),
         }),
+        "log" => Some(CoreEvent::Log {
+            instance_id: value["instance_id"].as_str()?.to_owned(),
+        }),
         _ => None,
     }
 }
@@ -444,7 +447,8 @@ mod tests {
             "paused": false, "can_pause": true, "can_cancel": true, "progress": 0.5, "error": null,
         } }));
         assert!(matches!(event, Some(CoreEvent::Job(job)) if job.is_active() && job.can_cancel));
-        assert!(parse_event(&json!({ "event": "log", "instance_id": "p1" })).is_none());
+        let event = parse_event(&json!({ "event": "log", "instance_id": "p1" }));
+        assert!(matches!(event, Some(CoreEvent::Log { instance_id }) if instance_id == "p1"));
     }
 
     #[test]

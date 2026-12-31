@@ -38,6 +38,9 @@ pub struct LatestLogCursor {
     pub new_file: bool,
 }
 
+/// Коротший рядок не є справжнім токеном.
+const MIN_TOKEN_LENGTH: usize = 8;
+
 #[derive(Serialize, Debug)] // Not deserialize
 #[serde(transparent)]
 pub struct CensoredString(String);
@@ -51,8 +54,14 @@ impl CensoredString {
             // Use the offline profile to guarantee that this function does not cause
             // Mojang API request, and is never delayed by a network request. The offline
             // profile is optimistically updated on upsert from time to time anyway
+            // У локальних акаунтів замість токена стоїть "0": заміна зіпсувала б кожен нуль у лозі.
+            if credentials.access_token.len() >= MIN_TOKEN_LENGTH {
+                s = s.replace(
+                    &credentials.access_token,
+                    "{MINECRAFT_ACCESS_TOKEN}",
+                );
+            }
             s = s
-                .replace(&credentials.access_token, "{MINECRAFT_ACCESS_TOKEN}")
                 .replace(
                     &credentials.offline_profile.name,
                     "{MINECRAFT_USERNAME}",

@@ -1551,11 +1551,8 @@ async fn handle(
             Value::Null
         }
         Request::Log { id } => {
-            if let Some(live) = horizon::get_live_log(&id).await {
-                json!(live)
-            } else {
-                json!(logs::get_live_log_buffer(&id).await?)
-            }
+            let text = read_log_target(&id, None, None).await?;
+            json!(diagnostics::redact_secrets(&text))
         }
         Request::LogHistory { id } => json!(logs::get_logs(&id, Some(true)).await?),
         Request::ReadLog { id, kind, filename } => {
@@ -1563,7 +1560,8 @@ async fn handle(
             if path.file_name() != Some(path.as_os_str()) || filename.contains(['/', '\\']) {
                 return Err("Неприпустима назва файлу логу.".into());
             }
-            json!(logs::get_output_by_filename(&id, kind, &filename).await?)
+            let text = logs::get_output_by_filename(&id, kind, &filename).await?.into_inner();
+            json!(diagnostics::redact_secrets(&text))
         }
         Request::ClearLogs { id } => {
             require_stopped(&id).await?;

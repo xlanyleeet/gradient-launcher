@@ -128,6 +128,10 @@ impl Launcher {
                     .on_click(cx.listener(move |this, _, _, cx| this.open_folder(&id, cx))),
             )
             .child(
+                round("logs", "scroll-text", Page::Logs.label())
+                    .on_click(cx.listener(|this, _, _, cx| this.open(Page::Logs, cx))),
+            )
+            .child(
                 round("options", "ellipsis", Page::Options.label())
                     .on_click(cx.listener(|this, _, _, cx| this.open(Page::Options, cx))),
             )

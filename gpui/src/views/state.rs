@@ -17,6 +17,7 @@ use super::create::NewBuild;
 use super::discover::Discover;
 use super::import::Import;
 use super::installed::Installed;
+use super::logs::Logs;
 use super::settings::Settings;
 use super::skins::Skins;
 use super::viewer::Viewer;
@@ -40,6 +41,7 @@ pub enum Page {
     NewBuild,
     Import,
     Options,
+    Logs,
     Account,
 }
 
@@ -55,6 +57,7 @@ impl Page {
             Page::NewBuild => "Нова збірка",
             Page::Import => "Імпорт",
             Page::Options => "Параметри збірки",
+            Page::Logs => "Логи",
             Page::Account => "Акаунт",
         }
     }
@@ -136,6 +139,7 @@ pub struct Launcher {
     pub name_input: Entity<InputState>,
     pub discover: Discover,
     pub installed: Installed,
+    pub logs: Logs,
     pub settings: Settings,
     pub skins: Skins,
     pub import: Import,
@@ -171,6 +175,13 @@ impl Launcher {
             cx.new(|cx| InputState::new(window, cx).placeholder("Пошук у збірці"));
         cx.observe(&installed_query, |_, _, cx| cx.notify())
             .detach();
+        let logs_query = cx.new(|cx| InputState::new(window, cx).placeholder("Пошук у лозі"));
+        cx.subscribe(&logs_query, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.filter_log(cx);
+            }
+        })
+        .detach();
         let settings = Settings::new(window, cx);
         for input in settings.inputs() {
             // Кнопка «Зберегти» залежить від того, що введено.
@@ -233,6 +244,7 @@ impl Launcher {
             name_input,
             discover: Discover::new(query),
             installed: Installed::new(installed_query),
+            logs: Logs::new(logs_query),
             settings,
             skins: Skins::default(),
             import: Import::default(),
@@ -294,8 +306,11 @@ impl Launcher {
     fn on_event(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
         match event {
             CoreEvent::Job(job) => self.on_job(job, cx),
+            CoreEvent::Log { instance_id } => self.on_log(&instance_id, cx),
             CoreEvent::Instance { instance_id } => {
                 self.refresh_library(cx);
+                self.refresh_log_files(&instance_id, cx);
+                self.on_log(&instance_id, cx);
                 if self.selected.as_deref() == Some(&instance_id) {
                     self.refresh_details(instance_id, cx);
                 } else {
@@ -513,6 +528,7 @@ impl Launcher {
             Page::Mods => self.sync_catalogue(cx),
             Page::Settings | Page::Options => self.load_settings(cx),
             Page::Skins => self.load_skins(cx),
+            Page::Logs => self.load_logs(cx),
             // Поки сторінку не бачили, у грі могли зробити нові.
             Page::Screenshots => {
                 if let Some(id) = self.selected.clone() {

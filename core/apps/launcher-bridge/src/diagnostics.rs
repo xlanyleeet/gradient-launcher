@@ -406,10 +406,8 @@ fn replace_ascii_case_insensitive(
     out
 }
 
-pub(super) fn sanitize_for_upload(
-    content: &str,
-    extra_secrets: &[String],
-) -> String {
+/// Прибирає токени та ключі. Застосовується до кожного логу, який бачить інтерфейс.
+pub(super) fn redact_secrets(content: &str) -> String {
     let mut text = redact_bearer(content);
     text = redact_jwt(&text);
     text = redact_token_fields(&text);
@@ -419,6 +417,14 @@ pub(super) fn sanitize_for_upload(
             text = text.replace(key, "[REDACTED_SECRET]");
         }
     }
+    text
+}
+
+pub(super) fn sanitize_for_upload(
+    content: &str,
+    extra_secrets: &[String],
+) -> String {
+    let mut text = redact_secrets(content);
     for secret in extra_secrets {
         let secret = secret.trim();
         if secret.len() >= 6 {

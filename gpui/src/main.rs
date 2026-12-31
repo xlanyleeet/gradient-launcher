@@ -3,6 +3,7 @@
 mod arguments;
 mod art;
 mod core_client;
+mod log_text;
 mod markdown;
 mod models;
 mod pictures;
