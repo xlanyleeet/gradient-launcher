@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::about::About;
 use super::account::Login;
 use super::create::NewBuild;
 use super::discover::Discover;
@@ -136,6 +137,7 @@ pub struct Launcher {
     pub settings: Settings,
     pub skins: Skins,
     pub import: Import,
+    pub about: About,
     pub pictures: Pictures,
     pub viewer: Option<Viewer>,
     /// Відкритий випадний список.
@@ -227,6 +229,7 @@ impl Launcher {
             settings,
             skins: Skins::default(),
             import: Import::default(),
+            about: About::default(),
             offline_input,
             removing_account: None,
             pictures: Pictures::default(),

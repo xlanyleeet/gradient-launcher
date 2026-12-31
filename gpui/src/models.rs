@@ -161,6 +161,28 @@ pub struct ProjectInfo {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct UpdateCheck {
+    #[serde(default)]
+    pub available: Option<Release>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Release {
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReleaseNotes {
+    pub version: String,
+    #[serde(default)]
+    pub date: Option<String>,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct WorldEntry {
     pub id: String,
     pub name: String,

@@ -360,7 +360,8 @@ impl Launcher {
                 .when(self.settings.is_ready(), |this| {
                     this.child(self.java_section(cx))
                         .child(self.other_section(cx))
-                }),
+                })
+                .child(self.about_section(cx)),
         )
     }
 

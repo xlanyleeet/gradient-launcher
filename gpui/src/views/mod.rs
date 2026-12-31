@@ -1,5 +1,6 @@
 //! Вікно: тло, клавіатура, повідомлення та спільні дрібні елементи.
 
+mod about;
 mod account;
 mod create;
 mod discover;
@@ -459,9 +460,9 @@ fn spinner(id: impl Into<ElementId>, side: f32, color: u32) -> impl IntoElement 
     )
 }
 
-fn heading(text: &'static str) -> Div {
+fn heading(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(15.))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(text)
+        .child(text.into())
 }
