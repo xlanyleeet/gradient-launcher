@@ -15,6 +15,17 @@ pub enum Login {
     /// Адреса сторінки входу, яку дало ядро.
     Waiting(String),
     Finishing,
+    /// Вводять ім'я локального акаунта.
+    Offline,
+    AddingOffline,
+}
+
+/// Такі імена приймає ядро й сама гра.
+fn is_player_name(name: &str) -> bool {
+    (3..=16).contains(&name.len())
+        && name
+            .bytes()
+            .all(|letter| letter.is_ascii_alphanumeric() || letter == b'_')
 }
 
 impl Launcher {
@@ -38,7 +49,11 @@ impl Launcher {
         let account = &self.accounts[index];
         let palette = self.palette();
         let id = account.id;
-        control(("account", index))
+        let removing = self.removing_account == Some(id);
+        let choose = control(("account", index))
+            .aria_label(format!("Вибрати {}", account.name))
+            .flex_1()
+            .min_w_0()
             .h(px(56.))
             .px(px(12.))
             .gap(px(14.))
@@ -76,7 +91,53 @@ impl Launcher {
                         this.refresh_accounts(cx);
                     },
                 );
-            }))
+            }));
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(choose)
+            .map(|this| {
+                if removing {
+                    this.child(
+                        self.link(("account-remove", index), "Прибрати назавжди")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.remove_account(id, cx);
+                            })),
+                    )
+                    .child(
+                        self.link(("account-keep", index), "Залишити")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.removing_account = None;
+                                cx.notify();
+                            })),
+                    )
+                } else {
+                    this.child(
+                        self.link(("account-remove", index), "Прибрати")
+                            .aria_label(format!("Прибрати {} з лаунчера", account.name))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.removing_account = Some(id);
+                                cx.notify();
+                            })),
+                    )
+                }
+            })
+    }
+
+    fn remove_account(&mut self, id: uuid::Uuid, cx: &mut Context<Self>) {
+        self.removing_account = None;
+        self.request::<Value>(
+            json!({ "method": "remove_account", "id": id }),
+            cx,
+            |this, reply, cx| {
+                if let Err(error) = reply {
+                    this.show_error("Не вдалося прибрати акаунт.", error);
+                }
+                this.refresh_accounts(cx);
+            },
+        );
+        cx.notify();
     }
 
     /// Обличчя гравця, якщо ядро його дало.
@@ -108,11 +169,67 @@ impl Launcher {
             .items_start()
             .gap(px(14.));
         match &self.login {
-            Login::Idle => panel.child(
-                self.pill("login")
-                    .child("Увійти через Microsoft")
-                    .on_click(cx.listener(|this, _, window, cx| this.begin_login(window, cx))),
-            ),
+            Login::Idle => {
+                panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(self.pill("login").child("Увійти через Microsoft").on_click(
+                            cx.listener(|this, _, window, cx| this.begin_login(window, cx)),
+                        ))
+                        .child(self.link("login-offline", "Локальний акаунт").on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.login = Login::Offline;
+                                this.offline_input.update(cx, |input, cx| {
+                                    input.set_value("", window, cx);
+                                    input.focus(window, cx);
+                                });
+                                cx.notify();
+                            }),
+                        )),
+                )
+            }
+            Login::Offline | Login::AddingOffline => {
+                let name = self.offline_input.read(cx).value();
+                let name = name.trim();
+                let wrong = !name.is_empty() && !is_player_name(name);
+                let adding = matches!(self.login, Login::AddingOffline);
+                panel
+                    .child(heading("Локальний акаунт"))
+                    .child(self.hint(
+                        "Для гри на самоті. Сервери, які перевіряють акаунти Microsoft, з ним не пустять.",
+                    ))
+                    .child(
+                        self.field(Input::new(&self.offline_input).appearance(false))
+                            .w(px(320.)),
+                    )
+                    .when(wrong, |this| {
+                        this.child("Від 3 до 16 знаків: латинські літери, цифри та підкреслення.")
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(
+                                self.pill("offline-add")
+                                    .when(adding || !is_player_name(name), |this| {
+                                        this.opacity(0.45).cursor_default()
+                                    })
+                                    .child(if adding { "Додаю…" } else { "Додати" })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.add_offline_account(cx);
+                                    })),
+                            )
+                            .child(self.link("offline-cancel", "Скасувати").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.login = Login::Idle;
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+            }
             Login::Starting | Login::Finishing => panel.child(
                 div()
                     .h(px(48.))
@@ -160,6 +277,30 @@ impl Launcher {
                     )
             }
         }
+    }
+
+    pub(super) fn add_offline_account(&mut self, cx: &mut Context<Self>) {
+        let name = self.offline_input.read(cx).value().trim().to_owned();
+        if !matches!(self.login, Login::Offline) || !is_player_name(&name) {
+            return;
+        }
+        self.login = Login::AddingOffline;
+        self.notice = None;
+        self.request::<Value>(
+            json!({ "method": "offline_login", "name": name }),
+            cx,
+            |this, reply, cx| match reply {
+                Ok(_) => {
+                    this.login = Login::Idle;
+                    this.refresh_accounts(cx);
+                }
+                Err(error) => {
+                    this.login = Login::Offline;
+                    this.show_error("Не вдалося додати акаунт.", error);
+                }
+            },
+        );
+        cx.notify();
     }
 
     fn begin_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -220,5 +361,18 @@ impl Launcher {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.request::<Value>(json!({ "method": "cancel_login" }), cx, |_, _, _| {});
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_player_name;
+
+    #[test]
+    fn player_names_follow_the_game_rules() {
+        assert!(is_player_name("Steve_123"));
+        for name in ["", "ab", "a b c", "Олена", "abcdefghijklmnopq", "no-dash"] {
+            assert!(!is_player_name(name));
+        }
     }
 }

@@ -126,6 +126,10 @@ pub struct Launcher {
     pub avatar: Option<Arc<Image>>,
     pub login: Login,
     pub login_input: Entity<InputState>,
+    /// Акаунт, який просять прибрати: чекаємо підтвердження.
+    pub removing_account: Option<uuid::Uuid>,
+    /// Ім'я для локального акаунта.
+    pub offline_input: Entity<InputState>,
     pub new_build: NewBuild,
     pub name_input: Entity<InputState>,
     pub discover: Discover,
@@ -144,7 +148,7 @@ pub struct Launcher {
     pub focus: FocusHandle,
     window: AnyWindowHandle,
     pub view_size: Size<Pixels>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl Launcher {
@@ -157,6 +161,7 @@ impl Launcher {
             InputState::new(window, cx)
                 .placeholder("https://login.live.com/oauth20_desktop.srf?code=…")
         });
+        let offline_input = cx.new(|cx| InputState::new(window, cx).placeholder("Ім’я гравця"));
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Знайти на Modrinth"));
         let settings = Settings::new(window, cx);
         for input in settings.inputs() {
@@ -171,6 +176,11 @@ impl Launcher {
             }),
             cx.subscribe(&name_input, |this, _, event, cx| match event {
                 InputEvent::PressEnter { .. } => this.create_build(cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }),
+            cx.subscribe(&offline_input, |this, _, event, cx| match event {
+                InputEvent::PressEnter { .. } => this.add_offline_account(cx),
                 InputEvent::Change => cx.notify(),
                 _ => {}
             }),
@@ -217,6 +227,8 @@ impl Launcher {
             settings,
             skins: Skins::default(),
             import: Import::default(),
+            offline_input,
+            removing_account: None,
             pictures: Pictures::default(),
             viewer: None,
             open_menu: None,
