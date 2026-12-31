@@ -123,7 +123,6 @@ impl Launcher {
             .children(count.map(|count| self.detail(count)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open(page, cx);
-                this.sync_catalogue(cx);
                 this.focus.focus(window, cx);
             }))
     }

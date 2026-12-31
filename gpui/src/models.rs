@@ -199,3 +199,41 @@ pub enum CoreEvent {
     },
     CoreExited(String),
 }
+
+/// Спільні налаштування запуску.
+#[derive(Clone, Deserialize)]
+pub struct LaunchSettings {
+    pub memory_mib: u32,
+    pub fullscreen: bool,
+    pub width: u16,
+    pub height: u16,
+    #[serde(default)]
+    pub arguments: Vec<String>,
+    pub discord_rpc: Option<bool>,
+    pub system_memory_mib: Option<u32>,
+    pub recommended_memory_mib: Option<u32>,
+}
+
+/// Власні налаштування збірки; `None` означає спільне.
+#[derive(Deserialize)]
+pub struct BuildSettings {
+    pub memory: Option<String>,
+    pub java: Option<String>,
+    pub arguments: Option<String>,
+    pub width: Option<String>,
+    pub height: Option<String>,
+    pub fullscreen: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct JavaRuntime {
+    pub parsed_version: u32,
+    pub version: String,
+    pub path: String,
+}
+
+#[derive(Deserialize)]
+pub struct Locations {
+    pub data: String,
+    pub backups: String,
+}

@@ -344,6 +344,8 @@ fn is_long_operation(method: &str) -> bool {
             | "profile_size"
             | "finish_login"
             | "discover"
+            | "detect_java"
+            | "download_java_runtime"
     )
 }
 

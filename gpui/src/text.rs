@@ -68,6 +68,13 @@ pub fn size(bytes: u64) -> Option<String> {
     Some(format!("{text} {}", UNITS[unit]))
 }
 
+/// 6144 МіБ -> «6 ГБ», 1536 -> «1,5 ГБ».
+pub fn gigabytes(mebibytes: u32) -> String {
+    let value = f64::from(mebibytes) / 1024.;
+    let text = format!("{value:.1}").replace('.', ",");
+    format!("{} ГБ", text.trim_end_matches(",0"))
+}
+
 /// Скорочене число: `12,3 млн`.
 pub fn count(number: u64) -> String {
     let (value, unit) = match number {

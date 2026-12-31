@@ -81,6 +81,10 @@ pub fn apply(cx: &mut App) {
     theme.border = tone(TEXT, 0.16);
     theme.muted = tone(TEXT, 0.08);
     theme.muted_foreground = tone(TEXT, 0.7);
+    // Повзунок і перемикач у налаштуваннях.
+    theme.tokens.slider_bar = tone(TEXT, 0.85).into();
+    theme.tokens.slider_thumb = tone(TEXT, 1.).into();
+    theme.tokens.switch_thumb = tone(TEXT, 1.).into();
     theme.table_head = tone(TEXT, 0.08);
     theme.table_head_foreground = rgb(TEXT).into();
 }

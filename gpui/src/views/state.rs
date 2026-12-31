@@ -1,6 +1,7 @@
 //! Стан вікна й обмін із ядром. Усі запити виконуються поза потоком інтерфейсу.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -13,6 +14,7 @@ use uuid::Uuid;
 use super::account::Login;
 use super::create::NewBuild;
 use super::discover::Discover;
+use super::settings::Settings;
 use super::viewer::Viewer;
 use crate::art::Art;
 use crate::core_client::{CoreClient, background};
@@ -122,6 +124,7 @@ pub struct Launcher {
     pub new_build: NewBuild,
     pub name_input: Entity<InputState>,
     pub discover: Discover,
+    pub settings: Settings,
     pub pictures: Pictures,
     pub viewer: Option<Viewer>,
     /// Відкритий випадний список.
@@ -132,6 +135,7 @@ pub struct Launcher {
     /// Попередня тема: її видно, поки проступає нова.
     pub previous_look: usize,
     pub focus: FocusHandle,
+    window: AnyWindowHandle,
     pub view_size: Size<Pixels>,
     _subscriptions: [Subscription; 3],
 }
@@ -147,6 +151,11 @@ impl Launcher {
                 .placeholder("https://login.live.com/oauth20_desktop.srf?code=…")
         });
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Знайти на Modrinth"));
+        let settings = Settings::new(window, cx);
+        for input in settings.inputs() {
+            // Кнопка «Зберегти» залежить від того, що введено.
+            cx.observe(input, |_, _, cx| cx.notify()).detach();
+        }
         let subscriptions = [
             cx.subscribe(&query, |this, _, event, cx| match event {
                 InputEvent::PressEnter { .. } => this.sync_catalogue(cx),
@@ -198,6 +207,7 @@ impl Launcher {
             new_build: NewBuild::default(),
             name_input,
             discover: Discover::new(query),
+            settings,
             pictures: Pictures::default(),
             viewer: None,
             open_menu: None,
@@ -206,6 +216,7 @@ impl Launcher {
             look: 0,
             previous_look: 0,
             focus,
+            window: window.window_handle(),
             view_size: Size::default(),
             _subscriptions: subscriptions,
         };
@@ -466,7 +477,58 @@ impl Launcher {
 
     pub fn open(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
+        match page {
+            Page::Mods => self.sync_catalogue(cx),
+            Page::Settings | Page::Options => self.load_settings(cx),
+            _ => {}
+        }
         cx.notify();
+    }
+
+    /// Поле вводу змінюється лише разом із вікном, а відповідь ядра приходить без нього.
+    pub fn set_input(&self, input: &Entity<InputState>, value: String, cx: &mut Context<Self>) {
+        let input = input.clone();
+        self.window
+            .update(cx, |_, window, cx| {
+                input.update(cx, |input, cx| input.set_value(value, window, cx));
+            })
+            .ok();
+    }
+
+    /// Системне вікно вибору файлу або теки.
+    pub fn pick_path(
+        &self,
+        label: &'static str,
+        folder: bool,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static,
+    ) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: !folder,
+            directories: folder,
+            multiple: false,
+            prompt: Some(label.into()),
+        });
+        Self::receive(picked, cx, |this, picked, cx| match picked {
+            Ok(Ok(Some(paths))) => {
+                if let Some(path) = paths.into_iter().next() {
+                    then(this, path, cx);
+                }
+            }
+            Ok(Err(error)) => {
+                this.show_error("Не вдалося відкрити вікно вибору.", error.to_string());
+            }
+            _ => {}
+        });
+    }
+
+    pub fn open_directory(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if path.is_dir() {
+            cx.open_with_system(path);
+        } else {
+            self.show_error("Такої теки ще немає.", String::new());
+            cx.notify();
+        }
     }
 
     fn refresh_details(&mut self, id: String, cx: &mut Context<Self>) {

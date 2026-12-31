@@ -6,6 +6,7 @@ mod discover;
 mod home;
 mod mods;
 mod project;
+mod settings;
 mod sidebar;
 mod state;
 mod viewer;
@@ -100,16 +101,24 @@ impl Launcher {
     }
 
     /// Сторінка із заголовком, що гортається.
-    fn page(&self, content: impl IntoElement) -> Stateful<Div> {
-        div()
+    fn page(&self, content: impl IntoElement) -> Div {
+        self.page_under(None, content)
+    }
+
+    /// Те саме з посиланням назад над заголовком.
+    fn page_under(&self, back: Option<AnyElement>, content: impl IntoElement) -> Div {
+        let scroll = div()
             .id(self.page.label())
             .size_full()
             .overflow_y_scroll()
-            .pt(px(76.))
+            .pt(px(30.))
             .pb(px(40.))
             .px(px(MARGIN))
+            .children(back.map(|back| div().h(px(38.)).flex().child(back)))
             .child(self.page_title(self.page.label()))
-            .child(content)
+            .child(content);
+        // Щоб уміст не заїжджав під кнопки вікна.
+        div().size_full().pt(px(46.)).child(scroll)
     }
 
     fn page_title(&self, text: &'static str) -> Div {
@@ -366,6 +375,8 @@ impl Render for Launcher {
                 match (self.page, self.selected()) {
                     (Page::NewBuild, _) => this.child(self.create_page(cx)),
                     (Page::Account, _) => this.child(self.account_page(cx)),
+                    (Page::Settings, _) => this.child(self.settings_page(cx)),
+                    (Page::Options, Some(_)) => this.child(self.options_page(cx)),
                     (Page::Home, Some(build)) => {
                         this.child(self.home(build, art_height, view.height.into(), cx))
                     }
