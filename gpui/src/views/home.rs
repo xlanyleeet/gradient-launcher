@@ -119,6 +119,11 @@ impl Launcher {
             .items_center()
             .gap(px(10.))
             .child(self.play_button(build, cx))
+            .children((build.closing && !self.is_stopping(&build.id)).then(|| {
+                let id = build.id.clone();
+                round("kill", "x", "Завершити гру примусово")
+                    .on_click(cx.listener(move |this, _, _, cx| this.stop(id.clone(), cx)))
+            }))
             .children(cancel.map(|job| {
                 round("cancel", "x", "Скасувати встановлення")
                     .on_click(cx.listener(move |this, _, _, cx| this.job_action(job, "cancel", cx)))
@@ -218,6 +223,9 @@ impl Launcher {
             return waiting("Зупиняю…".into()).into_any_element();
         }
         let pill = || self.pill("play").min_w(px(PILL));
+        if build.closing {
+            return waiting("Гра закривається…".into()).into_any_element();
+        }
         if build.running {
             return pill()
                 .child(
@@ -445,6 +453,9 @@ impl Launcher {
                 ),
                 Some(Ok(items)) if items.is_empty() => {
                     this.child(self.hint("Модів немає").pt(px(5.)))
+                }
+                Some(Ok(items)) if pending == 0 && items.iter().all(|item| item.locked) => {
+                    this.child(self.hint("Моди оновлюються разом із модпаком").pt(px(5.)))
                 }
                 Some(Ok(_)) if pending == 0 => {
                     this.child(self.hint("Нових версій немає").pt(px(5.)))

@@ -107,7 +107,7 @@ fn picture(item: &ContentItem) -> Option<Key> {
 }
 
 fn source(item: &ContentItem) -> &'static str {
-    if item.pack_default {
+    if item.pack_default || item.locked {
         "Із модпака"
     } else if item.synced {
         "Спільний для збірок"
@@ -257,11 +257,13 @@ impl Launcher {
             }
             Some(Ok(items)) => {
                 let shown = self.shown_items(items, cx).len();
+                let why = self.content_lock(build).or_else(|| {
+                    let from_pack = items.iter().any(|item| item.locked);
+                    from_pack
+                        .then_some("Файли модпака оновлюються й прибираються лише разом із ним.")
+                });
                 body.child(self.installed_bar(items, cx))
-                    .children(
-                        self.content_lock(build)
-                            .map(|why| self.hint(why).flex_shrink_0().pt(px(12.))),
-                    )
+                    .children(why.map(|why| self.hint(why).flex_shrink_0().pt(px(12.))))
                     .child(if shown == 0 {
                         self.hint("Нічого не знайдено.")
                             .pt(px(20.))
@@ -459,7 +461,7 @@ impl Launcher {
     ) -> impl IntoElement + use<> {
         let palette = self.palette();
         let busy = self.is_item_updating(&build.id, &item.path);
-        // Без шляху файл лише згадано в модпаку, а в папці його немає.
+        // Файли модпака ядро віддає без шляху: змінювати їх окремо не можна.
         let open = self.content_lock(build).is_none() && !item.path.is_empty() && !busy;
         let picked = self.installed.picked.contains(&item.path);
         let kind = match item.kind.as_str() {
@@ -468,11 +470,7 @@ impl Launcher {
             "datapack" => Some("Пакет даних"),
             _ => None,
         };
-        let state = match (item.path.is_empty(), item.enabled) {
-            (true, _) => Some("Не встановлено"),
-            (_, false) => Some("Вимкнено"),
-            _ => None,
-        };
+        let state = (!item.enabled).then_some("Вимкнено");
         let about = [Some(source(item)), kind, state]
             .into_iter()
             .flatten()

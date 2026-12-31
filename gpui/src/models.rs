@@ -24,6 +24,9 @@ pub struct Profile {
     pub play_seconds: u64,
     #[serde(default)]
     pub running: bool,
+    /// Вікно гри вже закрите, але процес Java ще працює.
+    #[serde(default)]
+    pub closing: bool,
     #[serde(default)]
     pub quarantined: bool,
     /// Проєкт Modrinth, з якого створено збірку.

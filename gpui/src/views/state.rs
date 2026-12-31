@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -268,6 +269,7 @@ impl Launcher {
         };
         this.reload(cx);
         this.watch_window(window, cx);
+        this.watch_games(cx);
         this
     }
 
@@ -282,19 +284,65 @@ impl Launcher {
                 window.scale_factor(),
             ));
         });
-        cx.observe_window_activation(window, |_, window, _| {
+        cx.observe_window_activation(window, |this, window, cx| {
             let state = if window.is_window_active() {
                 "активне"
             } else {
                 "неактивне"
             };
             diagnostics::note(&format!("вікно {state}"));
+            if window.is_window_active() {
+                this.reconcile(cx);
+            }
         })
         .detach();
         cx.observe_window_visibility(window, |_, visibility, _, _| {
             diagnostics::note(&format!("видимість: {visibility:?}"));
         })
         .detach();
+    }
+
+    /// Поки гра працює, час від часу звіряє стан із ядром: подія про вихід могла загубитися.
+    fn watch_games(&self, cx: &mut Context<Self>) {
+        const INTERVAL: Duration = Duration::from_secs(5);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(INTERVAL).await;
+                let alive = this.update(cx, |this, cx| {
+                    if this.profiles().iter().any(|profile| profile.running) {
+                        this.reconcile(cx);
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Тихо перечитує список збірок. Про справжні збої скаже звичайне оновлення.
+    fn reconcile(&mut self, cx: &mut Context<Self>) {
+        let core_is_down = matches!(
+            &self.notice,
+            Some(Notice {
+                retry: Some(Retry::Reload),
+                ..
+            })
+        );
+        if self.refresh.busy || core_is_down || !matches!(self.library, Library::Ready(_)) {
+            return;
+        }
+        self.refresh.busy = true;
+        self.request(json!({ "method": "library" }), cx, |this, reply, cx| {
+            this.refresh.busy = false;
+            if let Ok(profiles) = reply {
+                this.set_library(profiles, cx);
+            }
+            if std::mem::take(&mut this.refresh.stale) {
+                this.refresh_library(cx);
+            }
+        });
     }
 
     /// Чи натискання взагалі дійшло до вікна й що його могло перехопити.
@@ -502,8 +550,15 @@ impl Launcher {
             .or_else(|| profiles.first().map(|profile| profile.id.clone()));
         self.stopping
             .retain(|id| profiles.iter().any(|item| item.id == *id && item.running));
+        let finished = finished(self.profiles(), &profiles);
         self.library = Library::Ready(profiles);
         self.set_selected(selected, cx);
+        for id in finished {
+            diagnostics::note("гра завершилася");
+            // Після гри змінюються світи, знімки, моди й логи.
+            self.refresh_log_files(&id, cx);
+            self.refresh_content(id, cx);
+        }
     }
 
     fn set_selected(&mut self, selected: Option<String>, cx: &mut Context<Self>) {
@@ -651,7 +706,9 @@ impl Launcher {
         }
         details.waiting = REQUESTS;
 
-        let content = self.core.call(json!({ "method": "content", "id": id }));
+        let content = self.core.call(json!({
+            "method": "content", "id": id, "include_pack": true,
+        }));
         self.receive_detail(id.clone(), content, cx, |details, reply| {
             details.content = Some(reply);
         });
@@ -903,5 +960,48 @@ impl Launcher {
                 this.load_skins(cx);
             }
         });
+    }
+}
+
+/// Збірки, гра яких працювала в попередньому списку, а в новому вже ні.
+fn finished(before: &[Profile], now: &[Profile]) -> Vec<String> {
+    let runs = |profile: &&Profile| profile.running;
+    before
+        .iter()
+        .filter(runs)
+        .filter(|old| !now.iter().filter(runs).any(|new| new.id == old.id))
+        .map(|old| old.id.clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::finished;
+    use crate::models::Profile;
+
+    fn build(id: &str, running: bool, closing: bool) -> Profile {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": id, "version": "1", "loader": "fabric",
+            "running": running, "closing": closing,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn exit_is_noticed_without_an_event() {
+        let before = [
+            build("a", true, false),
+            build("b", true, false),
+            build("c", false, false),
+        ];
+        let now = [
+            build("a", false, false),
+            build("b", true, true),
+            build("c", false, false),
+        ];
+        // «b» лише закривається: її процес ще живий.
+        assert_eq!(finished(&before, &now), ["a"]);
+        assert_eq!(finished(&before, &now[2..]), ["a", "b"]);
+        assert!(finished(&now, &before).is_empty());
     }
 }

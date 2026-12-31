@@ -81,6 +81,11 @@ pub async fn wait_for(uuid: Uuid) -> crate::Result<()> {
     Ok(())
 }
 
+/// Гра вже закривається, хоча її процес ще працює.
+pub fn is_closing(instance_id: &str) -> bool {
+    crate::state::is_closing(instance_id)
+}
+
 pub async fn get_instance_memory_mib(
     instance_id: &str,
 ) -> crate::Result<Option<u64>> {

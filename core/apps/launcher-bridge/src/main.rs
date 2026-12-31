@@ -1470,6 +1470,7 @@ async fn handle(
                     "last_played_at": profile.last_played.map(|date| date.timestamp()),
                     "play_seconds": profile.submitted_time_played.saturating_add(profile.recent_time_played),
                     "running": is_running,
+                    "closing": is_running && process::is_closing(&profile.id),
                     "quarantined": entry.quarantined,
                     "is_modpack": matches!(entry.link, theseus::data::InstanceLink::ModrinthModpack { .. }),
                     "modpack_project_id": match &entry.link {

@@ -160,9 +160,16 @@ impl Launcher {
                 None => spinner(("row-wait", index), 14., TEXT).into_any_element(),
             }),
             None if build.running => Some(
-                self.detail("У грі".into())
-                    .text_color(rgb(self.palette().accent))
-                    .into_any_element(),
+                self.detail(
+                    if build.closing {
+                        "Закривається"
+                    } else {
+                        "У грі"
+                    }
+                    .into(),
+                )
+                .text_color(rgb(self.palette().accent))
+                .into_any_element(),
             ),
             None => text::played(build.play_seconds)
                 .map(|played| self.detail(played.into()).into_any_element()),

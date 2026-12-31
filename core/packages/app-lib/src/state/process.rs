@@ -56,6 +56,35 @@ impl LogRingBuffer {
 static LOG_BUFFERS: LazyLock<DashMap<String, LogRingBuffer>> =
     LazyLock::new(DashMap::new);
 
+/// Збірки, у яких Minecraft уже закриває вікно, а процес Java ще живий.
+static CLOSING: LazyLock<dashmap::DashSet<String>> =
+    LazyLock::new(dashmap::DashSet::new);
+
+pub fn is_closing(instance_id: &str) -> bool {
+    CLOSING.contains(instance_id)
+}
+
+/// Так Minecraft пише про вихід. Після цього процес може жити ще довго.
+fn announces_exit(message: &str) -> bool {
+    let message = message.trim();
+    message == "Stopping!"
+        || (message.starts_with('[') && message.ends_with("]: Stopping!"))
+}
+
+fn note_closing(instance_id: &str, message: &str) {
+    if !announces_exit(message) || !CLOSING.insert(instance_id.to_string()) {
+        return;
+    }
+    if let Some(event_state) = crate::EventState::try_get() {
+        let _ = event_state.send(crate::event::AppEvent::Instance(
+            crate::event::InstancePayload {
+                instance_id: instance_id.to_string(),
+                event: InstancePayloadType::Edited,
+            },
+        ));
+    }
+}
+
 pub fn push_log_line(instance_id: &str, line: String) {
     LOG_BUFFERS
         .entry(instance_id.to_string())
@@ -201,6 +230,7 @@ impl ProcessManager {
         let log_path = logs_folder.join(LAUNCHER_LOG_PATH);
 
         clear_log_buffer(instance_id);
+        CLOSING.remove(instance_id);
 
         {
             let mut log_file = OpenOptions::new()
@@ -720,6 +750,9 @@ impl Process {
     }
 
     fn emit_log4j_event(instance_id: &str, event: &Log4jEvent) {
+        if let Some(message) = &event.message {
+            note_closing(instance_id, message);
+        }
         if let Some(formatted) = Self::format_log4j_entry(event) {
             push_log_line(instance_id, formatted.trim_end().to_string());
         }
@@ -738,6 +771,7 @@ impl Process {
     }
 
     fn emit_legacy_log(instance_id: &str, message: &str) {
+        note_closing(instance_id, message);
         push_log_line(instance_id, message.to_string());
 
         if let Some(event_state) = crate::EventState::try_get() {
@@ -924,6 +958,7 @@ impl Process {
         }
 
         state.process_manager.remove(uuid);
+        CLOSING.remove(&instance_id);
         clear_persisted_process(&state, persisted_process).await;
         let sync_instance_id = instance_id.clone();
         tokio::spawn(async move {
@@ -1019,5 +1054,39 @@ impl Process {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Log4jEvent, Process, announces_exit, is_closing};
+
+    #[test]
+    fn exit_is_recognised_only_in_the_game_message() {
+        assert!(announces_exit("Stopping!"));
+        assert!(announces_exit("[19:54:41] [Render thread/INFO]: Stopping!\r"));
+        assert!(!announces_exit("Stopping server"));
+        assert!(!announces_exit("[19:54:41] [Render thread/INFO]: [CHAT] <a> Stopping!"));
+    }
+
+    #[test]
+    fn game_output_marks_only_its_own_instance_as_closing() {
+        let event = Log4jEvent {
+            timestamp_millis: None,
+            logger_name: None,
+            level: Some("INFO".into()),
+            thread_name: Some("Render thread".into()),
+            message: Some("Stopping!".into()),
+            throwable: None,
+        };
+        Process::emit_log4j_event("closing-xml", &event);
+        Process::emit_legacy_log(
+            "closing-text",
+            "[19:54:41] [Render thread/INFO]: Stopping!",
+        );
+        Process::emit_legacy_log("closing-other", "Loading Minecraft");
+        assert!(is_closing("closing-xml"));
+        assert!(is_closing("closing-text"));
+        assert!(!is_closing("closing-other"));
     }
 }
