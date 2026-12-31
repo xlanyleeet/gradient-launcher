@@ -1,19 +1,32 @@
 //! Акаунти: який вибрано і вхід через Microsoft.
 
+use std::time::Duration;
+
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
-use super::{Launcher, control, heading, icon, spinner};
+use super::login_window::{LoginOutcome, LoginWindow};
+use super::{Launcher, Notice, control, heading, icon, spinner};
 use crate::core_client::{check_login_url, extract_oauth_code};
+use crate::login_page::Refusal;
+use crate::text;
 use crate::theme::{TEXT, tone};
+
+/// Ядро забуває початий вхід через 10 хвилин.
+const LOGIN_TIME: Duration = Duration::from_secs(590);
 
 pub enum Login {
     Idle,
     Starting,
-    /// Адреса сторінки входу, яку дало ядро.
-    Waiting(String),
+    /// Сторінка Microsoft відкрита в окремому вікні лаунчера.
+    Window {
+        window: AnyWindowHandle,
+        url: String,
+    },
+    /// Запасний спосіб: вхід у браузері за адресою, яку дало ядро.
+    Browser(String),
     Finishing,
     /// Вводять ім'я локального акаунта.
     Offline,
@@ -73,8 +86,15 @@ impl Launcher {
                             .truncate()
                             .child(account.name.clone()),
                     )
-                    .when(account.needs_reauth, |this| {
-                        this.child(self.hint("Потрібно ввійти ще раз").text_size(px(12.5)))
+                    .when(account.needs_reauth || account.selected, |this| {
+                        this.child(
+                            self.hint(if account.needs_reauth {
+                                "Потрібно ввійти ще раз"
+                            } else {
+                                "Для гри вибрано цей акаунт"
+                            })
+                            .text_size(px(12.5)),
+                        )
                     }),
             )
             .when(account.selected, |this| {
@@ -170,14 +190,23 @@ impl Launcher {
             .gap(px(14.));
         match &self.login {
             Login::Idle => {
+                let again = self.accounts.iter().any(|account| account.needs_reauth);
                 panel.child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(12.))
-                        .child(self.pill("login").child("Увійти через Microsoft").on_click(
-                            cx.listener(|this, _, window, cx| this.begin_login(window, cx)),
-                        ))
+                        .child(
+                            self.pill("login")
+                                .child(if self.accounts.is_empty() || again {
+                                    "Увійти через Microsoft"
+                                } else {
+                                    "Додати акаунт Microsoft"
+                                })
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.begin_login(window, cx)),
+                                ),
+                        )
                         .child(self.link("login-offline", "Локальний акаунт").on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.login = Login::Offline;
@@ -241,9 +270,44 @@ impl Launcher {
                         "Готую вхід…"
                     } else {
                         "Завершую вхід…"
+                    })
+                    .when(matches!(self.login, Login::Starting), |this| {
+                        this.child(
+                            self.link("login-stop", "Скасувати")
+                                .on_click(cx.listener(|this, _, _, cx| this.cancel_login(cx))),
+                        )
                     }),
             ),
-            Login::Waiting(url) => {
+            Login::Window { .. } => panel
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(spinner("login-window", 18., TEXT))
+                        .child("Чекаю, поки ти ввійдеш у вікні Microsoft"),
+                )
+                .child(self.hint("Пароль бачить лише Microsoft. Вікно закриється саме."))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            self.link("login-front", "Показати вікно")
+                                .on_click(cx.listener(|this, _, _, cx| this.show_login_window(cx))),
+                        )
+                        .child(
+                            self.link("login-in-browser", "Увійти через браузер")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.login_closed(LoginOutcome::UseBrowser, cx);
+                                })),
+                        )
+                        .child(
+                            self.link("login-stop", "Скасувати")
+                                .on_click(cx.listener(|this, _, _, cx| this.cancel_login(cx))),
+                        ),
+                ),
+            Login::Browser(url) => {
                 let url = url.clone();
                 panel
                     .child(heading("Крок 1. Увійди в браузері"))
@@ -270,9 +334,7 @@ impl Launcher {
                             )
                             .child(
                                 self.link("login-cancel", "Скасувати")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.cancel_login(window, cx);
-                                    })),
+                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_login(cx))),
                             ),
                     )
             }
@@ -304,40 +366,144 @@ impl Launcher {
     }
 
     fn begin_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.login, Login::Idle) {
+            return;
+        }
         self.login = Login::Starting;
+        self.login_attempt += 1;
+        self.notice = None;
+        let attempt = self.login_attempt;
         // Адреса з попередньої спроби вже не підійде.
         self.login_input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.request::<String>(
             json!({ "method": "begin_login" }),
             cx,
-            |this, reply, _| match reply.and_then(|url| check_login_url(&url).map(|()| url)) {
-                Ok(url) => this.login = Login::Waiting(url),
-                Err(error) => {
-                    this.login = Login::Idle;
-                    this.show_error("Не вдалося почати вхід.", error);
+            move |this, reply, cx| {
+                if this.login_attempt != attempt {
+                    return;
+                }
+                match reply.and_then(|url| check_login_url(&url).map(|()| url)) {
+                    Ok(url) => this.open_login_window(url, cx),
+                    Err(error) => {
+                        this.login = Login::Idle;
+                        this.show_login_error("Не вдалося почати вхід.", &error);
+                    }
                 }
             },
         );
         cx.notify();
     }
 
+    fn open_login_window(&mut self, url: String, cx: &mut Context<Self>) {
+        let palette = *self.palette();
+        self.login = match LoginWindow::open(&url, palette, cx.weak_entity(), cx) {
+            Ok(window) => Login::Window { window, url },
+            // Вбудованої сторінки немає: лишається браузер.
+            Err(_) => Login::Browser(url),
+        };
+        let attempt = self.login_attempt;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LOGIN_TIME).await;
+            let _ = this.update(cx, |this, cx| {
+                let waiting = matches!(this.login, Login::Window { .. } | Login::Browser(_));
+                if this.login_attempt == attempt && waiting {
+                    this.cancel_login(cx);
+                    this.say("Час на вхід минув. Почни ще раз.", None);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn show_login_window(&mut self, cx: &mut Context<Self>) {
+        if let Login::Window { window, .. } = self.login {
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+        }
+    }
+
+    pub(super) fn close_login_window(&self, cx: &mut App) {
+        if let Login::Window { window, .. } = self.login {
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            });
+        }
+    }
+
+    /// Вікно входу закінчило роботу. Після першого підсумку решта вже нічого не означає.
+    pub(super) fn login_closed(&mut self, outcome: LoginOutcome, cx: &mut Context<Self>) {
+        let Login::Window { url, .. } = &self.login else {
+            return;
+        };
+        let url = url.clone();
+        self.close_login_window(cx);
+        match outcome {
+            LoginOutcome::Finished(Ok(code)) => {
+                self.send_login_code(code, cx);
+                let main = self.window;
+                cx.defer(move |cx| {
+                    let _ = main.update(cx, |_, window, _| window.activate_window());
+                });
+            }
+            LoginOutcome::Finished(Err(refusal)) => {
+                self.cancel_login(cx);
+                match refusal {
+                    Refusal::Cancelled => {}
+                    Refusal::Mismatch => self.say(
+                        "Відповідь Microsoft не від цього входу, тому її відхилено. Почни ще раз.",
+                        None,
+                    ),
+                    Refusal::Microsoft(reason) => {
+                        self.say("Microsoft відхилила вхід.", Some(reason));
+                    }
+                }
+            }
+            LoginOutcome::UseBrowser => self.login = Login::Browser(url),
+            LoginOutcome::Broken => {
+                self.login = Login::Browser(url);
+                self.say("Вікно входу не відкрилося. Увійди через браузер.", None);
+            }
+            LoginOutcome::Closed => self.cancel_login(cx),
+        }
+        cx.notify();
+    }
+
+    fn say(&mut self, text: &'static str, detail: Option<String>) {
+        self.notice = Some(Notice {
+            text: text.into(),
+            detail: detail.map(Into::into),
+            retry: None,
+        });
+    }
+
+    /// Текст ядра може містити відповідь сервера, тож людині показуємо лише пояснення.
+    fn show_login_error(&mut self, what: &'static str, error: &str) {
+        self.say(
+            text::explain_login(error)
+                .or_else(|| text::explain(error))
+                .unwrap_or(what),
+            None,
+        );
+    }
+
     pub(super) fn finish_login(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.login, Login::Waiting(_)) {
+        if !matches!(self.login, Login::Browser(_)) {
             return;
         }
-        let code = match extract_oauth_code(&self.login_input.read(cx).value()) {
-            Ok(code) => code,
+        match extract_oauth_code(&self.login_input.read(cx).value()) {
+            Ok(code) => self.send_login_code(code, cx),
             Err(error) => {
-                self.notice = Some(super::Notice {
+                self.notice = Some(Notice {
                     text: error.into(),
                     detail: None,
                     retry: None,
                 });
                 cx.notify();
-                return;
             }
-        };
+        }
+    }
+
+    fn send_login_code(&mut self, code: String, cx: &mut Context<Self>) {
         self.login = Login::Finishing;
         self.notice = None;
         self.request::<Value>(
@@ -348,17 +514,17 @@ impl Launcher {
                 this.login = Login::Idle;
                 match reply {
                     Ok(_) => this.refresh_accounts(cx),
-                    Err(error) => this.show_error("Не вдалося завершити вхід.", error),
+                    Err(error) => this.show_login_error("Не вдалося завершити вхід.", &error),
                 }
             },
         );
         cx.notify();
     }
 
-    fn cancel_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn cancel_login(&mut self, cx: &mut Context<Self>) {
+        self.close_login_window(cx);
         self.login = Login::Idle;
-        self.login_input
-            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.login_attempt += 1;
         self.request::<Value>(json!({ "method": "cancel_login" }), cx, |_, _, _| {});
         cx.notify();
     }

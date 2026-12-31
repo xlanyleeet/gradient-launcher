@@ -7,6 +7,7 @@ mod discover;
 mod home;
 mod import;
 mod installed;
+mod login_window;
 mod logs;
 mod mods;
 mod project;

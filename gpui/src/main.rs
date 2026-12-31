@@ -5,6 +5,9 @@ mod art;
 mod core_client;
 mod diagnostics;
 mod log_text;
+// Без вбудованої сторінки ці правила й події лишаються без роботи.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod login_page;
 mod markdown;
 mod models;
 mod pictures;
@@ -12,6 +15,8 @@ mod recycle;
 mod text;
 mod theme;
 mod views;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod webview;
 
 use std::borrow::Cow;
 

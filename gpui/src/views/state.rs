@@ -131,6 +131,8 @@ pub struct Launcher {
     pub accounts: Vec<Account>,
     pub avatar: Option<Arc<Image>>,
     pub login: Login,
+    /// Номер спроби: відповіді на скасований вхід нічого не змінюють.
+    pub login_attempt: u64,
     pub login_input: Entity<InputState>,
     /// Акаунт, який просять прибрати: чекаємо підтвердження.
     pub removing_account: Option<uuid::Uuid>,
@@ -155,7 +157,7 @@ pub struct Launcher {
     /// Попередня тема: її видно, поки проступає нова.
     pub previous_look: usize,
     pub focus: FocusHandle,
-    window: AnyWindowHandle,
+    pub(super) window: AnyWindowHandle,
     pub view_size: Size<Pixels>,
     /// Скільки натискань уже потрапило в журнал.
     pub noted_clicks: u8,
@@ -242,6 +244,7 @@ impl Launcher {
             accounts: Vec::new(),
             avatar: None,
             login: Login::Idle,
+            login_attempt: 0,
             login_input,
             new_build: NewBuild::default(),
             name_input,
@@ -267,6 +270,9 @@ impl Launcher {
             noted_clicks: 0,
             _subscriptions: subscriptions,
         };
+        // Без лаунчера вікно входу нікому не потрібне.
+        cx.on_release(|this, cx| this.close_login_window(cx))
+            .detach();
         this.reload(cx);
         this.watch_window(window, cx);
         this.watch_games(cx);

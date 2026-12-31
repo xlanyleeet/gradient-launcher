@@ -122,6 +122,34 @@ pub fn phase(id: &str) -> &'static str {
     }
 }
 
+/// Чому Microsoft, Xbox або Minecraft не пустили в акаунт. Коди XErr дає служба Xbox.
+pub fn explain_login(error: &str) -> Option<&'static str> {
+    let has = |parts: &[&str]| parts.iter().any(|part| error.contains(part));
+    Some(if has(&["2148916233"]) {
+        "У цього акаунта ще немає профілю Xbox. Увійди з ним на xbox.com, створи профіль і спробуй ще раз."
+    } else if has(&["2148916235"]) {
+        "Xbox недоступний у країні цього акаунта."
+    } else if has(&["2148916236", "2148916237"]) {
+        "Акаунт треба підтвердити як дорослий. Зроби це на xbox.com і спробуй ще раз."
+    } else if has(&["2148916238"]) {
+        "Це дитячий акаунт. Дорослий має додати його до сімейної групи Microsoft."
+    } else if has(&["2148916227"]) {
+        "Xbox заблокував цей акаунт. Подробиці є на xbox.com."
+    } else if has(&["Failed to fetch player profile"]) {
+        "Не вдалося отримати профіль гравця. Перевір, чи на цьому акаунті є Minecraft: Java Edition і чи вибрано ім’я на minecraft.net."
+    } else if has(&[
+        "login expired",
+        "No active Microsoft login",
+        "invalid_grant",
+    ]) {
+        "Цей вхід уже не діє. Почни ще раз."
+    } else if has(&["Status Code"]) && has(&["SisuAuthorize", "XstsAuthorize"]) {
+        "Xbox не підтвердив цей акаунт. Увійди з ним на xbox.com і спробуй ще раз."
+    } else {
+        return None;
+    })
+}
+
 /// Причина помилки звичайними словами. Технічний текст показуємо окремо, нижче.
 pub fn explain(error: &str) -> Option<&'static str> {
     let error = error.to_lowercase();
@@ -175,6 +203,19 @@ mod tests {
         assert_eq!(day_from("2026-12-31", today), "Вчора");
         assert_eq!(day_from("2026-12-26", today), "26.12.2026");
         assert_eq!(day_from("щось", today), "щось");
+    }
+
+    #[test]
+    fn login_failures_are_explained() {
+        let child = "Failed to deserialize response to JSON during step XstsAuthorize: missing \
+             field. Status Code: 401 Unauthorized Body: {\"XErr\":2148916238}";
+        assert!(explain_login(child).unwrap().contains("дитячий"));
+        let unknown = "during step XstsAuthorize: x. Status Code: 401 Unauthorized Body: ";
+        assert!(explain_login(unknown).unwrap().contains("Xbox"));
+        assert!(explain_login("Failed to fetch player profile").is_some());
+        assert!(explain_login("Microsoft login expired").is_some());
+        assert_eq!(explain_login("dns error"), None);
+        assert!(explain("Request failed during step SisuAuthenticate: dns error").is_some());
     }
 
     #[test]

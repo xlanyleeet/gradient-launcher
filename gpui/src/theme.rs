@@ -3,6 +3,7 @@
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 
+#[derive(Clone, Copy)]
 pub struct Palette {
     /// Три кольори градієнта вікна.
     pub gradient: [u32; 3],
