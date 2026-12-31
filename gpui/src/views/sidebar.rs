@@ -67,17 +67,20 @@ impl Launcher {
                     .overflow_y_scroll()
                     .children((0..self.profiles().len()).map(|index| self.build_row(index, cx)))
                     .child(
-                        self.row("new-build", self.page == Page::NewBuild)
-                            .text_color(rgb(palette.muted))
-                            .child(div().w(px(26.)).flex().justify_center().child(icon(
-                                "plus",
-                                16.,
-                                palette.muted,
-                            )))
-                            .child("Нова збірка")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_new_build(window, cx);
-                            })),
+                        self.row(
+                            "new-build",
+                            matches!(self.page, Page::NewBuild | Page::Import),
+                        )
+                        .text_color(rgb(palette.muted))
+                        .child(div().w(px(26.)).flex().justify_center().child(icon(
+                            "plus",
+                            16.,
+                            palette.muted,
+                        )))
+                        .child("Нова збірка")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_new_build(window, cx);
+                        })),
                     ),
             )
             .child(div().h(px(8.)).flex_shrink_0())

@@ -14,6 +14,7 @@ use uuid::Uuid;
 use super::account::Login;
 use super::create::NewBuild;
 use super::discover::Discover;
+use super::import::Import;
 use super::settings::Settings;
 use super::skins::Skins;
 use super::viewer::Viewer;
@@ -35,6 +36,7 @@ pub enum Page {
     Screenshots,
     Settings,
     NewBuild,
+    Import,
     Options,
     Account,
 }
@@ -49,6 +51,7 @@ impl Page {
             Page::Screenshots => "Знімки",
             Page::Settings => "Налаштування",
             Page::NewBuild => "Нова збірка",
+            Page::Import => "Імпорт",
             Page::Options => "Параметри збірки",
             Page::Account => "Акаунт",
         }
@@ -128,6 +131,7 @@ pub struct Launcher {
     pub discover: Discover,
     pub settings: Settings,
     pub skins: Skins,
+    pub import: Import,
     pub pictures: Pictures,
     pub viewer: Option<Viewer>,
     /// Відкритий випадний список.
@@ -212,6 +216,7 @@ impl Launcher {
             discover: Discover::new(query),
             settings,
             skins: Skins::default(),
+            import: Import::default(),
             pictures: Pictures::default(),
             viewer: None,
             open_menu: None,

@@ -351,6 +351,8 @@ fn is_long_operation(method: &str) -> bool {
             | "equip_cape"
             | "remove_skin"
             | "reset_skin"
+            | "import"
+            | "import_profile"
             | "detect_java"
             | "download_java_runtime"
     )

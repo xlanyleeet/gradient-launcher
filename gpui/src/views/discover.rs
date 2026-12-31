@@ -152,6 +152,16 @@ impl Discover {
     }
 }
 
+impl Discover {
+    pub fn show_modpacks(&mut self) {
+        if self.kind != Kind::Modpack {
+            self.kind = Kind::Modpack;
+            self.hits.clear();
+            self.shown = None;
+        }
+    }
+}
+
 /// Перша стабільна версія, а якщо таких немає, то найновіша з решти.
 pub fn preferred(versions: &[ProjectVersion]) -> Option<&ProjectVersion> {
     versions

@@ -4,6 +4,7 @@ mod account;
 mod create;
 mod discover;
 mod home;
+mod import;
 mod mods;
 mod project;
 mod screenshots;
@@ -379,6 +380,7 @@ impl Render for Launcher {
             .child(div().relative().flex_1().min_w_0().h_full().map(|this| {
                 match (self.page, self.selected()) {
                     (Page::NewBuild, _) => this.child(self.create_page(cx)),
+                    (Page::Import, _) => this.child(self.import_page(cx)),
                     (Page::Account, _) => this.child(self.account_page(cx)),
                     (Page::Skins, _) => this.child(self.skins_page(cx)),
                     (Page::Screenshots, _) => this.child(self.screenshots_page(cx)),

@@ -180,8 +180,29 @@ impl Launcher {
                 .gap(px(12.))
                 .child(heading("Назва"))
                 .child(
-                    self.field(Input::new(&self.name_input).appearance(false))
-                        .max_w(px(420.)),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(16.))
+                        .child(
+                            self.field(Input::new(&self.name_input).appearance(false))
+                                .flex_1(),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_shrink_0()
+                                .gap(px(8.))
+                                .child(self.link("from-modpack", "Модпак із каталогу").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.discover.show_modpacks();
+                                        this.open_catalogue(cx);
+                                    }),
+                                ))
+                                .child(self.link("from-import", "Імпорт").on_click(
+                                    cx.listener(|this, _, _, cx| this.open(Page::Import, cx)),
+                                )),
+                        ),
                 )
                 .child(heading("Завантажувач модів").pt(px(14.)))
                 .child(
