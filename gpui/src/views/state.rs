@@ -162,7 +162,7 @@ impl Launcher {
                 .placeholder("https://login.live.com/oauth20_desktop.srf?code=…")
         });
         let offline_input = cx.new(|cx| InputState::new(window, cx).placeholder("Ім’я гравця"));
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Знайти на Modrinth"));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Пошук за назвою"));
         let settings = Settings::new(window, cx);
         for input in settings.inputs() {
             // Кнопка «Зберегти» залежить від того, що введено.

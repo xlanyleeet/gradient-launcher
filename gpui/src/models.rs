@@ -117,6 +117,9 @@ pub struct Hit {
     pub icon: Option<String>,
     #[serde(default)]
     pub downloads: u64,
+    /// Сторінка на сайті каталогу. Є лише в CurseForge.
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -1,4 +1,4 @@
-//! Каталог Modrinth: пошук, вибір версії та встановлення.
+//! Каталог: пошук у Modrinth із встановленням і пошук у CurseForge, який веде на його сайт.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -60,6 +60,49 @@ impl Kind {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+enum Site {
+    Modrinth,
+    CurseForge,
+}
+
+impl Site {
+    const ALL: [Self; 2] = [Self::Modrinth, Self::CurseForge];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Modrinth => "modrinth",
+            Self::CurseForge => "curseforge",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Modrinth => "Modrinth",
+            Self::CurseForge => "CurseForge",
+        }
+    }
+
+    /// У CurseForge ядро шукає лише моди й модпаки.
+    fn kinds(self) -> &'static [Kind] {
+        match self {
+            Self::Modrinth => &Kind::ALL,
+            Self::CurseForge => &[Kind::Mod, Kind::Modpack],
+        }
+    }
+}
+
+/// Адреса надходить із мережі, тож у браузері відкривається тільки сайт CurseForge.
+fn is_curseforge_page(address: &str) -> bool {
+    url::Url::parse(address).is_ok_and(|url| {
+        url.scheme() == "https"
+            && matches!(
+                url.host_str(),
+                Some("www.curseforge.com" | "curseforge.com")
+            )
+    })
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub enum Sort {
     Relevance,
     Downloads,
@@ -103,6 +146,7 @@ enum Status {
 /// За якими умовами отримано результати на екрані.
 #[derive(Clone, PartialEq)]
 struct Filters {
+    site: Site,
     query: String,
     kind: Kind,
     sort: Sort,
@@ -116,6 +160,7 @@ pub struct Discover {
     pub open: bool,
     pub kind: Kind,
     pub query: Entity<InputState>,
+    site: Site,
     sort: Sort,
     game_version: Option<String>,
     loader: usize,
@@ -137,6 +182,7 @@ impl Discover {
             open: false,
             kind: Kind::Mod,
             query,
+            site: Site::Modrinth,
             sort: Sort::Relevance,
             game_version: None,
             loader: 0,
@@ -153,9 +199,12 @@ impl Discover {
 }
 
 impl Discover {
+    /// Модпаки встановлюються тільки з Modrinth.
     pub fn show_modpacks(&mut self) {
-        if self.kind != Kind::Modpack {
+        if self.kind != Kind::Modpack || self.site != Site::Modrinth {
+            self.site = Site::Modrinth;
             self.kind = Kind::Modpack;
+            self.next = None;
             self.hits.clear();
             self.shown = None;
         }
@@ -170,6 +219,13 @@ pub fn preferred(versions: &[ProjectVersion]) -> Option<&ProjectVersion> {
         .or_else(|| versions.first())
 }
 
+/// Файли з CurseForge ядро не встановлює, тож проєкт відкривається на сайті.
+fn open_on_site(hit: &Hit, cx: &mut App) {
+    if let Some(url) = hit.url.as_deref().filter(|url| is_curseforge_page(url)) {
+        cx.open_url(url);
+    }
+}
+
 pub fn icon_key(url: &str) -> crate::pictures::Key {
     let side = ICON as u32 * 2;
     (Picture::Url(url.to_owned()), Fit::Cover(side, side))
@@ -180,6 +236,7 @@ impl Launcher {
         let catalogue = &self.discover;
         let modpacks = catalogue.kind == Kind::Modpack;
         Filters {
+            site: catalogue.site,
             query: catalogue.query.read(cx).value().trim().to_owned(),
             kind: catalogue.kind,
             sort: catalogue.sort,
@@ -255,17 +312,24 @@ impl Launcher {
         // Для порожнього запиту «найкращого збігу» немає: ядро саме візьме популярні.
         let sort = (filters.sort != Sort::Relevance || !filters.query.is_empty())
             .then_some(filters.sort.id());
+        // Збірку для пошуку ядро враховує лише в Modrinth, тому CurseForge отримує умови прямо.
+        let (version, loader) = match (&filters.build, filters.site, filters.kind) {
+            (Some((_, version, loader)), Site::CurseForge, Kind::Mod) => {
+                (Some(version.as_str()), Some(loader.as_str()))
+            }
+            _ => (filters.game_version.as_deref(), filters.loader),
+        };
         let request = json!({
             "method": "discover",
             "action": "search",
-            "source": "modrinth",
+            "source": filters.site.id(),
             "query": filters.query,
             "kind": filters.kind.id(),
             "profile": filters.build.as_ref().map(|(id, ..)| id),
             "offset": offset.to_string(),
             "sort": sort,
-            "game_version": filters.game_version,
-            "loader": filters.loader,
+            "game_version": version,
+            "loader": loader,
         });
         self.discover.shown = Some(filters);
         self.request::<SearchPage>(request, cx, move |this, reply, _| {
@@ -291,6 +355,22 @@ impl Launcher {
                 Err(error) => catalogue.status = Status::Failed(error),
             }
         });
+        cx.notify();
+    }
+
+    fn choose_site(&mut self, site: Site, cx: &mut Context<Self>) {
+        let catalogue = &mut self.discover;
+        if catalogue.site == site {
+            return;
+        }
+        catalogue.site = site;
+        if !site.kinds().contains(&catalogue.kind) {
+            catalogue.kind = Kind::Mod;
+        }
+        catalogue.hits.clear();
+        catalogue.next = None;
+        catalogue.shown = None;
+        self.sync_catalogue(cx);
         cx.notify();
     }
 
@@ -449,6 +529,14 @@ impl Launcher {
                             .child(icon("search", 17., self.palette().muted)),
                     )
                     .child(self.menu(
+                        "catalogue-site",
+                        Site::ALL.map(|site| site.label().into()).to_vec(),
+                        catalogue.site as usize,
+                        140.,
+                        cx,
+                        |this, index, _, cx| this.choose_site(Site::ALL[index], cx),
+                    ))
+                    .child(self.menu(
                         "catalogue-sort",
                         sorts,
                         sort.unwrap_or(0),
@@ -465,7 +553,7 @@ impl Launcher {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .children(Kind::ALL.map(|kind| {
+                    .children(catalogue.site.kinds().iter().map(|&kind| {
                         self.choice(kind.id(), kind.label(), kind == catalogue.kind)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.discover.kind = kind;
@@ -543,6 +631,15 @@ impl Launcher {
                     .items_center()
                     .child(spinner("search-wait", 16., TEXT))
                     .child("Шукаю…"),
+                Status::Failed(error) if error.contains("CURSEFORGE_API_KEY") => {
+                    self.curseforge_setup(body)
+                }
+                Status::Failed(error) if error.starts_with("CurseForge rejected") => {
+                    body.child(self.failure("CurseForge не прийняв ключ API.", error))
+                        .child(self.hint(
+                            "Перевір ключ у змінній CURSEFORGE_API_KEY і перезапусти Gradient.",
+                        ))
+                }
                 Status::Failed(error) => body
                     .child(self.failure("Каталог не відповів.", error))
                     .child(self.search_retry(cx)),
@@ -566,6 +663,21 @@ impl Launcher {
         .mt(px(12.))
         .when(searching, |this| this.opacity(0.5))
         .into_any_element()
+    }
+
+    fn curseforge_setup(&self, body: Div) -> Div {
+        body.child(super::heading("CurseForge не налаштовано"))
+            .child(
+                self.hint(
+                    "CurseForge дає шукати лише з ключем API. Запиши свій ключ у змінну середовища CURSEFORGE_API_KEY і перезапусти Gradient.",
+                )
+                .max_w(px(560.)),
+            )
+            .child(
+                self.link("curseforge-key", "Отримати ключ на сайті CurseForge")
+                    .ml(px(-10.))
+                    .on_click(|_, _, cx| cx.open_url("https://console.curseforge.com/")),
+            )
     }
 
     fn search_retry(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -702,8 +814,9 @@ impl Launcher {
                                 .child(small(text::count(hit.downloads))),
                         )
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_project(project.clone(), cx);
+                    .on_click(cx.listener(move |this, _, _, cx| match this.discover.site {
+                        Site::Modrinth => this.open_project(project.clone(), cx),
+                        Site::CurseForge => open_on_site(&project, cx),
                     })),
             )
             .child(
@@ -717,6 +830,17 @@ impl Launcher {
     }
 
     fn install_link(&self, index: usize, hit: &Hit, cx: &mut Context<Self>) -> AnyElement {
+        if self.discover.site == Site::CurseForge {
+            let page = hit.clone();
+            return self
+                .link(("site", index), "Відкрити")
+                .aria_label(format!("Відкрити {} на CurseForge", hit.name))
+                .h(px(32.))
+                .gap(px(6.))
+                .child(icon("external-link", 14., self.palette().accent))
+                .on_click(move |_, _, cx| open_on_site(&page, cx))
+                .into_any_element();
+        }
         let kind = self.discover.kind;
         let palette = self.palette();
         let state = |glyph: AnyElement, label: &'static str| {
@@ -778,7 +902,7 @@ impl Launcher {
 
 #[cfg(test)]
 mod tests {
-    use super::preferred;
+    use super::{is_curseforge_page, preferred};
     use crate::models::ProjectVersion;
 
     #[test]
@@ -793,5 +917,15 @@ mod tests {
         assert_eq!(preferred(&versions).unwrap().id, "b");
         assert_eq!(preferred(&versions[..1]).unwrap().id, "a");
         assert!(preferred(&[]).is_none());
+    }
+
+    #[test]
+    fn only_curseforge_pages_open() {
+        assert!(is_curseforge_page(
+            "https://www.curseforge.com/minecraft/mc-mods/jei"
+        ));
+        assert!(!is_curseforge_page("http://www.curseforge.com/minecraft"));
+        assert!(!is_curseforge_page("https://curseforge.com.example.com/"));
+        assert!(!is_curseforge_page("file:///C:/Windows"));
     }
 }
