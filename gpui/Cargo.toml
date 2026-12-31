@@ -1,0 +1,26 @@
+[package]
+name = "gradient-gpui"
+version = "0.8.5"
+edition = "2024"
+publish = false
+description = "GPUI client for Gradient Launcher"
+license = "GPL-3.0-only"
+
+[dependencies]
+# Версії від 0.13 до 1.2 потребують Rust, новішого за 1.99.1.
+gpui-kit = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "process", "io-util", "time", "fs"] }
+async-channel = "2"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+url = "2"
+uuid = { version = "1", features = ["serde"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

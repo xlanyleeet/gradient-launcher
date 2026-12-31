@@ -1,0 +1,163 @@
+//! Дати, розміри та зрозумілі пояснення технічних помилок ядра.
+
+use chrono::{Datelike as _, Local, NaiveDate};
+
+const MONTHS: [&str; 12] = [
+    "січня",
+    "лютого",
+    "березня",
+    "квітня",
+    "травня",
+    "червня",
+    "липня",
+    "серпня",
+    "вересня",
+    "жовтня",
+    "листопада",
+    "грудня",
+];
+
+/// Ядро повертає місцеву дату у вигляді `2026-12-31`.
+pub fn day(raw: &str) -> String {
+    day_from(raw, Local::now().date_naive())
+}
+
+fn day_from(raw: &str, today: NaiveDate) -> String {
+    let Ok(date) = NaiveDate::parse_from_str(raw, "%Y-%m-%d") else {
+        return raw.to_owned();
+    };
+    match (today - date).num_days() {
+        0 => "Сьогодні".to_owned(),
+        1 => "Вчора".to_owned(),
+        _ => {
+            if date.year() == today.year() {
+                format!("{} {}", date.day(), MONTHS[date.month0() as usize])
+            } else {
+                // Назва місяця разом із роком не вміщується в комірку вузького вікна.
+                date.format("%d.%m.%Y").to_string()
+            }
+        }
+    }
+}
+
+/// `None`, якщо грали менше хвилини: показувати нема чого.
+pub fn played(seconds: u64) -> Option<String> {
+    match seconds / 60 {
+        0 => None,
+        minutes @ 1..60 => Some(format!("{minutes} хв")),
+        minutes => Some(format!("{} год", minutes / 60)),
+    }
+}
+
+pub fn size(bytes: u64) -> Option<String> {
+    const UNITS: [&str; 4] = ["КБ", "МБ", "ГБ", "ТБ"];
+    if bytes == 0 {
+        return None;
+    }
+    let mut value = bytes as f64 / 1024.;
+    let mut unit = 0;
+    while value >= 1024. && unit + 1 < UNITS.len() {
+        value /= 1024.;
+        unit += 1;
+    }
+    let text = if value < 10. {
+        format!("{value:.1}").replace('.', ",")
+    } else {
+        format!("{value:.0}")
+    };
+    Some(format!("{text} {}", UNITS[unit]))
+}
+
+pub fn loader(id: &str) -> &str {
+    match id {
+        "vanilla" => "Vanilla",
+        "fabric" => "Fabric",
+        "forge" => "Forge",
+        "neoforge" => "NeoForge",
+        "quilt" => "Quilt",
+        "horizon" => "Horizon",
+        _ => id,
+    }
+}
+
+pub fn phase(id: &str) -> &'static str {
+    match id {
+        "preparing_instance" => "Готую папку збірки",
+        "resolving_pack" | "reading_pack_manifest" => "Читаю склад модпака",
+        "downloading_pack_file" => "Завантажую модпак",
+        "downloading_content" => "Завантажую моди",
+        "extracting_overrides" => "Розпаковую файли",
+        "resolving_minecraft" => "Шукаю версію Minecraft",
+        "resolving_loader" => "Шукаю завантажувач модів",
+        "preparing_java" => "Готую Java",
+        "downloading_minecraft" => "Завантажую Minecraft",
+        "running_loader_processors" => "Встановлюю завантажувач модів",
+        "finalizing" => "Завершую",
+        "rolling_back" => "Прибираю недовстановлене",
+        _ => "Встановлюю",
+    }
+}
+
+/// Причина помилки звичайними словами. Технічний текст показуємо окремо, нижче.
+pub fn explain(error: &str) -> Option<&'static str> {
+    let error = error.to_lowercase();
+    let has = |parts: &[&str]| parts.iter().any(|part| error.contains(part));
+    Some(if has(&["not logged in", "no credentials"]) {
+        "Щоб грати, спершу увійди в акаунт."
+    } else if has(&[
+        "os error 112",
+        "os error 28",
+        "no space",
+        "not enough space",
+    ]) {
+        "На диску недостатньо місця."
+    } else if has(&["process is using this application directory"]) {
+        "Цією текою даних уже користується інший лаунчер. Закрий його і спробуй ще раз."
+    } else if has(&["hash", "checksum"]) {
+        "Завантажений файл пошкоджений. Спробуй ще раз."
+    } else if has(&[
+        "timed out",
+        "timeout",
+        "dns",
+        "connect",
+        "error sending request",
+        "network",
+        "fetching",
+        "from any source",
+    ]) {
+        "Немає зв’язку із сервером. Перевір інтернет і спробуй ще раз."
+    } else if has(&[
+        "access is denied",
+        "permission denied",
+        "(os error 5)",
+        "os error 13",
+    ]) {
+        "Немає доступу до файлів. Закрий програми, що їх використовують."
+    } else {
+        return None;
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_are_relative_only_when_close() {
+        let today = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        assert_eq!(day_from("2027-01-01", today), "Сьогодні");
+        assert_eq!(day_from("2026-12-31", today), "Вчора");
+        assert_eq!(day_from("2026-12-26", today), "26.12.2026");
+        assert_eq!(day_from("щось", today), "щось");
+    }
+
+    #[test]
+    fn empty_values_are_hidden() {
+        assert_eq!(played(59), None);
+        assert_eq!(played(60 * 59).as_deref(), Some("59 хв"));
+        assert_eq!(played(3600 * 214).as_deref(), Some("214 год"));
+        assert_eq!(size(0), None);
+        assert_eq!(size(3_435_973_837).as_deref(), Some("3,2 ГБ"));
+        assert_eq!(size(20 * 1024 * 1024).as_deref(), Some("20 МБ"));
+    }
+}

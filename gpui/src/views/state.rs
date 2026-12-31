@@ -1,0 +1,650 @@
+//! Стан вікна й обмін із ядром. Усі запити виконуються поза потоком інтерфейсу.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use base64::Engine as _;
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::*;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::account::Login;
+use super::create::NewBuild;
+use crate::art::Art;
+use crate::core_client::CoreClient;
+use crate::models::{
+    Account, ContentItem, CoreEvent, InstallJob, Profile, ProfileSize, UpdateAllResult, World,
+};
+use crate::text;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Page {
+    Home,
+    Mods,
+    Skins,
+    Screenshots,
+    Settings,
+    NewBuild,
+    Options,
+    Account,
+}
+
+impl Page {
+    pub fn label(self) -> &'static str {
+        match self {
+            Page::Home => "Головна",
+            Page::Mods => "Моди",
+            Page::Skins => "Скіни",
+            Page::Screenshots => "Знімки",
+            Page::Settings => "Налаштування",
+            Page::NewBuild => "Нова збірка",
+            Page::Options => "Параметри збірки",
+            Page::Account => "Акаунт",
+        }
+    }
+}
+
+pub enum Library {
+    Loading,
+    Failed(String),
+    Ready(Vec<Profile>),
+}
+
+/// Відповіді ядра про одну збірку. `None` означає, що відповіді ще немає.
+#[derive(Default)]
+pub struct Details {
+    pub content: Option<Result<Vec<ContentItem>, String>>,
+    pub worlds: Option<Result<Vec<World>, String>>,
+    pub size: Option<u64>,
+    pub screenshots: Option<usize>,
+    waiting: usize,
+    stale: bool,
+}
+
+impl Details {
+    pub fn items(&self) -> &[ContentItem] {
+        match &self.content {
+            Some(Ok(items)) => items,
+            _ => &[],
+        }
+    }
+
+    pub fn updates(&self) -> impl Iterator<Item = &ContentItem> {
+        self.items().iter().filter(|item| item.can_update())
+    }
+}
+
+#[derive(Clone)]
+pub enum Retry {
+    Job(Uuid),
+    Reload,
+}
+
+pub struct Notice {
+    pub text: SharedString,
+    pub detail: Option<SharedString>,
+    pub retry: Option<Retry>,
+}
+
+#[derive(Default)]
+struct Refresh {
+    busy: bool,
+    stale: bool,
+}
+
+pub struct Launcher {
+    core: CoreClient,
+    pub page: Page,
+    pub library: Library,
+    refresh: Refresh,
+    selected: Option<String>,
+    details: HashMap<String, Details>,
+    /// Від найстарішого до найновішого, як їх віддає ядро.
+    jobs: Vec<InstallJob>,
+    /// Збірки, для яких «Грати» вже натиснуто, а гра ще не запустилася.
+    launching: HashSet<String>,
+    stopping: HashSet<String>,
+    /// Файли, які зараз оновлюються: збірка та шлях.
+    updating: HashSet<(String, String)>,
+    updating_all: HashSet<String>,
+    pub expanded_worlds: bool,
+    pub accounts: Vec<Account>,
+    pub avatar: Option<Arc<Image>>,
+    pub login: Login,
+    pub login_input: Entity<InputState>,
+    pub new_build: NewBuild,
+    pub name_input: Entity<InputState>,
+    pub notice: Option<Notice>,
+    pub art: Art,
+    pub look: usize,
+    /// Попередня тема: її видно, поки проступає нова.
+    pub previous_look: usize,
+    pub focus: FocusHandle,
+    _subscriptions: [Subscription; 2],
+}
+
+impl Launcher {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Наприклад, Виживання"));
+        let login_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("https://login.live.com/oauth20_desktop.srf?code=…")
+        });
+        let subscriptions = [
+            cx.subscribe(&name_input, |this, _, event, cx| match event {
+                InputEvent::PressEnter { .. } => this.create_build(cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }),
+            cx.subscribe(&login_input, |this, _, event, cx| match event {
+                InputEvent::PressEnter { .. } => this.finish_login(cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }),
+        ];
+
+        let (core, events) = CoreClient::new();
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = events.recv().await {
+                if this
+                    .update(cx, |this, cx| this.on_event(event, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .detach();
+
+        let mut this = Self {
+            core,
+            page: Page::Home,
+            library: Library::Loading,
+            refresh: Refresh::default(),
+            selected: None,
+            details: HashMap::new(),
+            jobs: Vec::new(),
+            launching: HashSet::new(),
+            stopping: HashSet::new(),
+            updating: HashSet::new(),
+            updating_all: HashSet::new(),
+            expanded_worlds: false,
+            accounts: Vec::new(),
+            avatar: None,
+            login: Login::Idle,
+            login_input,
+            new_build: NewBuild::default(),
+            name_input,
+            notice: None,
+            art: Art::load(),
+            look: 0,
+            previous_look: 0,
+            focus,
+            _subscriptions: subscriptions,
+        };
+        this.reload(cx);
+        this
+    }
+
+    /// Надсилає запит ядру й передає відповідь у `then` уже в потоці інтерфейсу.
+    pub fn request<T: DeserializeOwned + Send + 'static>(
+        &self,
+        payload: Value,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
+    ) {
+        let reply = self.core.call::<T>(payload);
+        Self::receive(reply, cx, then);
+    }
+
+    fn receive<T: 'static>(
+        reply: impl Future<Output = T> + 'static,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let reply = reply.await;
+            this.update(cx, |this, cx| {
+                then(this, reply, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.refresh_library(cx);
+        self.refresh_accounts(cx);
+        self.request(json!({ "method": "queue" }), cx, |this, jobs, _| {
+            // Про недоступне ядро вже повідомить бібліотека.
+            this.jobs = jobs.unwrap_or_default();
+        });
+    }
+
+    fn on_event(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
+        match event {
+            CoreEvent::Job(job) => self.on_job(job, cx),
+            CoreEvent::Instance { instance_id } => {
+                self.refresh_library(cx);
+                if self.selected.as_deref() == Some(&instance_id) {
+                    self.refresh_details(instance_id, cx);
+                } else {
+                    self.details.remove(&instance_id);
+                }
+            }
+            CoreEvent::CoreExited(reason) => {
+                self.notice = Some(Notice {
+                    text: "Ядро лаунчера несподівано завершило роботу.".into(),
+                    detail: (!reason.is_empty()).then(|| reason.into()),
+                    retry: Some(Retry::Reload),
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_job(&mut self, job: InstallJob, cx: &mut Context<Self>) {
+        let known = self
+            .jobs
+            .iter_mut()
+            .find(|known| known.job_id == job.job_id);
+        let was_active = known.as_ref().is_none_or(|known| known.is_active());
+        if was_active && !job.is_active() {
+            self.refresh_library(cx);
+            if let Some(id) = &job.instance_id
+                && self.selected.as_ref() == Some(id)
+            {
+                self.refresh_details(id.clone(), cx);
+            }
+            if job.is_failed() {
+                self.show_job_error(&job);
+            }
+        } else if job
+            .instance_id
+            .as_ref()
+            .is_some_and(|id| self.profile(id).is_none())
+        {
+            self.refresh_library(cx);
+        }
+        match self
+            .jobs
+            .iter_mut()
+            .find(|known| known.job_id == job.job_id)
+        {
+            Some(known) => *known = job,
+            None => self.jobs.push(job),
+        }
+    }
+
+    fn show_job_error(&mut self, job: &InstallJob) {
+        let error = job.error.clone().unwrap_or_default();
+        self.notice = Some(Notice {
+            text: text::explain(&error)
+                .unwrap_or("Не вдалося завершити встановлення.")
+                .into(),
+            detail: (!error.is_empty()).then(|| error.into()),
+            retry: Some(Retry::Job(job.job_id)),
+        });
+    }
+
+    /// Показує помилку: причину звичайними словами, а нижче оригінальний текст.
+    pub fn show_error(&mut self, what: &'static str, error: String) {
+        self.notice = Some(Notice {
+            text: text::explain(&error).unwrap_or(what).into(),
+            detail: (!error.is_empty()).then(|| error.into()),
+            retry: None,
+        });
+    }
+
+    pub fn retry(&mut self, retry: Retry, cx: &mut Context<Self>) {
+        self.notice = None;
+        match retry {
+            Retry::Reload => {
+                if !matches!(self.library, Library::Ready(_)) {
+                    self.library = Library::Loading;
+                }
+                self.reload(cx);
+            }
+            Retry::Job(id) => self.job_action(id, "retry", cx),
+        }
+        cx.notify();
+    }
+
+    pub fn job_action(&mut self, id: Uuid, action: &'static str, cx: &mut Context<Self>) {
+        self.request::<Value>(
+            json!({ "method": "job", "id": id, "action": action }),
+            cx,
+            |this, reply, _| {
+                if let Err(error) = reply {
+                    this.show_error("Ядро не виконало цю дію.", error);
+                }
+            },
+        );
+    }
+
+    pub fn refresh_library(&mut self, cx: &mut Context<Self>) {
+        // Події приходять пачками: доки відповіді немає, достатньо запам'ятати, що потрібна ще одна.
+        if self.refresh.busy {
+            self.refresh.stale = true;
+            return;
+        }
+        self.refresh.busy = true;
+        self.request(json!({ "method": "library" }), cx, |this, reply, cx| {
+            this.refresh.busy = false;
+            match reply {
+                Ok(profiles) => this.set_library(profiles, cx),
+                Err(error) if matches!(this.library, Library::Ready(_)) => {
+                    this.show_error("Не вдалося оновити список збірок.", error);
+                }
+                Err(error) => this.library = Library::Failed(error),
+            }
+            if std::mem::take(&mut this.refresh.stale) {
+                this.refresh_library(cx);
+            }
+        });
+    }
+
+    fn set_library(&mut self, mut profiles: Vec<Profile>, cx: &mut Context<Self>) {
+        // Спершу ті, у які грали останніми.
+        profiles.sort_by(|a, b| {
+            b.last_played
+                .cmp(&a.last_played)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        let created = self.new_build.take_created(&profiles);
+        if created.is_some() {
+            self.page = Page::Home;
+        }
+        let selected = created
+            .or_else(|| self.selected.clone())
+            .filter(|id| profiles.iter().any(|profile| profile.id == *id))
+            .or_else(|| profiles.first().map(|profile| profile.id.clone()));
+        self.stopping
+            .retain(|id| profiles.iter().any(|item| item.id == *id && item.running));
+        self.library = Library::Ready(profiles);
+        self.set_selected(selected, cx);
+    }
+
+    fn set_selected(&mut self, selected: Option<String>, cx: &mut Context<Self>) {
+        let look = selected.as_deref().map_or(0, |id| self.art.look_for(id));
+        if look != self.look {
+            self.previous_look = self.look;
+            self.look = look;
+        }
+        if selected != self.selected {
+            self.expanded_worlds = false;
+            self.selected = selected;
+        }
+        if let Some(id) = self.selected.clone()
+            && self
+                .details
+                .get(&id)
+                .is_none_or(|details| matches!(details.content, Some(Err(_))))
+        {
+            self.refresh_details(id, cx);
+        }
+    }
+
+    pub fn select(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.selected.as_ref() != Some(&id) {
+            // Повідомлення стосувалося попередньої збірки.
+            self.notice = None;
+        }
+        self.set_selected(Some(id), cx);
+        self.open(Page::Home, cx);
+    }
+
+    pub fn select_next(&mut self, step: isize, cx: &mut Context<Self>) {
+        let profiles = self.profiles();
+        let current = profiles
+            .iter()
+            .position(|profile| Some(&profile.id) == self.selected.as_ref());
+        let next = current
+            .and_then(|index| index.checked_add_signed(step))
+            .and_then(|index| profiles.get(index))
+            .map(|profile| profile.id.clone());
+        if let Some(id) = next {
+            self.select(id, cx);
+        }
+    }
+
+    pub fn open(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        cx.notify();
+    }
+
+    fn refresh_details(&mut self, id: String, cx: &mut Context<Self>) {
+        const REQUESTS: usize = 4;
+        let details = self.details.entry(id.clone()).or_default();
+        if details.waiting > 0 {
+            details.stale = true;
+            return;
+        }
+        details.waiting = REQUESTS;
+
+        let content = self.core.call(json!({ "method": "content", "id": id }));
+        self.receive_detail(id.clone(), content, cx, |details, reply| {
+            details.content = Some(reply);
+        });
+        let worlds = self.core.worlds(id.clone());
+        self.receive_detail(id.clone(), worlds, cx, |details, reply| {
+            details.worlds = Some(reply);
+        });
+        // Без цих двох чисел можна обійтися, тож їхні помилки просто ховають число.
+        let size = self
+            .core
+            .call(json!({ "method": "profile_size", "id": id }));
+        self.receive_detail(id.clone(), size, cx, |details, reply| {
+            details.size = reply.ok().map(|size: ProfileSize| size.bytes);
+        });
+        let screenshots = self.core.call(json!({ "method": "screenshots", "id": id }));
+        self.receive_detail(id, screenshots, cx, |details, reply| {
+            details.screenshots = reply.ok().map(|list: Vec<Value>| list.len());
+        });
+    }
+
+    fn receive_detail<T: 'static>(
+        &self,
+        id: String,
+        reply: impl Future<Output = Result<T, String>> + 'static,
+        cx: &mut Context<Self>,
+        store: impl FnOnce(&mut Details, Result<T, String>) + 'static,
+    ) {
+        Self::receive(reply, cx, move |this, reply, cx| {
+            // Збірку могли прибрати зі списку, поки ядро відповідало.
+            let Some(details) = this.details.get_mut(&id) else {
+                return;
+            };
+            store(details, reply);
+            details.waiting = details.waiting.saturating_sub(1);
+            if details.waiting == 0 && std::mem::take(&mut details.stale) {
+                this.refresh_details(id, cx);
+            }
+        });
+    }
+
+    pub fn profiles(&self) -> &[Profile] {
+        match &self.library {
+            Library::Ready(profiles) => profiles,
+            _ => &[],
+        }
+    }
+
+    pub fn profile(&self, id: &str) -> Option<&Profile> {
+        self.profiles().iter().find(|profile| profile.id == id)
+    }
+
+    pub fn selected(&self) -> Option<&Profile> {
+        self.profile(self.selected.as_deref()?)
+    }
+
+    pub fn details_of(&self, id: &str) -> Option<&Details> {
+        self.details.get(id)
+    }
+
+    pub fn job_of(&self, id: &str) -> Option<&InstallJob> {
+        self.jobs
+            .iter()
+            .rfind(|job| job.instance_id.as_deref() == Some(id))
+    }
+
+    pub fn is_launching(&self, id: &str) -> bool {
+        self.launching.contains(id)
+    }
+
+    pub fn is_stopping(&self, id: &str) -> bool {
+        self.stopping.contains(id)
+    }
+
+    /// Поки щось оновлюється, гру запускати не можна, і навпаки.
+    pub fn is_updating(&self, id: &str) -> bool {
+        self.updating_all.contains(id) || self.updating.iter().any(|(build, _)| build == id)
+    }
+
+    pub fn is_item_updating(&self, id: &str, path: &str) -> bool {
+        self.updating_all.contains(id)
+            || self
+                .updating
+                .iter()
+                .any(|(build, item)| build == id && item == path)
+    }
+
+    fn can_play(&self, profile: &Profile) -> bool {
+        let id = &profile.id;
+        !(profile.running
+            || profile.quarantined
+            || self.is_launching(id)
+            || self.is_updating(id)
+            || self.job_of(id).is_some_and(|job| job.is_active()))
+    }
+
+    pub fn play_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(profile) = self.selected() else {
+            return;
+        };
+        if self.can_play(profile) {
+            let id = profile.id.clone();
+            self.launch(id.clone(), json!({ "method": "play", "id": id }), cx);
+        }
+    }
+
+    pub fn open_world(&mut self, id: String, world: &str, cx: &mut Context<Self>) {
+        if self
+            .profile(&id)
+            .is_some_and(|profile| self.can_play(profile))
+        {
+            let request = json!({ "method": "open_world", "id": id, "world": world });
+            self.launch(id, request, cx);
+        }
+    }
+
+    fn launch(&mut self, id: String, request: Value, cx: &mut Context<Self>) {
+        self.notice = None;
+        self.launching.insert(id.clone());
+        self.request::<Value>(request, cx, move |this, reply, cx| {
+            this.launching.remove(&id);
+            if let Err(error) = reply {
+                this.show_error("Не вдалося запустити гру.", error);
+            }
+            this.refresh_library(cx);
+        });
+        cx.notify();
+    }
+
+    pub fn stop(&mut self, id: String, cx: &mut Context<Self>) {
+        self.stopping.insert(id.clone());
+        self.request::<Value>(
+            json!({ "method": "stop", "id": id }),
+            cx,
+            move |this, reply, cx| {
+                if let Err(error) = reply {
+                    this.stopping.remove(&id);
+                    this.show_error("Не вдалося зупинити гру.", error);
+                }
+                this.refresh_library(cx);
+            },
+        );
+        cx.notify();
+    }
+
+    pub fn open_folder(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.request::<std::path::PathBuf>(
+            json!({ "method": "profile_folder", "id": id }),
+            cx,
+            |this, reply, cx| match reply {
+                Ok(path) => cx.open_with_system(&path),
+                Err(error) => this.show_error("Не вдалося відкрити папку збірки.", error),
+            },
+        );
+    }
+
+    pub fn update_item(&mut self, id: String, path: String, cx: &mut Context<Self>) {
+        if !self.updating.insert((id.clone(), path.clone())) {
+            return;
+        }
+        self.request::<Value>(
+            json!({ "method": "update_content", "id": id, "path": path }),
+            cx,
+            move |this, reply, cx| {
+                this.updating.remove(&(id.clone(), path));
+                if let Err(error) = reply {
+                    this.show_error("Не вдалося оновити мод.", error);
+                }
+                this.refresh_details(id, cx);
+            },
+        );
+        cx.notify();
+    }
+
+    pub fn update_all(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.updating_all.insert(id.clone()) {
+            return;
+        }
+        self.request::<UpdateAllResult>(
+            json!({ "method": "update_all_content", "id": id }),
+            cx,
+            move |this, reply, cx| {
+                this.updating_all.remove(&id);
+                match reply {
+                    Ok(result) if result.failed > 0 => {
+                        this.notice = Some(Notice {
+                            text: format!(
+                                "Оновлено: {}. Не вдалося оновити: {}.",
+                                result.updated, result.failed
+                            )
+                            .into(),
+                            detail: result
+                                .errors
+                                .first()
+                                .map(|first| format!("{}: {}", first.path, first.error).into()),
+                            retry: None,
+                        });
+                    }
+                    Ok(_) => {}
+                    Err(error) => this.show_error("Не вдалося оновити моди.", error),
+                }
+                this.refresh_details(id, cx);
+            },
+        );
+        cx.notify();
+    }
+
+    pub fn refresh_accounts(&mut self, cx: &mut Context<Self>) {
+        self.request::<Vec<Account>>(json!({ "method": "accounts" }), cx, |this, reply, _| {
+            let Ok(accounts) = reply else { return };
+            this.avatar = accounts
+                .iter()
+                .find(|account| account.selected)
+                .and_then(|account| account.avatar_png.as_ref())
+                .and_then(|png| base64::engine::general_purpose::STANDARD.decode(png).ok())
+                .map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png)));
+            this.accounts = accounts;
+        });
+    }
+}
