@@ -91,6 +91,16 @@ pub struct ContentItem {
     pub kind: String,
     #[serde(default)]
     pub project_id: Option<String>,
+    #[serde(default)]
+    pub file: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// Іконка з самого файлу, яку зберегло ядро.
+    #[serde(default)]
+    pub icon_path: Option<PathBuf>,
+    /// Проєкти Modrinth, без яких файл не працює.
+    #[serde(default)]
+    pub requires: Vec<String>,
 }
 
 impl ContentItem {

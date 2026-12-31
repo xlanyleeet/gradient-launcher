@@ -1591,11 +1591,32 @@ async fn handle(
                 }
             }
             items.sort_by_cached_key(|item| item.file_name.to_lowercase());
+            // Обов'язкові залежності відомі лише для файлів із Modrinth. Без мережі їх може не бути.
+            let version_ids: Vec<&str> = items.iter()
+                .filter_map(|item| item.version.as_ref().map(|version| version.id.as_str()))
+                .collect();
+            let mut requires: HashMap<String, Vec<String>> = theseus::cache::get_version_many(&version_ids, None)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|version| {
+                    let projects = version.dependencies.into_iter()
+                        .filter(|dependency| matches!(dependency.dependency_type, theseus::data::DependencyType::Required))
+                        .filter_map(|dependency| dependency.project_id)
+                        .collect();
+                    (version.id, projects)
+                })
+                .collect();
             json!(items.into_iter().map(|item| {
                 let pack_default = is_pack_default(&item);
                 let can_choose_version = item.project_type == theseus::data::ProjectType::Mod
                     && item.project.is_some() && !item.locked && item.synced_pack.is_none();
                 let project_id = item.project.as_ref().map(|project| project.id.clone());
+                let icon = item.project.as_ref().and_then(|project| project.icon_url.clone());
+                let icon_path = item.embedded_metadata.as_ref().and_then(|meta| meta.icon_path.clone());
+                let requires = item.version.as_ref()
+                    .and_then(|version| requires.remove(&version.id))
+                    .unwrap_or_default();
                 let name = item.project.map(|project| project.title)
                     .or_else(|| item.embedded_metadata.as_ref().and_then(|meta| meta.name.clone()))
                     .unwrap_or_else(|| item.file_name.clone());
@@ -1615,6 +1636,9 @@ async fn handle(
                     "kind": item.project_type,
                     "can_choose_version": can_choose_version,
                     "project_id": project_id,
+                    "icon": icon,
+                    "icon_path": icon_path,
+                    "requires": requires,
                 })
             }).collect::<Vec<_>>())
         }

@@ -53,36 +53,6 @@ impl Launcher {
             })
     }
 
-    fn installed(&self, build: &Profile, cx: &mut Context<Self>) -> impl IntoElement {
-        let details = self.details_of(&build.id);
-        let content = details.and_then(|details| details.content.as_ref());
-        let body = div().pt(px(12.)).pb(px(40.)).max_w(px(900.));
-        div()
-            .id("installed")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .child(match content {
-                None => body.child(self.hint("Читаю папку збірки…")),
-                Some(Err(error)) => body.child(self.failure("Не вдалося прочитати моди.", error)),
-                Some(Ok(items)) if items.is_empty() => {
-                    body.child(self.hint("Тут поки порожньо.")).child(
-                        div().pt(px(18.)).flex().child(
-                            self.pill("to-catalogue")
-                                .child("Відкрити каталог")
-                                .on_click(cx.listener(|this, _, _, cx| this.open_catalogue(cx))),
-                        ),
-                    )
-                }
-                Some(Ok(items)) => body.children(
-                    items
-                        .iter()
-                        .enumerate()
-                        .map(|(index, item)| self.content_row(build, index, item, cx)),
-                ),
-            })
-    }
-
     pub(super) fn failure(&self, what: &'static str, error: &str) -> Div {
         div().child(text::explain(error).unwrap_or(what)).child(
             self.hint(error.to_owned())

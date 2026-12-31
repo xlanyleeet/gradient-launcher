@@ -6,6 +6,7 @@ mod create;
 mod discover;
 mod home;
 mod import;
+mod installed;
 mod mods;
 mod project;
 mod screenshots;

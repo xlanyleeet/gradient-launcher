@@ -16,6 +16,7 @@ use super::account::Login;
 use super::create::NewBuild;
 use super::discover::Discover;
 use super::import::Import;
+use super::installed::Installed;
 use super::settings::Settings;
 use super::skins::Skins;
 use super::viewer::Viewer;
@@ -108,7 +109,7 @@ struct Refresh {
 }
 
 pub struct Launcher {
-    core: CoreClient,
+    pub core: CoreClient,
     pub page: Page,
     pub library: Library,
     refresh: Refresh,
@@ -134,6 +135,7 @@ pub struct Launcher {
     pub new_build: NewBuild,
     pub name_input: Entity<InputState>,
     pub discover: Discover,
+    pub installed: Installed,
     pub settings: Settings,
     pub skins: Skins,
     pub import: Import,
@@ -165,6 +167,10 @@ impl Launcher {
         });
         let offline_input = cx.new(|cx| InputState::new(window, cx).placeholder("Ім’я гравця"));
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Пошук за назвою"));
+        let installed_query =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Пошук у збірці"));
+        cx.observe(&installed_query, |_, _, cx| cx.notify())
+            .detach();
         let settings = Settings::new(window, cx);
         for input in settings.inputs() {
             // Кнопка «Зберегти» залежить від того, що введено.
@@ -226,6 +232,7 @@ impl Launcher {
             new_build: NewBuild::default(),
             name_input,
             discover: Discover::new(query),
+            installed: Installed::new(installed_query),
             settings,
             skins: Skins::default(),
             import: Import::default(),
@@ -436,6 +443,7 @@ impl Launcher {
         }
         if selected != self.selected {
             self.expanded_worlds = false;
+            self.installed.forget();
             self.selected = selected;
         }
         if let Some(id) = self.selected.clone()
@@ -665,6 +673,27 @@ impl Launcher {
                 .updating
                 .iter()
                 .any(|(build, item)| build == id && item == path)
+    }
+
+    pub fn set_items_busy(&mut self, id: &str, paths: &[String], busy: bool) {
+        for path in paths {
+            let key = (id.to_owned(), path.clone());
+            if busy {
+                self.updating.insert(key);
+            } else {
+                self.updating.remove(&key);
+            }
+        }
+    }
+
+    pub fn patch_items(&mut self, id: &str, change: impl FnOnce(&mut Vec<ContentItem>)) {
+        if let Some(Ok(items)) = self
+            .details
+            .get_mut(id)
+            .and_then(|details| details.content.as_mut())
+        {
+            change(items);
+        }
     }
 
     fn can_play(&self, profile: &Profile) -> bool {
