@@ -47,6 +47,14 @@ pub struct CoreClient {
     inner: Arc<Inner>,
 }
 
+/// Виконує роботу поза потоком інтерфейсу. `None`, якщо вона аварійно завершилася.
+pub fn background<T: Send + 'static>(
+    work: impl Future<Output = T> + Send + 'static,
+) -> impl Future<Output = Option<T>> {
+    let task = RUNTIME.spawn(work);
+    async move { task.await.ok() }
+}
+
 impl CoreClient {
     pub fn new() -> (Self, async_channel::Receiver<CoreEvent>) {
         let (event_tx, event_rx) = async_channel::unbounded();
@@ -335,6 +343,7 @@ fn is_long_operation(method: &str) -> bool {
             | "update_all_content"
             | "profile_size"
             | "finish_login"
+            | "discover"
     )
 }
 

@@ -68,6 +68,23 @@ pub fn size(bytes: u64) -> Option<String> {
     Some(format!("{text} {}", UNITS[unit]))
 }
 
+/// Скорочене число: `12,3 млн`.
+pub fn count(number: u64) -> String {
+    let (value, unit) = match number {
+        0..1_000 => return number.to_string(),
+        1_000..1_000_000 => (number as f64 / 1e3, "тис."),
+        1_000_000..1_000_000_000 => (number as f64 / 1e6, "млн"),
+        _ => (number as f64 / 1e9, "млрд"),
+    };
+    // Округлення вниз, щоб не вийшло «1000 тис.».
+    if value < 100. {
+        let text = format!("{:.1}", (value * 10.).floor() / 10.).replace('.', ",");
+        format!("{} {unit}", text.trim_end_matches(",0"))
+    } else {
+        format!("{} {unit}", value.floor())
+    }
+}
+
 pub fn loader(id: &str) -> &str {
     match id {
         "vanilla" => "Vanilla",
@@ -113,6 +130,8 @@ pub fn explain(error: &str) -> Option<&'static str> {
         "На диску недостатньо місця."
     } else if has(&["process is using this application directory"]) {
         "Цією текою даних уже користується інший лаунчер. Закрий його і спробуй ще раз."
+    } else if has(&["закрийте minecraft"]) {
+        "Спершу закрий гру в цій збірці."
     } else if has(&["hash", "checksum"]) {
         "Завантажений файл пошкоджений. Спробуй ще раз."
     } else if has(&[
@@ -159,5 +178,14 @@ mod tests {
         assert_eq!(size(0), None);
         assert_eq!(size(3_435_973_837).as_deref(), Some("3,2 ГБ"));
         assert_eq!(size(20 * 1024 * 1024).as_deref(), Some("20 МБ"));
+    }
+
+    #[test]
+    fn counts_are_short() {
+        assert_eq!(count(999), "999");
+        assert_eq!(count(1_000), "1 тис.");
+        assert_eq!(count(999_999), "999 тис.");
+        assert_eq!(count(12_345_678), "12,3 млн");
+        assert_eq!(count(163_000_000), "163 млн");
     }
 }

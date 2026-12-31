@@ -112,13 +112,18 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         // На головній виділено вибрану збірку, а не сам розділ.
-        let selected = self.page == page && (page != Page::Home || self.selected().is_none());
+        let current = match self.page {
+            Page::Project => Page::Mods,
+            page => page,
+        };
+        let selected = current == page && (page != Page::Home || self.selected().is_none());
         self.row(page.label(), selected)
             .child(icon(glyph, 17., TEXT).opacity(0.85))
             .child(div().flex_1().child(page.label()))
             .children(count.map(|count| self.detail(count)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open(page, cx);
+                this.sync_catalogue(cx);
                 this.focus.focus(window, cx);
             }))
     }

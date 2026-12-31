@@ -1,33 +1,86 @@
-//! Уміст збірки: моди, пакети ресурсів, шейдери та їхні оновлення.
+//! Моди: вміст збірки з оновленнями та каталог.
 
 use gpui_kit::*;
 
-use super::{Launcher, icon, icon_button, spinner};
+use super::{Launcher, MARGIN, Page, icon, icon_button, spinner};
 use crate::models::{ContentItem, Profile};
 use crate::text;
 use crate::theme::{TEXT, tone};
 
 impl Launcher {
-    pub(super) fn mods_page(&self, build: &Profile, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn mods_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let catalogue = self.discover.open;
+        div()
+            .size_full()
+            .pt(px(76.))
+            .px(px(MARGIN))
+            .flex()
+            .flex_col()
+            .child(self.page_title(Page::Mods.label()))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .h(px(40.))
+                    .mt(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        self.choice("installed-tab", "У збірці", !catalogue)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.discover.open = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        self.choice("catalogue-tab", "Каталог", catalogue)
+                            .on_click(cx.listener(|this, _, _, cx| this.open_catalogue(cx))),
+                    )
+                    .child(div().flex_1())
+                    .children(self.selected().map(|build| self.build_menu(build, cx))),
+            )
+            .child(match self.selected() {
+                _ if catalogue => self.catalogue(cx).into_any_element(),
+                Some(build) => self.installed(build, cx).into_any_element(),
+                None => self
+                    .hint(
+                        self.why_no_build(
+                            "Збірок ще немає. Моди з’являться тут, коли створиш першу.",
+                        ),
+                    )
+                    .pt(px(24.))
+                    .into_any_element(),
+            })
+    }
+
+    fn installed(&self, build: &Profile, cx: &mut Context<Self>) -> impl IntoElement {
         let details = self.details_of(&build.id);
         let content = details.and_then(|details| details.content.as_ref());
-        let body = div().pt(px(8.)).max_w(px(900.));
-        self.page(match content {
-            None => body.child(self.hint("Читаю папку збірки…")),
-            Some(Err(error)) => body.child(self.failure("Не вдалося прочитати моди.", error)),
-            Some(Ok(items)) if items.is_empty() => body.child(self.hint(format!(
-                "У збірці «{}» поки немає модів. Додавати їх звідси ще не можна.",
-                build.name
-            ))),
-            Some(Ok(items)) => body
-                .child(self.hint(format!("Збірка «{}»", build.name)).pb(px(12.)))
-                .children(
+        let body = div().pt(px(12.)).pb(px(40.)).max_w(px(900.));
+        div()
+            .id("installed")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(match content {
+                None => body.child(self.hint("Читаю папку збірки…")),
+                Some(Err(error)) => body.child(self.failure("Не вдалося прочитати моди.", error)),
+                Some(Ok(items)) if items.is_empty() => {
+                    body.child(self.hint("Тут поки порожньо.")).child(
+                        div().pt(px(18.)).flex().child(
+                            self.pill("to-catalogue")
+                                .child("Відкрити каталог")
+                                .on_click(cx.listener(|this, _, _, cx| this.open_catalogue(cx))),
+                        ),
+                    )
+                }
+                Some(Ok(items)) => body.children(
                     items
                         .iter()
                         .enumerate()
                         .map(|(index, item)| self.content_row(build, index, item, cx)),
                 ),
-        })
+            })
     }
 
     pub(super) fn failure(&self, what: &'static str, error: &str) -> Div {

@@ -21,6 +21,9 @@ pub struct Profile {
     pub running: bool,
     #[serde(default)]
     pub quarantined: bool,
+    /// Проєкт Modrinth, з якого створено збірку.
+    #[serde(default)]
+    pub modpack_project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -82,6 +85,8 @@ pub struct ContentItem {
     pub pack_default: bool,
     #[serde(default)]
     pub kind: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
 }
 
 impl ContentItem {
@@ -93,6 +98,59 @@ impl ContentItem {
             && !self.pack_default
             && !self.path.is_empty()
     }
+}
+
+/// Рядок у результатах пошуку каталогу.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Hit {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub downloads: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SearchPage {
+    pub hits: Vec<Hit>,
+    #[serde(default)]
+    pub next_offset: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProjectVersion {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub channel: String,
+    #[serde(default)]
+    pub game_versions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProjectInfo {
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub license: String,
+    #[serde(default)]
+    pub license_id: String,
+    #[serde(default)]
+    pub updated: String,
+    pub url: String,
+    #[serde(default)]
+    pub gallery: Option<String>,
+    #[serde(default)]
+    pub gallery_images: Vec<String>,
+    #[serde(default)]
+    pub gallery_originals: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

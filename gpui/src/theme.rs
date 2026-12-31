@@ -76,4 +76,11 @@ pub fn apply(cx: &mut App) {
     theme.secondary_hover = tone(TEXT, 0.14);
     theme.secondary_active = tone(TEXT, 0.22);
     theme.danger = rgb(ERROR).into();
+    // Описи проєктів.
+    theme.link = rgb(TEXT).into();
+    theme.border = tone(TEXT, 0.16);
+    theme.muted = tone(TEXT, 0.08);
+    theme.muted_foreground = tone(TEXT, 0.7);
+    theme.table_head = tone(TEXT, 0.08);
+    theme.table_head_foreground = rgb(TEXT).into();
 }

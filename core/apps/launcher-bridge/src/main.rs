@@ -1472,6 +1472,10 @@ async fn handle(
                     "running": is_running,
                     "quarantined": entry.quarantined,
                     "is_modpack": matches!(entry.link, theseus::data::InstanceLink::ModrinthModpack { .. }),
+                    "modpack_project_id": match &entry.link {
+                        theseus::data::InstanceLink::ModrinthModpack { project_id, .. } => Some(project_id),
+                        _ => None,
+                    },
                     "group_ids": entry.group_ids,
                 }));
             }
@@ -1591,6 +1595,7 @@ async fn handle(
                 let pack_default = is_pack_default(&item);
                 let can_choose_version = item.project_type == theseus::data::ProjectType::Mod
                     && item.project.is_some() && !item.locked && item.synced_pack.is_none();
+                let project_id = item.project.as_ref().map(|project| project.id.clone());
                 let name = item.project.map(|project| project.title)
                     .or_else(|| item.embedded_metadata.as_ref().and_then(|meta| meta.name.clone()))
                     .unwrap_or_else(|| item.file_name.clone());
@@ -1609,6 +1614,7 @@ async fn handle(
                     "pack_default": pack_default,
                     "kind": item.project_type,
                     "can_choose_version": can_choose_version,
+                    "project_id": project_id,
                 })
             }).collect::<Vec<_>>())
         }

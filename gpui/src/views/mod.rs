@@ -2,11 +2,15 @@
 
 mod account;
 mod create;
+mod discover;
 mod home;
 mod mods;
+mod project;
 mod sidebar;
 mod state;
+mod viewer;
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::TitleBar;
@@ -30,11 +34,26 @@ impl Launcher {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        if self.viewer.is_some() {
+            match key {
+                "escape" => self.viewer = None,
+                "left" => self.turn_picture(-1, cx),
+                "right" => self.turn_picture(1, cx),
+                _ => return,
+            }
+            cx.notify();
+            return;
+        }
+        if key == "escape" && self.open_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
         // Якщо фокус на кнопці чи в полі, клавіші належать їм.
         if self.page != Page::Home || !self.focus.is_focused(window) {
             return;
         }
-        match event.keystroke.key.as_str() {
+        match key {
             "up" => self.select_next(-1, cx),
             "down" => self.select_next(1, cx),
             "enter" => self.play_selected(cx),
@@ -45,6 +64,16 @@ impl Launcher {
     /// Градієнт теми, а на головній ще й сцена збірки.
     fn backdrop(&self, look: usize, art_height: f32) -> Div {
         let look = &self.art.looks[look];
+        let scene = match self.page {
+            Page::Home => Some(look.scene.clone()),
+            Page::Project => self
+                .discover
+                .project
+                .as_ref()
+                .and_then(|project| self.pictures.get(&project.scene()?))
+                .map(ImageSource::Render),
+            _ => None,
+        };
         let [from, middle, to] = look.palette.gradient;
         let layer = || div().absolute().inset_0();
         layer()
@@ -59,21 +88,15 @@ impl Launcher {
                 linear_color_stop(tone(to, 0.), 0.55),
                 linear_color_stop(tone(to, 1.), 1.),
             )))
-            .when(self.page == Page::Home, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left(px(SIDEBAR))
-                        .right_0()
-                        .h(px(art_height))
-                        .child(
-                            img(look.scene.clone())
-                                .size_full()
-                                .object_fit(ObjectFit::Fill),
-                        ),
-                )
-            })
+            .children(scene.map(|scene| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(SIDEBAR))
+                    .right_0()
+                    .h(px(art_height))
+                    .child(img(scene).size_full().object_fit(ObjectFit::Fill))
+            }))
     }
 
     /// Сторінка із заголовком, що гортається.
@@ -85,14 +108,112 @@ impl Launcher {
             .pt(px(76.))
             .pb(px(40.))
             .px(px(MARGIN))
-            .child(
-                div()
-                    .text_size(px(40.))
-                    .line_height(px(52.))
-                    .font_weight(FontWeight::BOLD)
-                    .child(self.page.label()),
-            )
+            .child(self.page_title(self.page.label()))
             .child(content)
+    }
+
+    fn page_title(&self, text: &'static str) -> Div {
+        div()
+            .flex_shrink_0()
+            .text_size(px(40.))
+            .line_height(px(52.))
+            .font_weight(FontWeight::BOLD)
+            .child(text)
+    }
+
+    /// Випадний список.
+    #[allow(clippy::too_many_arguments)]
+    fn menu(
+        &self,
+        id: &'static str,
+        options: Vec<SharedString>,
+        selected: usize,
+        width: f32,
+        cx: &mut Context<Self>,
+        pick: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Div {
+        let palette = self.palette();
+        let pick = Rc::new(pick);
+        let label = options.get(selected).cloned().unwrap_or_default();
+        let list = |options: Vec<SharedString>, cx: &mut Context<Self>| {
+            div()
+                .id("menu-list")
+                .absolute()
+                .top(px(44.))
+                .right_0()
+                .min_w(px(width))
+                .max_w(px(360.))
+                .max_h(px(320.))
+                .overflow_y_scroll()
+                .occlude()
+                .p(px(5.))
+                .rounded(px(12.))
+                .bg(rgb(palette.sidebar))
+                .border_1()
+                .border_color(tone(palette.line, 0.4))
+                .shadow_lg()
+                .children(options.into_iter().enumerate().map(|(index, option)| {
+                    let pick = pick.clone();
+                    control(("option", index))
+                        .h(px(36.))
+                        .px(px(10.))
+                        .gap(px(10.))
+                        .rounded(px(8.))
+                        .hover(|style| style.bg(tone(TEXT, 0.08)))
+                        .when(index == selected, |this| {
+                            this.font_weight(FontWeight::SEMIBOLD)
+                                .bg(tone(palette.accent, 0.18))
+                        })
+                        .child(div().min_w_0().truncate().child(option))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_menu = None;
+                            pick(this, index, window, cx);
+                            cx.notify();
+                        }))
+                }))
+        };
+        div()
+            .relative()
+            .flex_shrink_0()
+            .w(px(width))
+            .child(
+                control(id)
+                    .w_full()
+                    .h(px(40.))
+                    .pl(px(14.))
+                    .pr(px(10.))
+                    .gap(px(8.))
+                    .rounded(px(10.))
+                    .bg(tone(TEXT, 0.07))
+                    .hover(|style| style.bg(tone(TEXT, 0.13)))
+                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .child(icon("chevron-down", 15., palette.muted))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_menu = Some(id);
+                        cx.notify();
+                    })),
+            )
+            .when(self.open_menu == Some(id), |this| {
+                let shield = div()
+                    .id("menu-shield")
+                    .size_full()
+                    .occlude()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_menu = None;
+                        cx.notify();
+                    }));
+                // Прозорий шар на все вікно закриває список, коли клацнути деінде.
+                let size = self.view_size;
+                this.child(
+                    deferred(
+                        anchored()
+                            .position(point(px(0.), px(0.)))
+                            .child(div().w(size.width).h(size.height).child(shield)),
+                    )
+                    .with_priority(1),
+                )
+                .child(deferred(list(options, cx)).with_priority(2))
+            })
     }
 
     fn placeholder(&self) -> impl IntoElement {
@@ -187,6 +308,22 @@ impl Launcher {
             .text_color(rgb(palette.on_accent))
     }
 
+    /// Напис на місці головної кнопки, поки натискати нема чого.
+    fn still(&self) -> Div {
+        div()
+            .h(px(48.))
+            .px(px(22.))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .rounded_full()
+            .text_size(px(17.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .bg(black().opacity(0.6))
+    }
+
     /// Рамка навколо текстового поля.
     fn field(&self, input: impl IntoElement) -> Div {
         let palette = self.palette();
@@ -206,6 +343,7 @@ impl Launcher {
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = window.viewport_size();
+        self.view_size = view;
         let art_height = (f32::from(view.width) - SIDEBAR) * art::RATIO;
         div()
             .track_focus(&self.focus)
@@ -232,11 +370,15 @@ impl Render for Launcher {
                         this.child(self.home(build, art_height, view.height.into(), cx))
                     }
                     (Page::Home, None) => this.child(self.no_builds(cx)),
-                    (Page::Mods, Some(build)) => this.child(self.mods_page(build, cx)),
+                    (Page::Mods, _) => this.child(self.mods_page(cx)),
+                    (Page::Project, _) if let Some(project) = &self.discover.project => {
+                        this.child(self.project_page(project, art_height, view.height.into(), cx))
+                    }
                     _ => this.child(self.placeholder()),
                 }
             }))
             .children(self.notice.as_ref().map(|notice| self.notice(notice, cx)))
+            .children(self.viewer.as_ref().map(|viewer| self.viewer(viewer, cx)))
             .child(
                 div().absolute().top_0().left_0().w_full().child(
                     TitleBar::new()

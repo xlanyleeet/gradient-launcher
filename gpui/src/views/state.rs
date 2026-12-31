@@ -12,17 +12,21 @@ use uuid::Uuid;
 
 use super::account::Login;
 use super::create::NewBuild;
+use super::discover::Discover;
+use super::viewer::Viewer;
 use crate::art::Art;
-use crate::core_client::CoreClient;
+use crate::core_client::{CoreClient, background};
 use crate::models::{
     Account, ContentItem, CoreEvent, InstallJob, Profile, ProfileSize, UpdateAllResult, World,
 };
+use crate::pictures::{self, Pictures};
 use crate::text;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
     Home,
     Mods,
+    Project,
     Skins,
     Screenshots,
     Settings,
@@ -36,6 +40,7 @@ impl Page {
         match self {
             Page::Home => "Головна",
             Page::Mods => "Моди",
+            Page::Project => "Проєкт",
             Page::Skins => "Скіни",
             Page::Screenshots => "Знімки",
             Page::Settings => "Налаштування",
@@ -116,13 +121,19 @@ pub struct Launcher {
     pub login_input: Entity<InputState>,
     pub new_build: NewBuild,
     pub name_input: Entity<InputState>,
+    pub discover: Discover,
+    pub pictures: Pictures,
+    pub viewer: Option<Viewer>,
+    /// Відкритий випадний список.
+    pub open_menu: Option<&'static str>,
     pub notice: Option<Notice>,
     pub art: Art,
     pub look: usize,
     /// Попередня тема: її видно, поки проступає нова.
     pub previous_look: usize,
     pub focus: FocusHandle,
-    _subscriptions: [Subscription; 2],
+    pub view_size: Size<Pixels>,
+    _subscriptions: [Subscription; 3],
 }
 
 impl Launcher {
@@ -135,7 +146,13 @@ impl Launcher {
             InputState::new(window, cx)
                 .placeholder("https://login.live.com/oauth20_desktop.srf?code=…")
         });
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Знайти на Modrinth"));
         let subscriptions = [
+            cx.subscribe(&query, |this, _, event, cx| match event {
+                InputEvent::PressEnter { .. } => this.sync_catalogue(cx),
+                InputEvent::Change => this.query_changed(cx),
+                _ => {}
+            }),
             cx.subscribe(&name_input, |this, _, event, cx| match event {
                 InputEvent::PressEnter { .. } => this.create_build(cx),
                 InputEvent::Change => cx.notify(),
@@ -180,11 +197,16 @@ impl Launcher {
             login_input,
             new_build: NewBuild::default(),
             name_input,
+            discover: Discover::new(query),
+            pictures: Pictures::default(),
+            viewer: None,
+            open_menu: None,
             notice: None,
             art: Art::load(),
             look: 0,
             previous_look: 0,
             focus,
+            view_size: Size::default(),
             _subscriptions: subscriptions,
         };
         this.reload(cx);
@@ -400,6 +422,34 @@ impl Launcher {
         self.open(Page::Home, cx);
     }
 
+    /// Змінює збірку, не полишаючи сторінки.
+    pub fn switch_build(&mut self, id: String, cx: &mut Context<Self>) {
+        self.set_selected(Some(id), cx);
+        self.sync_catalogue(cx);
+        cx.notify();
+    }
+
+    pub fn want_picture(&mut self, key: pictures::Key, cx: &mut Context<Self>) {
+        if !self.pictures.start(&key) {
+            return;
+        }
+        let image = background(pictures::load(key.clone()));
+        Self::receive(image, cx, move |this, image, cx| {
+            for old in this.pictures.finish(key, image.flatten()) {
+                cx.drop_image(old, None);
+            }
+        });
+    }
+
+    /// Перечитує вміст збірки після встановлення.
+    pub fn refresh_content(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.selected.as_ref() == Some(&id) {
+            self.refresh_details(id, cx);
+        } else {
+            self.details.remove(&id);
+        }
+    }
+
     pub fn select_next(&mut self, step: isize, cx: &mut Context<Self>) {
         let profiles = self.profiles();
         let current = profiles
@@ -482,6 +532,15 @@ impl Launcher {
 
     pub fn selected(&self) -> Option<&Profile> {
         self.profile(self.selected.as_deref()?)
+    }
+
+    /// Пояснення для сторінок, яким потрібна збірка.
+    pub fn why_no_build(&self, empty: &'static str) -> &'static str {
+        match self.library {
+            Library::Ready(_) => empty,
+            Library::Loading => "Читаю список збірок…",
+            Library::Failed(_) => "Ядро не відповідає. Причина на сторінці «Головна».",
+        }
     }
 
     pub fn details_of(&self, id: &str) -> Option<&Details> {

@@ -39,6 +39,22 @@ impl NewBuild {
         Some(created)
     }
 
+    /// Після зміни списку збірок треба відкрити ту, якої в ньому ще не було.
+    fn expect(&mut self, profiles: &[Profile]) {
+        self.before = Some(profiles.iter().map(|profile| profile.id.clone()).collect());
+    }
+
+    pub fn forget_expected(&mut self) {
+        self.before = None;
+    }
+
+    pub fn known_versions(&self) -> &[String] {
+        match &self.versions {
+            Some(Ok(versions)) => versions,
+            _ => &[],
+        }
+    }
+
     fn loader_id(&self) -> &'static str {
         LOADERS[self.loader]
     }
@@ -63,7 +79,13 @@ impl Launcher {
         self.load_versions(cx);
     }
 
-    fn load_versions(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn expect_new_build(&mut self) {
+        let mut form = std::mem::take(&mut self.new_build);
+        form.expect(self.profiles());
+        self.new_build = form;
+    }
+
+    pub(super) fn load_versions(&mut self, cx: &mut Context<Self>) {
         if matches!(self.new_build.versions, Some(Ok(_))) {
             return;
         }
@@ -124,12 +146,7 @@ impl Launcher {
         }
         self.notice = None;
         self.new_build.busy = true;
-        self.new_build.before = Some(
-            self.profiles()
-                .iter()
-                .map(|profile| profile.id.clone())
-                .collect(),
-        );
+        self.expect_new_build();
         self.request::<Value>(
             json!({
                 "method": "create_profile",
@@ -142,7 +159,7 @@ impl Launcher {
             |this, reply, cx| {
                 this.new_build.busy = false;
                 if let Err(error) = reply {
-                    this.new_build.before = None;
+                    this.new_build.forget_expected();
                     this.show_error("Не вдалося створити збірку.", error);
                 }
                 this.refresh_library(cx);
@@ -260,7 +277,7 @@ impl Launcher {
         }
     }
 
-    fn choice(
+    pub(super) fn choice(
         &self,
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,

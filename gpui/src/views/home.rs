@@ -9,7 +9,7 @@ use crate::text;
 use crate::theme::{TEXT, tone};
 
 /// На скільки характеристики заходять на сцену.
-const OVERLAP: f32 = 52.;
+pub(super) const OVERLAP: f32 = 52.;
 const STATS: f32 = 70.;
 /// Найменше місце під світи та оновлення.
 const LOWER: f32 = 250.;
@@ -178,23 +178,7 @@ impl Launcher {
         let palette = self.palette();
         let id = build.id.clone();
         let job = self.job_of(&build.id);
-        let waiting = |label: SharedString| {
-            div()
-                .relative()
-                .h(px(48.))
-                .min_w(px(PILL))
-                .px(px(22.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(12.))
-                .flex_shrink_0()
-                .rounded_full()
-                .text_size(px(17.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .bg(black().opacity(0.6))
-                .child(label)
-        };
+        let waiting = |label: SharedString| self.still().min_w(px(PILL)).child(label);
         if let Some(job) = job.filter(|job| job.is_active()) {
             let Some(progress) = job.progress else {
                 return waiting("Чекаю…".into()).into_any_element();
@@ -256,7 +240,6 @@ impl Launcher {
 
     /// Показує лише те, що ядро справді знає про збірку.
     fn stats(&self, build: &Profile) -> impl IntoElement {
-        let palette = self.palette();
         let details = self.details_of(&build.id);
         let mods = details
             .filter(|details| matches!(details.content, Some(Ok(_))))
@@ -264,7 +247,7 @@ impl Launcher {
                 let mods = details.items().iter().filter(|item| item.kind == "mod");
                 mods.count().to_string()
             });
-        let cells = [
+        self.strip([
             ("Версія", Some(build.version.clone())),
             ("Завантажувач", Some(text::loader(&build.loader).to_owned())),
             ("Моди", mods),
@@ -274,7 +257,15 @@ impl Launcher {
                 "Розмір",
                 details.and_then(|details| text::size(details.size?)),
             ),
-        ];
+        ])
+    }
+
+    /// Рядок характеристик між двома лініями. Комірки без значення не показуються.
+    pub(super) fn strip<const N: usize>(
+        &self,
+        cells: [(&'static str, Option<String>); N],
+    ) -> impl IntoElement + use<N> {
+        let palette = self.palette();
         let line = tone(palette.line, 0.4);
         div()
             .flex_shrink_0()
@@ -465,7 +456,7 @@ impl Launcher {
     }
 }
 
-fn round(id: &'static str, glyph: &'static str, label: &'static str) -> Stateful<Div> {
+pub(super) fn round(id: &'static str, glyph: &'static str, label: &'static str) -> Stateful<Div> {
     control(id)
         .aria_label(label)
         .size(px(48.))
@@ -478,7 +469,7 @@ fn round(id: &'static str, glyph: &'static str, label: &'static str) -> Stateful
 }
 
 /// Назва великими літерами. Що вона довша, то дрібніша, аби вміститися в один рядок.
-fn title(text: &str, shade: f32) -> impl IntoElement + use<> {
+pub(super) fn title(text: &str, shade: f32) -> impl IntoElement + use<> {
     let count = text.chars().count();
     let side = match count {
         0..=16 => 64.,

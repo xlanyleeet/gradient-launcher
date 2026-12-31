@@ -2,7 +2,9 @@
 
 mod art;
 mod core_client;
+mod markdown;
 mod models;
+mod pictures;
 mod text;
 mod theme;
 mod views;
