@@ -15,6 +15,7 @@ use super::account::Login;
 use super::create::NewBuild;
 use super::discover::Discover;
 use super::settings::Settings;
+use super::skins::Skins;
 use super::viewer::Viewer;
 use crate::art::Art;
 use crate::core_client::{CoreClient, background};
@@ -126,6 +127,7 @@ pub struct Launcher {
     pub name_input: Entity<InputState>,
     pub discover: Discover,
     pub settings: Settings,
+    pub skins: Skins,
     pub pictures: Pictures,
     pub viewer: Option<Viewer>,
     /// Відкритий випадний список.
@@ -209,6 +211,7 @@ impl Launcher {
             name_input,
             discover: Discover::new(query),
             settings,
+            skins: Skins::default(),
             pictures: Pictures::default(),
             viewer: None,
             open_menu: None,
@@ -481,6 +484,7 @@ impl Launcher {
         match page {
             Page::Mods => self.sync_catalogue(cx),
             Page::Settings | Page::Options => self.load_settings(cx),
+            Page::Skins => self.load_skins(cx),
             // Поки сторінку не бачили, у грі могли зробити нові.
             Page::Screenshots => {
                 if let Some(id) = self.selected.clone() {
@@ -764,7 +768,7 @@ impl Launcher {
     }
 
     pub fn refresh_accounts(&mut self, cx: &mut Context<Self>) {
-        self.request::<Vec<Account>>(json!({ "method": "accounts" }), cx, |this, reply, _| {
+        self.request::<Vec<Account>>(json!({ "method": "accounts" }), cx, |this, reply, cx| {
             let Ok(accounts) = reply else { return };
             this.avatar = accounts
                 .iter()
@@ -772,7 +776,11 @@ impl Launcher {
                 .and_then(|account| account.avatar_png.as_ref())
                 .and_then(|png| base64::engine::general_purpose::STANDARD.decode(png).ok())
                 .map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png)));
+            let first = this.accounts.is_empty();
             this.accounts = accounts;
+            if first && this.page == Page::Skins {
+                this.load_skins(cx);
+            }
         });
     }
 }

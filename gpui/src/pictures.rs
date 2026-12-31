@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use gpui_kit::RenderImage;
 use image::imageops::FilterType;
 use image::{DynamicImage, Frame};
@@ -220,6 +221,33 @@ fn scene(image: DynamicImage) -> DynamicImage {
         pixel.0[3] = (f32::from(pixel.0[3]) * fade) as u8;
     }
     scene.into()
+}
+
+fn from_base64(encoded: &str) -> Option<DynamicImage> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()?;
+    image::load_from_memory(&bytes).ok()
+}
+
+/// Піксельну картинку збільшуємо без згладжування, щоб краї лишилися чіткими.
+pub fn pixel_art(encoded: &str) -> Option<Arc<RenderImage>> {
+    let image = from_base64(encoded)?;
+    if image.width() > 512 || image.height() > 512 {
+        return None;
+    }
+    let (width, height) = (image.width() * 2, image.height() * 2);
+    let image = image.resize_exact(width, height, FilterType::Nearest);
+    Some(Arc::new(render(image)))
+}
+
+/// У моделі з тонкими руками останні два стовпці правої руки порожні.
+pub fn has_slim_arms(encoded: &str) -> bool {
+    from_base64(encoded).is_some_and(|skin| {
+        let skin = skin.into_rgba8();
+        skin.dimensions() == (64, 64)
+            && (54..56).all(|x| (20..32).all(|y| skin.get_pixel(x, y).0[3] == 0))
+    })
 }
 
 pub fn render(image: DynamicImage) -> RenderImage {

@@ -9,6 +9,7 @@ mod project;
 mod screenshots;
 mod settings;
 mod sidebar;
+mod skins;
 mod state;
 mod viewer;
 
@@ -379,6 +380,7 @@ impl Render for Launcher {
                 match (self.page, self.selected()) {
                     (Page::NewBuild, _) => this.child(self.create_page(cx)),
                     (Page::Account, _) => this.child(self.account_page(cx)),
+                    (Page::Skins, _) => this.child(self.skins_page(cx)),
                     (Page::Screenshots, _) => this.child(self.screenshots_page(cx)),
                     (Page::Settings, _) => this.child(self.settings_page(cx)),
                     (Page::Options, Some(_)) => this.child(self.options_page(cx)),

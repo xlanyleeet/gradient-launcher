@@ -344,6 +344,13 @@ fn is_long_operation(method: &str) -> bool {
             | "profile_size"
             | "finish_login"
             | "discover"
+            | "current_skin_preview"
+            | "skin_library"
+            | "upload_skin"
+            | "equip_skin"
+            | "equip_cape"
+            | "remove_skin"
+            | "reset_skin"
             | "detect_java"
             | "download_java_runtime"
     )

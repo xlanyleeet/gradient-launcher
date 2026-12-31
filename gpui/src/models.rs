@@ -1,9 +1,13 @@
 //! Відповіді й події ядра: лише ті поля, які показує ця оболонка.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use gpui_kit::RenderImage;
 use serde::{Deserialize, Deserializer};
 use uuid::Uuid;
+
+use crate::pictures;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Profile {
@@ -252,6 +256,76 @@ pub struct JavaRuntime {
 pub struct Locations {
     pub data: String,
     pub backups: String,
+}
+
+#[derive(Deserialize)]
+#[serde(from = "RawPreview")]
+pub struct SkinPreview {
+    pub preview: Option<Arc<RenderImage>>,
+    pub variant: String,
+    /// Чи намальовано у файлі тонкі руки.
+    pub slim_arms: bool,
+}
+
+#[derive(Deserialize)]
+struct RawPreview {
+    preview: String,
+    texture: String,
+    variant: String,
+}
+
+impl From<RawPreview> for SkinPreview {
+    fn from(raw: RawPreview) -> Self {
+        Self {
+            preview: pictures::pixel_art(&raw.preview),
+            slim_arms: pictures::has_slim_arms(&raw.texture),
+            variant: raw.variant,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SkinLibrary {
+    pub online: bool,
+    pub skins: Vec<Skin>,
+    pub capes: Vec<Cape>,
+}
+
+#[derive(Deserialize)]
+pub struct Skin {
+    pub texture_key: String,
+    pub name: Option<String>,
+    pub cape_id: Option<Uuid>,
+    pub source: String,
+    pub is_equipped: bool,
+    #[serde(default, deserialize_with = "pixel_art")]
+    pub preview: Option<Arc<RenderImage>>,
+}
+
+impl Skin {
+    pub fn is_default(&self) -> bool {
+        self.source == "default"
+    }
+
+    /// Скін, який надягли поза лаунчером, ядро видаляти не вміє.
+    pub fn is_removable(&self) -> bool {
+        self.source == "custom" && !self.is_equipped
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Cape {
+    pub id: Uuid,
+    pub name: String,
+    pub is_equipped: bool,
+    #[serde(default, deserialize_with = "pixel_art")]
+    pub preview: Option<Arc<RenderImage>>,
+}
+
+/// Картинка в base64. Розбирається поза потоком інтерфейсу разом з усією відповіддю.
+fn pixel_art<'de, D: Deserializer<'de>>(source: D) -> Result<Option<Arc<RenderImage>>, D::Error> {
+    let encoded = Option::<String>::deserialize(source)?;
+    Ok(encoded.and_then(|encoded| pictures::pixel_art(&encoded)))
 }
 
 #[cfg(test)]
