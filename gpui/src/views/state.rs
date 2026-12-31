@@ -19,7 +19,8 @@ use super::viewer::Viewer;
 use crate::art::Art;
 use crate::core_client::{CoreClient, background};
 use crate::models::{
-    Account, ContentItem, CoreEvent, InstallJob, Profile, ProfileSize, UpdateAllResult, World,
+    Account, ContentItem, CoreEvent, InstallJob, Profile, ProfileSize, Screenshot, UpdateAllResult,
+    World,
 };
 use crate::pictures::{self, Pictures};
 use crate::text;
@@ -65,7 +66,7 @@ pub struct Details {
     pub content: Option<Result<Vec<ContentItem>, String>>,
     pub worlds: Option<Result<Vec<World>, String>>,
     pub size: Option<u64>,
-    pub screenshots: Option<usize>,
+    pub screenshots: Option<Result<Vec<Screenshot>, String>>,
     waiting: usize,
     stale: bool,
 }
@@ -235,7 +236,7 @@ impl Launcher {
         Self::receive(reply, cx, then);
     }
 
-    fn receive<T: 'static>(
+    pub fn receive<T: 'static>(
         reply: impl Future<Output = T> + 'static,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
@@ -480,6 +481,12 @@ impl Launcher {
         match page {
             Page::Mods => self.sync_catalogue(cx),
             Page::Settings | Page::Options => self.load_settings(cx),
+            // Поки сторінку не бачили, у грі могли зробити нові.
+            Page::Screenshots => {
+                if let Some(id) = self.selected.clone() {
+                    self.refresh_details(id, cx);
+                }
+            }
             _ => {}
         }
         cx.notify();
@@ -548,7 +555,7 @@ impl Launcher {
         self.receive_detail(id.clone(), worlds, cx, |details, reply| {
             details.worlds = Some(reply);
         });
-        // Без цих двох чисел можна обійтися, тож їхні помилки просто ховають число.
+        // Без розміру можна обійтися, тож помилка просто ховає число.
         let size = self
             .core
             .call(json!({ "method": "profile_size", "id": id }));
@@ -557,7 +564,7 @@ impl Launcher {
         });
         let screenshots = self.core.call(json!({ "method": "screenshots", "id": id }));
         self.receive_detail(id, screenshots, cx, |details, reply| {
-            details.screenshots = reply.ok().map(|list: Vec<Value>| list.len());
+            details.screenshots = Some(reply);
         });
     }
 

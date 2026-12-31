@@ -15,7 +15,8 @@ impl Launcher {
         let details = self.selected().and_then(|build| self.details_of(&build.id));
         let count = |number: usize| (number > 0).then(|| number.to_string().into());
         let updates = details.and_then(|details| count(details.updates().count()));
-        let screenshots = details.and_then(|details| count(details.screenshots?));
+        let screenshots =
+            details.and_then(|details| count(details.screenshots.as_ref()?.as_ref().ok()?.len()));
         div()
             .relative()
             .flex_shrink_0()

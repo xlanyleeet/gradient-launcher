@@ -6,6 +6,7 @@ mod discover;
 mod home;
 mod mods;
 mod project;
+mod screenshots;
 mod settings;
 mod sidebar;
 mod state;
@@ -38,6 +39,9 @@ impl Launcher {
         let key = event.keystroke.key.as_str();
         if self.viewer.is_some() {
             match key {
+                "escape" if self.viewer.as_ref().is_some_and(|viewer| viewer.confirming) => {
+                    self.confirm_deleting(false, cx);
+                }
                 "escape" => self.viewer = None,
                 "left" => self.turn_picture(-1, cx),
                 "right" => self.turn_picture(1, cx),
@@ -375,6 +379,7 @@ impl Render for Launcher {
                 match (self.page, self.selected()) {
                     (Page::NewBuild, _) => this.child(self.create_page(cx)),
                     (Page::Account, _) => this.child(self.account_page(cx)),
+                    (Page::Screenshots, _) => this.child(self.screenshots_page(cx)),
                     (Page::Settings, _) => this.child(self.settings_page(cx)),
                     (Page::Options, Some(_)) => this.child(self.options_page(cx)),
                     (Page::Home, Some(build)) => {
@@ -388,8 +393,8 @@ impl Render for Launcher {
                     _ => this.child(self.placeholder()),
                 }
             }))
-            .children(self.notice.as_ref().map(|notice| self.notice(notice, cx)))
             .children(self.viewer.as_ref().map(|viewer| self.viewer(viewer, cx)))
+            .children(self.notice.as_ref().map(|notice| self.notice(notice, cx)))
             .child(
                 div().absolute().top_0().left_0().w_full().child(
                     TitleBar::new()

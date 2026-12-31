@@ -6,6 +6,7 @@ mod core_client;
 mod markdown;
 mod models;
 mod pictures;
+mod recycle;
 mod text;
 mod theme;
 mod views;

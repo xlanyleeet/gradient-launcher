@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -15,12 +16,15 @@ use crate::art;
 
 const LIMIT: usize = 260;
 const MAX_BYTES: usize = 24 * 1024 * 1024;
+/// Знімки у високій роздільній здатності бувають великими.
+const MAX_FILE: u64 = 128 * 1024 * 1024;
 /// Після помилки не завантажуємо ту саму картинку на кожному кадрі.
 const RETRY: Duration = Duration::from_secs(30);
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Source {
     Url(String),
+    File(PathBuf),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -123,10 +127,19 @@ pub async fn load((source, fit): Key) -> Option<RenderImage> {
     let _slot = SLOTS.acquire().await.ok()?;
     let bytes = match source {
         Source::Url(url) => download(&url).await?,
+        Source::File(path) => read(&path).await?,
     };
     tokio::task::spawn_blocking(move || decode(&bytes, fit))
         .await
         .ok()?
+}
+
+async fn read(path: &Path) -> Option<Vec<u8>> {
+    let size = tokio::fs::metadata(path).await.ok()?.len();
+    if size > MAX_FILE {
+        return None;
+    }
+    tokio::fs::read(path).await.ok()
 }
 
 /// Картинки проєктів лежать лише на серверах Modrinth і CurseForge.

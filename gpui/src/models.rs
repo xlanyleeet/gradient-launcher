@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -200,6 +200,22 @@ pub enum CoreEvent {
     CoreExited(String),
 }
 
+/// Ядро віддає довгі шляхи Windows із префіксом `\\?\`, якого не розуміють Провідник і кошик.
+fn plain_path<'de, D: Deserializer<'de>>(source: D) -> Result<PathBuf, D::Error> {
+    let path = String::deserialize(source)?;
+    let plain = path
+        .strip_prefix(r"\\?\")
+        .filter(|rest| rest.as_bytes().get(1) == Some(&b':'));
+    Ok(plain.unwrap_or(&path).into())
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Screenshot {
+    pub filename: String,
+    #[serde(deserialize_with = "plain_path")]
+    pub path: PathBuf,
+}
+
 /// Спільні налаштування запуску.
 #[derive(Clone, Deserialize)]
 pub struct LaunchSettings {
@@ -236,4 +252,22 @@ pub struct JavaRuntime {
 pub struct Locations {
     pub data: String,
     pub backups: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Screenshot;
+
+    #[test]
+    fn long_path_prefix_is_removed() {
+        let path = |raw: &str| {
+            let value = serde_json::json!({ "filename": "a.png", "path": raw });
+            serde_json::from_value::<Screenshot>(value).unwrap().path
+        };
+        assert_eq!(path(r"\\?\C:\a\b.png"), std::path::Path::new(r"C:\a\b.png"));
+        assert_eq!(path("/home/a.png"), std::path::Path::new("/home/a.png"));
+        // Мережевий шлях без префікса означав би вже інше місце.
+        let network = r"\\?\UNC\server\a.png";
+        assert_eq!(path(network), std::path::Path::new(network));
+    }
 }
