@@ -28,7 +28,7 @@ use crate::models::{
     World,
 };
 use crate::pictures::{self, Pictures};
-use crate::text;
+use crate::{diagnostics, text};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
@@ -156,6 +156,8 @@ pub struct Launcher {
     pub focus: FocusHandle,
     window: AnyWindowHandle,
     pub view_size: Size<Pixels>,
+    /// Скільки натискань уже потрапило в журнал.
+    pub noted_clicks: u8,
     _subscriptions: [Subscription; 4],
 }
 
@@ -261,10 +263,64 @@ impl Launcher {
             focus,
             window: window.window_handle(),
             view_size: Size::default(),
+            noted_clicks: 0,
             _subscriptions: subscriptions,
         };
         this.reload(cx);
+        this.watch_window(window, cx);
         this
+    }
+
+    /// Записує в журнал усе, що може пояснити вікно, яке не реагує.
+    fn watch_window(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.on_next_frame(window, |_, window, _| {
+            let size = window.viewport_size();
+            diagnostics::note(&format!(
+                "перший кадр {}×{}, масштаб {}",
+                f32::from(size.width),
+                f32::from(size.height),
+                window.scale_factor(),
+            ));
+        });
+        cx.observe_window_activation(window, |_, window, _| {
+            let state = if window.is_window_active() {
+                "активне"
+            } else {
+                "неактивне"
+            };
+            diagnostics::note(&format!("вікно {state}"));
+        })
+        .detach();
+        cx.observe_window_visibility(window, |_, visibility, _, _| {
+            diagnostics::note(&format!("видимість: {visibility:?}"));
+        })
+        .detach();
+    }
+
+    /// Чи натискання взагалі дійшло до вікна й що його могло перехопити.
+    pub fn note_click(&mut self, position: Point<Pixels>) {
+        const LIMIT: u8 = 20;
+        if self.noted_clicks >= LIMIT {
+            return;
+        }
+        self.noted_clicks += 1;
+        diagnostics::note(&format!(
+            "натискання {:.0},{:.0}, сторінка «{}», меню {}, знімок {}, повідомлення {}",
+            f32::from(position.x),
+            f32::from(position.y),
+            self.page.label(),
+            self.open_menu.unwrap_or("немає"),
+            if self.viewer.is_some() {
+                "відкрито"
+            } else {
+                "немає"
+            },
+            if self.notice.is_some() {
+                "є"
+            } else {
+                "немає"
+            },
+        ));
     }
 
     /// Надсилає запит ядру й передає відповідь у `then` уже в потоці інтерфейсу.

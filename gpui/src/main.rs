@@ -3,6 +3,7 @@
 mod arguments;
 mod art;
 mod core_client;
+mod diagnostics;
 mod log_text;
 mod markdown;
 mod models;
@@ -28,6 +29,7 @@ fn main() {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
+            diagnostics::watch(cx);
             gpui_kit::init(cx);
             theme::apply(cx);
             cx.text_system()

@@ -366,6 +366,9 @@ impl Render for Launcher {
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+                this.note_click(event.position);
+            }))
             .relative()
             .size_full()
             .flex()
