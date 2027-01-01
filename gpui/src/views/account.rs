@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 
 use super::login_window::{LoginOutcome, LoginWindow};
 use super::{Launcher, Notice, control, heading, icon, spinner};
-use crate::core_client::{check_login_url, extract_oauth_code};
-use crate::login_page::Refusal;
+use crate::core_client::check_login_url;
+use crate::login_page::{Guard, MIN_CODE, PasteError, Refusal};
 use crate::text;
 use crate::theme::{TEXT, tone};
 
@@ -203,9 +203,7 @@ impl Launcher {
                                 } else {
                                     "Додати акаунт Microsoft"
                                 })
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.begin_login(window, cx)),
-                                ),
+                                .on_click(cx.listener(|this, _, _, cx| this.begin_login(cx))),
                         )
                         .child(self.link("login-offline", "Локальний акаунт").on_click(
                             cx.listener(|this, _, window, cx| {
@@ -309,29 +307,53 @@ impl Launcher {
                 ),
             Login::Browser(url) => {
                 let url = url.clone();
+                let typed = !self.login_input.read(cx).value().trim().is_empty();
                 panel
-                    .child(heading("Крок 1. Увійди в браузері"))
-                    .child(self.hint(
-                        "Пароль вводиш лише на сторінці Microsoft. Після входу відкриється порожня сторінка.",
-                    ))
+                    .child(heading("1. Увійди в браузері"))
+                    .child(
+                        self.hint(
+                            "Пароль бачить лише Microsoft. Наприкінці сторінка буде порожня.",
+                        ),
+                    )
                     .child(
                         self.pill("login-open")
                             .child("Відкрити сторінку входу")
                             .on_click(move |_, _, cx| cx.open_url(&url)),
                     )
-                    .child(heading("Крок 2. Встав адресу порожньої сторінки").pt(px(10.)))
+                    .child(heading("2. Скопіюй адресу порожньої сторінки").pt(px(10.)))
+                    .child(heading("3. Встав її сюди").pt(px(10.)))
                     .child(
-                        self.field(Input::new(&self.login_input).appearance(false))
-                            .w_full(),
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(
+                                self.field(Input::new(&self.login_input).appearance(false))
+                                    .flex_1()
+                                    .min_w_0(),
+                            )
+                            .child(
+                                self.pill("login-paste")
+                                    .h(px(46.))
+                                    .child("Вставити")
+                                    .on_click(cx.listener(|this, _, _, cx| this.paste_login(cx))),
+                            ),
+                    )
+                    .child(
+                        self.hint("Підійде й сам код з адреси. Далі вхід завершиться автоматично."),
                     )
                     .child(
                         div()
                             .flex()
                             .gap(px(8.))
-                            .child(
-                                self.link("login-finish", "Завершити вхід")
-                                    .on_click(cx.listener(|this, _, _, cx| this.finish_login(cx))),
-                            )
+                            .when(typed, |this| {
+                                this.child(
+                                    self.link("login-finish", "Завершити вхід").on_click(
+                                        cx.listener(|this, _, _, cx| this.finish_login(cx)),
+                                    ),
+                                )
+                            })
                             .child(
                                 self.link("login-cancel", "Скасувати")
                                     .on_click(cx.listener(|this, _, _, cx| this.cancel_login(cx))),
@@ -365,7 +387,7 @@ impl Launcher {
         cx.notify();
     }
 
-    fn begin_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn begin_login(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.login, Login::Idle) {
             return;
         }
@@ -373,9 +395,6 @@ impl Launcher {
         self.login_attempt += 1;
         self.notice = None;
         let attempt = self.login_attempt;
-        // Адреса з попередньої спроби вже не підійде.
-        self.login_input
-            .update(cx, |input, cx| input.set_value("", window, cx));
         self.request::<String>(
             json!({ "method": "begin_login" }),
             cx,
@@ -447,16 +466,7 @@ impl Launcher {
             }
             LoginOutcome::Finished(Err(refusal)) => {
                 self.cancel_login(cx);
-                match refusal {
-                    Refusal::Cancelled => {}
-                    Refusal::Mismatch => self.say(
-                        "Відповідь Microsoft не від цього входу, тому її відхилено. Почни ще раз.",
-                        None,
-                    ),
-                    Refusal::Microsoft(reason) => {
-                        self.say("Microsoft відхилила вхід.", Some(reason));
-                    }
-                }
+                self.explain_refusal(refusal);
             }
             LoginOutcome::UseBrowser => self.login = Login::Browser(url),
             LoginOutcome::Broken => {
@@ -466,6 +476,19 @@ impl Launcher {
             LoginOutcome::Closed => self.cancel_login(cx),
         }
         cx.notify();
+    }
+
+    fn explain_refusal(&mut self, refusal: Refusal) {
+        match refusal {
+            Refusal::Cancelled => {}
+            Refusal::Mismatch => self.say(
+                "Відповідь Microsoft не від цього входу, тому її відхилено. Почни ще раз.",
+                None,
+            ),
+            Refusal::Microsoft(reason) => {
+                self.say("Microsoft відхилила вхід.", Some(reason));
+            }
+        }
     }
 
     fn say(&mut self, text: &'static str, detail: Option<String>) {
@@ -486,26 +509,69 @@ impl Launcher {
         );
     }
 
-    pub(super) fn finish_login(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.login, Login::Browser(_)) {
+    /// Код із поля або буфера. Про негодящий текст кажемо, але сам текст не показуємо.
+    fn accept_login(&mut self, input: &str, cx: &mut Context<Self>) {
+        let Login::Browser(url) = &self.login else {
             return;
-        }
-        match extract_oauth_code(&self.login_input.read(cx).value()) {
+        };
+        match Guard::new(url).paste(input) {
             Ok(code) => self.send_login_code(code, cx),
-            Err(error) => {
-                self.notice = Some(Notice {
-                    text: error.into(),
-                    detail: None,
-                    retry: None,
-                });
-                cx.notify();
+            Err(PasteError::Refused(refusal)) => {
+                self.cancel_login(cx);
+                self.explain_refusal(refusal);
             }
+            Err(PasteError::Empty) => {
+                self.say("Спершу скопіюй адресу порожньої сторінки.", None);
+            }
+            Err(PasteError::WrongPage) => self.say(
+                "Це адреса іншої сторінки. Потрібна та, що починається з https://login.live.com/oauth20_desktop.srf.",
+                None,
+            ),
+            Err(PasteError::NotACode) => self.say(
+                "Це не схоже на код входу. Скопіюй адресу порожньої сторінки повністю.",
+                None,
+            ),
         }
+        cx.notify();
+    }
+
+    pub(super) fn finish_login(&mut self, cx: &mut Context<Self>) {
+        let input = self.login_input.read(cx).value();
+        self.accept_login(&input, cx);
+    }
+
+    fn paste_login(&mut self, cx: &mut Context<Self>) {
+        let input = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        self.accept_login(&input, cx);
+    }
+
+    /// Вставлене завершує вхід саме. Те, що набирають руками, чекає на Enter.
+    pub(super) fn login_input_changed(&mut self, cx: &mut Context<Self>) {
+        let length = self.login_input.read(cx).value().len();
+        let before = std::mem::replace(&mut self.login_typed, length);
+        if matches!(self.login, Login::Browser(_)) && length >= before + MIN_CODE {
+            self.finish_login(cx);
+        }
+        cx.notify();
+    }
+
+    /// Одноразовий код не має лишатися на екрані.
+    fn clear_login_input(&self, cx: &mut Context<Self>) {
+        let (main, input) = (self.window, self.login_input.clone());
+        cx.defer(move |cx| {
+            let _ = main.update(cx, |_, window, cx| {
+                input.update(cx, |input, cx| input.set_value("", window, cx));
+            });
+        });
     }
 
     fn send_login_code(&mut self, code: String, cx: &mut Context<Self>) {
         self.login = Login::Finishing;
         self.notice = None;
+        self.clear_login_input(cx);
         self.request::<Value>(
             json!({ "method": "finish_login", "code": code }),
             cx,
@@ -523,6 +589,7 @@ impl Launcher {
 
     fn cancel_login(&mut self, cx: &mut Context<Self>) {
         self.close_login_window(cx);
+        self.clear_login_input(cx);
         self.login = Login::Idle;
         self.login_attempt += 1;
         self.request::<Value>(json!({ "method": "cancel_login" }), cx, |_, _, _| {});

@@ -1,14 +1,20 @@
-//! Вбудована сторінка для вікна входу. Поки що є лише на Windows (WebView2); на macOS і Linux
-//! `WebView::open` повертає помилку, і лаунчер пропонує вхід у браузері.
+//! Вбудована сторінка для вікна входу: WebView2 на Windows, WKWebView на macOS. На Linux
+//! спільного системного компонента немає, тому `WebView::open` повертає помилку, і лаунчер
+//! пропонує вхід у браузері.
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub use self::windows::WebView;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use self::macos::WebView;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod missing;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub use self::missing::WebView;
 
 use crate::login_page::Refusal;

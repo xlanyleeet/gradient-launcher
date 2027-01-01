@@ -134,6 +134,8 @@ pub struct Launcher {
     /// Номер спроби: відповіді на скасований вхід нічого не змінюють.
     pub login_attempt: u64,
     pub login_input: Entity<InputState>,
+    /// Скільки знаків було в полі: вставлення видно зі стрибка довжини.
+    pub login_typed: usize,
     /// Акаунт, який просять прибрати: чекаємо підтвердження.
     pub removing_account: Option<uuid::Uuid>,
     /// Ім'я для локального акаунта.
@@ -210,7 +212,7 @@ impl Launcher {
             }),
             cx.subscribe(&login_input, |this, _, event, cx| match event {
                 InputEvent::PressEnter { .. } => this.finish_login(cx),
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => this.login_input_changed(cx),
                 _ => {}
             }),
         ];
@@ -246,6 +248,7 @@ impl Launcher {
             login: Login::Idle,
             login_attempt: 0,
             login_input,
+            login_typed: 0,
             new_build: NewBuild::default(),
             name_input,
             discover: Discover::new(query),

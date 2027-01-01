@@ -396,31 +396,6 @@ pub fn check_login_url(url: &str) -> Result<(), String> {
     }
 }
 
-/// Дістає код входу з адреси, на яку Microsoft переспрямувала браузер, або приймає сам код.
-pub fn extract_oauth_code(input: &str) -> Result<String, String> {
-    let input = input.trim();
-    if input.is_empty() {
-        return Err("Встав адресу сторінки, на якій закінчився вхід.".to_owned());
-    }
-    let Ok(url) = url::Url::parse(input) else {
-        return Ok(input.to_owned());
-    };
-    if url.scheme() != "https" || url.host_str() != Some("login.live.com") {
-        return Err("Адреса має починатися з https://login.live.com.".to_owned());
-    }
-    let param = |name: &str| {
-        url.query_pairs()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-    };
-    if let Some(error) = param("error") {
-        let reason = param("error_description").unwrap_or(error);
-        return Err(format!("Microsoft відхилила вхід: {reason}"));
-    }
-    param("code").ok_or_else(|| "У цій адресі немає коду входу. Скопіюй її повністю.".to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,19 +431,5 @@ mod tests {
         assert!(check_login_url("https://login.live.com/oauth20_authorize.srf?a=b").is_ok());
         assert!(check_login_url("http://login.live.com/").is_err());
         assert!(check_login_url("https://login.live.com.example.com/").is_err());
-    }
-
-    #[test]
-    fn extracts_oauth_code_from_url_or_raw() {
-        let page = "https://login.live.com/oauth20_desktop.srf";
-        let code = extract_oauth_code(&format!("{page}?code=M.C501_BAY.2.U.12345&lc=1033"));
-        assert_eq!(code.as_deref(), Ok("M.C501_BAY.2.U.12345"));
-        assert_eq!(
-            extract_oauth_code("  RAW_CODE  ").as_deref(),
-            Ok("RAW_CODE")
-        );
-        assert!(extract_oauth_code(&format!("{page}?error=access_denied")).is_err());
-        assert!(extract_oauth_code("https://example.com/oauth?code=123").is_err());
-        assert!(extract_oauth_code("").is_err());
     }
 }
